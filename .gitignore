@@ -12,16 +12,19 @@
 coverage.txt
 coverage.html
 /bin/
+/src/bin/
 # Local workspace files
 go.work
 go.work.sum
 # Hot-reload temp dir (air)
 /tmp/
+/src/tmp/
 
 # =========================================================
 # Wails desktop
 # =========================================================
 /build/bin/
+/src/cmd/desktop/build/bin/
 *.syso
 *.app/
 *.dmg
@@ -29,15 +32,19 @@ go.work.sum
 *.AppImage
 *.WebView2/
 webview2_data/
-# Keep build/windows/ and build/appicon.png tracked for packaging config.
-# Keep frontend/wailsjs/ tracked if CI builds the frontend without Wails CLI;
-# uncomment the line below only if every build runs `wails generate`/`wails build`.
-# frontend/wailsjs/
+# Keep src/cmd/desktop/build/ icons & installer configs tracked.
+# Keep src/frontend/wailsjs/ tracked so CI can build the frontend without Wails CLI;
+# uncomment below only if every build runs `wails generate` / `wails build`.
+# src/frontend/wailsjs/
 
 # =========================================================
 # React / Vite / Node (frontend)
 # =========================================================
 node_modules/
+src/frontend/dist/
+src/frontend/pages-dist/
+src/frontend/.vite/
+src/frontend/coverage/
 frontend/dist/
 frontend/pages-dist/
 frontend/.vite/
@@ -57,6 +64,7 @@ pnpm-debug.log*
 .env.*
 !.env.example
 /data/
+/src/data/
 /pages-data/
 *.db
 *.db-wal
@@ -69,9 +77,11 @@ pnpm-debug.log*
 *.log
 
 # =========================================================
-# Temporary PoC directory (delete or unignore once migrated)
+# Temporary PoC / inspection artifacts under test/
+# (test/golden, test/integration, test/e2e remain tracked)
 # =========================================================
-/test/
+/test/poc_*/
+/test/inspect/
 
 # =========================================================
 # OS & editors
