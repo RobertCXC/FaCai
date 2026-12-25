@@ -1,25 +1,87 @@
-# If you prefer the allow list template instead of the deny list, see community template:
-# https://github.com/github/gitignore/blob/main/community/Golang/Go.AllowList.gitignore
-#
-# Binaries for programs and plugins
+# =========================================================
+# Go
+# =========================================================
+# Binaries & build outputs
 *.exe
 *.exe~
 *.dll
 *.so
 *.dylib
-
-# Test binary, built with `go test -c`
 *.test
-
-# Output of the go coverage tool, specifically when used with LiteIDE
 *.out
-
-# Dependency directories (remove the comment below to include it)
-# vendor/
-
-# Go workspace file
+coverage.txt
+coverage.html
+/bin/
+# Local workspace files
 go.work
 go.work.sum
+# Hot-reload temp dir (air)
+/tmp/
 
-# env file
+# =========================================================
+# Wails desktop
+# =========================================================
+/build/bin/
+*.syso
+*.app/
+*.dmg
+*.msi
+*.AppImage
+*.WebView2/
+webview2_data/
+# Keep build/windows/ and build/appicon.png tracked for packaging config.
+# Keep frontend/wailsjs/ tracked if CI builds the frontend without Wails CLI;
+# uncomment the line below only if every build runs `wails generate`/`wails build`.
+# frontend/wailsjs/
+
+# =========================================================
+# React / Vite / Node (frontend)
+# =========================================================
+node_modules/
+frontend/dist/
+frontend/pages-dist/
+frontend/.vite/
+frontend/coverage/
+dist/
+*.tsbuildinfo
+*.local
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# =========================================================
+# Secrets, runtime data & SQLite
+# =========================================================
 .env
+.env.*
+!.env.example
+/data/
+/pages-data/
+*.db
+*.db-wal
+*.db-shm
+*.db-journal
+*.sqlite
+*.sqlite3
+*.sqlite-wal
+*.sqlite-shm
+*.log
+
+# =========================================================
+# Temporary PoC directory (delete or unignore once migrated)
+# =========================================================
+/test/
+
+# =========================================================
+# OS & editors
+# =========================================================
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+!.vscode/extensions.json
+.idea/
+*.swp
+*.swo
+*~
