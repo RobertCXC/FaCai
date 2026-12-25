@@ -1,0 +1,498 @@
+package screener
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"math"
+	"reflect"
+	"strings"
+	"sync"
+	"testing"
+)
+
+type fakeWednesdayProvider struct {
+	mu           sync.Mutex
+	indexBars    []Bar
+	indexErr     error
+	snapshots    []AShareCandidate
+	snapshotSrc  string
+	snapshotErr  error
+	dailyMap     map[string][]Bar
+	dailyErrMap  map[string]error
+	dailySrc     string
+	dailyFn      func(ctx context.Context, code string, limit int, useProxy bool) ([]Bar, string, error)
+	conceptsMap  map[string][]string
+	conceptsErr  error
+	conceptsFn   func(ctx context.Context, code string, useProxy bool) ([]string, error)
+	conceptCalls []string
+}
+
+func (f *fakeWednesdayProvider) FetchIndexDaily(ctx context.Context, code string, limit int, useProxy bool) ([]Bar, error) {
+	if code != WednesdayIndexCode {
+		return nil, fmt.Errorf("unexpected index code %s", code)
+	}
+	if limit != WednesdayIndexDays {
+		return nil, fmt.Errorf("unexpected index limit %d", limit)
+	}
+	if f.indexErr != nil {
+		return nil, f.indexErr
+	}
+	return f.indexBars, nil
+}
+
+func (f *fakeWednesdayProvider) FetchFullSnapshots(ctx context.Context, useProxy bool) ([]AShareCandidate, string, error) {
+	if f.snapshotErr != nil {
+		return nil, "", f.snapshotErr
+	}
+	return f.snapshots, f.snapshotSrc, nil
+}
+
+func (f *fakeWednesdayProvider) FetchDaily(ctx context.Context, code string, limit int, useProxy bool) ([]Bar, string, error) {
+	if f.dailyFn != nil {
+		return f.dailyFn(ctx, code, limit, useProxy)
+	}
+	if f.dailyErrMap != nil {
+		if err, ok := f.dailyErrMap[code]; ok {
+			return nil, "", err
+		}
+	}
+	src := f.dailySrc
+	if src == "" {
+		src = "tx"
+	}
+	return f.dailyMap[code], src, nil
+}
+
+func (f *fakeWednesdayProvider) FetchCoreConcepts(ctx context.Context, code string, useProxy bool) ([]string, error) {
+	f.mu.Lock()
+	f.conceptCalls = append(f.conceptCalls, code)
+	f.mu.Unlock()
+	if f.conceptsFn != nil {
+		return f.conceptsFn(ctx, code, useProxy)
+	}
+	if f.conceptsErr != nil {
+		return nil, f.conceptsErr
+	}
+	return f.conceptsMap[code], nil
+}
+
+func makeWedBars(
+	amtMon, amtTue, amtWed float64,
+	volMon, volTue, volWed float64,
+	highPrev, highMon, highTue, highWed float64,
+) []Bar {
+	return []Bar{
+		{Date: "2026-12-18", Open: 10.0, High: highPrev, Low: 9.8, Close: 10.0, Volume: 1000, Amount: 1e8},
+		{Date: "2026-12-21", Open: 10.0, High: highMon, Low: 9.9, Close: 10.5, Volume: volMon, Amount: amtMon},
+		{Date: "2026-12-22", Open: 10.5, High: highTue, Low: 10.4, Close: 10.8, Volume: volTue, Amount: amtTue},
+		{Date: "2026-12-23", Open: 10.8, High: highWed, Low: 10.7, Close: 11.2, Volume: volWed, Amount: amtWed},
+	}
+}
+
+func TestWednesdayTradingWeekResolution(t *testing.T) {
+	// Weeks:
+	// - 2026-12-07..09 (Mon/Tue/Wed) - complete older week
+	// - 2026-12-14..15 (Mon/Tue only) - holiday week skipped
+	// - 2026-12-21..23 (Mon/Tue/Wed) - complete latest week
+	// - 2026-12-29..31 (Tue/Wed/Thu, Mon missing) - holiday week skipped
+	// - 2027-01-04,05,07 (Mon/Tue/Thu, Wed missing) - holiday week skipped
+	indexBars := []Bar{
+		{Date: "2026-12-07", Close: 3000},
+		{Date: "2026-12-08", Close: 3010},
+		{Date: "2026-12-09", Close: 3020},
+		{Date: "2026-12-14", Close: 3030},
+		{Date: "2026-12-15", Close: 3040},
+		{Date: "2026-12-21", Close: 3050},
+		{Date: "2026-12-22", Close: 3060},
+		{Date: "2026-12-23", Close: 3070},
+		{Date: "2026-12-29", Close: 3080},
+		{Date: "2026-12-30", Close: 3090},
+		{Date: "2026-12-31", Close: 3100},
+		{Date: "2027-01-04", Close: 3110},
+		{Date: "2027-01-05", Close: 3120},
+		{Date: "2027-01-07", Close: 3130},
+	}
+
+	mon, tue, wed, avail, err := resolveWednesdayWeek(indexBars, "")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if mon != "2026-12-21" || tue != "2026-12-22" || wed != "2026-12-23" {
+		t.Fatalf("got latest week %s/%s/%s, want 2026-12-21/2026-12-22/2026-12-23", mon, tue, wed)
+	}
+	if len(avail) != 2 {
+		t.Fatalf("got %d available weeks (%v), want 2", len(avail), avail)
+	}
+	if avail[0]["week_monday"] != "2026-12-21" || avail[1]["week_monday"] != "2026-12-07" {
+		t.Fatalf("available weeks not sorted desc: %v", avail)
+	}
+
+	// Explicit older week selection.
+	mon, tue, wed, _, err = resolveWednesdayWeek(indexBars, "2026-12-07")
+	if err != nil {
+		t.Fatalf("explicit week failed: %v", err)
+	}
+	if mon != "2026-12-07" || tue != "2026-12-08" || wed != "2026-12-09" {
+		t.Fatalf("got explicit week %s/%s/%s, want 2026-12-07/08/09", mon, tue, wed)
+	}
+
+	// Invalid / holiday week selection errors.
+	if _, _, _, _, err := resolveWednesdayWeek(indexBars, "2026-12-14"); err == nil {
+		t.Fatal("expected error for holiday week 2026-12-14")
+	}
+	if _, _, _, _, err := resolveWednesdayWeek(indexBars, "2099-01-05"); err == nil {
+		t.Fatal("expected error for missing week 2099-01-05")
+	}
+
+	// No complete weeks returns error.
+	if _, _, _, _, err := resolveWednesdayWeek([]Bar{{Date: "2026-12-14", Close: 3000}, {Date: "2026-12-15", Close: 3010}}, ""); err == nil {
+		t.Fatal("expected error when no complete Mon-Tue-Wed week exists")
+	}
+}
+
+func TestWednesdayAmountNormalizationAndTop1000(t *testing.T) {
+	// Explicit bar.Amount > 0 wins over close * volume.
+	explicit := Bar{Close: 100, Volume: 10, Amount: 5e8}
+	if got := normalizeWednesdayAmount("688001", explicit); got != 5e8 {
+		t.Fatalf("STAR explicit amount=%v, want 5e8", got)
+	}
+	if got := normalizeWednesdayAmount("600001", explicit); got != 5e8 {
+		t.Fatalf("mainboard explicit amount=%v, want 5e8", got)
+	}
+
+	// Fallback when bar.Amount <= 0:
+	// STAR (688/689) uses close * volume (shares).
+	fallback := Bar{Close: 100, Volume: 50000, Amount: 0}
+	if got := normalizeWednesdayAmount("688981", fallback); got != 5e6 {
+		t.Fatalf("STAR 688 fallback amount=%v, want 5e6", got)
+	}
+	if got := normalizeWednesdayAmount("689009", fallback); got != 5e6 {
+		t.Fatalf("STAR 689 fallback amount=%v, want 5e6", got)
+	}
+	// Non-STAR uses close * volume * 100 (hands).
+	if got := normalizeWednesdayAmount("600519", fallback); got != 5e8 {
+		t.Fatalf("mainboard fallback amount=%v, want 5e8", got)
+	}
+	if got := normalizeWednesdayAmount("300750", fallback); got != 5e8 {
+		t.Fatalf("GEM fallback amount=%v, want 5e8", got)
+	}
+	// NaN Amount triggers fallback.
+	nanAmt := Bar{Close: 50, Volume: 1000, Amount: math.NaN()}
+	if got := normalizeWednesdayAmount("688001", nanAmt); got != 5e4 {
+		t.Fatalf("STAR NaN amount fallback=%v, want 5e4", got)
+	}
+
+	// Build 1005 stocks (including one STAR 688 fallback stock whose share volume looks huge
+	// if erroneously multiplied by 100, so it must NOT crack Top 1000!).
+	snapshots := make([]AShareCandidate, 0, 1005)
+	dailyMap := make(map[string][]Bar, 1005)
+	for i := 1; i <= 1004; i++ {
+		code := fmt.Sprintf("60%04d", i)
+		amtMon := float64(2000-i) * 1e6 // ranks 1..1004: 1.999e9 down to 0.996e9
+		snapshots = append(snapshots, AShareCandidate{
+			Code:     code,
+			TXSymbol: "sh" + code,
+			Name:     "测试" + code,
+			Board:    "沪主板",
+		})
+		dailyMap[code] = makeWedBars(amtMon, amtMon*1.2, amtMon*1.5, 1000, 1200, 1500, 10.0, 10.5, 10.8, 11.0)
+	}
+	// STAR stock with bar.Amount=0, close=100, volume=100_000 shares => real amount 1e7 (NOT 1e9!).
+	// Ranks strictly outside Top 1000 even though Tue/Wed amounts explode.
+	snapshots = append(snapshots, AShareCandidate{
+		Code:     "688001",
+		TXSymbol: "sh688001",
+		Name:     "科创校验",
+		Board:    "科创板",
+	})
+	dailyMap["688001"] = []Bar{
+		{Date: "2026-12-18", Open: 100, High: 101, Low: 99, Close: 100, Volume: 100000, Amount: 0},
+		{Date: "2026-12-21", Open: 100, High: 105, Low: 99, Close: 100, Volume: 100000, Amount: 0},
+		{Date: "2026-12-22", Open: 100, High: 106, Low: 99, Close: 100, Volume: 900000, Amount: 0},
+		{Date: "2026-12-23", Open: 100, High: 107, Low: 99, Close: 100, Volume: 1200000, Amount: 0},
+	}
+
+	provider := &fakeWednesdayProvider{
+		indexBars:   makeWedBars(1e11, 1e11, 1e11, 1e6, 1e6, 1e6, 3000, 3010, 3020, 3030),
+		snapshots:   snapshots,
+		snapshotSrc: "腾讯财经",
+		dailyMap:    dailyMap,
+	}
+
+	out, err := RunWednesdayScreening(context.Background(), provider, WednesdayParams{Workers: 8}, nil)
+	if err != nil {
+		t.Fatalf("screening failed: %v", err)
+	}
+	if out.Stats["universe_count"] != 1005 {
+		t.Fatalf("universe_count=%v, want 1005", out.Stats["universe_count"])
+	}
+	if out.Stats["monday_top_count"] != 1000 {
+		t.Fatalf("monday_top_count=%v, want 1000", out.Stats["monday_top_count"])
+	}
+	if out.Stats["overlap_count"] != 1000 {
+		t.Fatalf("overlap_count=%v, want 1000", out.Stats["overlap_count"])
+	}
+	for _, r := range out.OverlapPool {
+		if r["code"] == "688001" {
+			t.Fatal("STAR 688001 fallback amount must be close*volume (1e7), excluded from Top 1000")
+		}
+		if r["code"] == "601001" {
+			t.Fatal("601001 ranked #1001 must be excluded from Top 1000")
+		}
+	}
+}
+
+func TestWednesdayPoolsAndFilters(t *testing.T) {
+	mcap := 1e10
+	snapshots := []AShareCandidate{
+		{Code: "600001", TXSymbol: "sh600001", Name: "主板重合", Board: "沪主板", MCapYuan: &mcap},
+		{Code: "600002", TXSymbol: "sh600002", Name: "周一未新高", Board: "沪主板", MCapYuan: &mcap},
+		{Code: "300001", TXSymbol: "sz300001", Name: "创业仅周二", Board: "创业板", MCapYuan: &mcap},
+		{Code: "688001", TXSymbol: "sh688001", Name: "科创仅周三", Board: "科创板", MCapYuan: &mcap},
+		{Code: "600003", TXSymbol: "sh600003", Name: "主板重合二", Board: "沪主板", MCapYuan: &mcap},
+		{Code: "000001", TXSymbol: "sz000001", Name: "*ST风险", Board: "深主板", MCapYuan: &mcap},
+		{Code: "000002", TXSymbol: "sz000002", Name: "退市整理退", Board: "深主板", MCapYuan: &mcap},
+		{Code: "000003", TXSymbol: "sz000003", Name: "N新股", Board: "深主板", MCapYuan: &mcap},
+		{Code: "000004", TXSymbol: "sz000004", Name: "C次新", Board: "深主板", MCapYuan: &mcap},
+		{Code: "000005", TXSymbol: "sz000005", Name: "PT水仙", Board: "深主板", MCapYuan: &mcap},
+		{Code: "000006", TXSymbol: "sz000006", Name: "停牌股", Board: "深主板", State: "S", MCapYuan: &mcap},
+		{Code: "830001", TXSymbol: "bj830001", Name: "北交测试", Board: "北交所", MCapYuan: &mcap},
+	}
+
+	// Unsorted bars for 600001 to verify sorting still locates prev_high=10.2.
+	bars600001 := []Bar{
+		{Date: "2026-12-23", Open: 10.8, High: 10.3, Low: 10.1, Close: 11.2, Volume: 3000, Amount: 8e8},
+		{Date: "2026-12-18", Open: 10.0, High: 10.2, Low: 9.8, Close: 10.0, Volume: 1000, Amount: 1e8},
+		{Date: "2026-12-22", Open: 10.5, High: 10.4, Low: 10.0, Close: 10.8, Volume: 4000, Amount: 7e8},
+		{Date: "2026-12-21", Open: 10.0, High: 10.6, Low: 9.9, Close: 10.5, Volume: 5000, Amount: 5e8},
+	}
+
+	provider := &fakeWednesdayProvider{
+		indexBars:   makeWedBars(1e11, 1e11, 1e11, 1e6, 1e6, 1e6, 3000, 3010, 3020, 3030),
+		snapshots:   snapshots,
+		snapshotSrc: "腾讯财经",
+		dailyMap: map[string][]Bar{
+			"600001": bars600001, // rank 4 (5e8), tue=1.4x, wed=1.6x, shrinking volume OK
+			"600002": makeWedBars(5.5e8, 8e8, 9e8, 1000, 1000, 1000, 10.8, 10.8, 11.0, 11.2), // excluded: mon_high <= prev_high
+			"300001": makeWedBars(6e8, 9e8, 4e8, 9000, 5000, 12000, 10.2, 10.6, 10.9, 11.3),   // tue only (1.5x)
+			"688001": makeWedBars(4e8, 3e8, 6e8, 1000, 1000, 1000, 10.2, 10.6, 10.9, 11.3),    // wed only (1.5x)
+			"600003": makeWedBars(7e8, 8.4e8, 14e8, 1000, 1000, 1000, 10.2, 10.6, 10.9, 11.3), // rank 1, tue=1.2x, wed=2.0x
+		},
+		conceptsMap: map[string][]string{
+			"600001": {"安徽板块", "融资融券", "有色金属", "磁性材料", "光刻机"},
+			"600003": {"专精特新", "AI算力"},
+			"300001": {"不应该拉取"},
+			"688001": {"不应该拉取"},
+		},
+	}
+
+	out, err := RunWednesdayScreening(context.Background(), provider, WednesdayParams{Workers: 2}, nil)
+	if err != nil {
+		t.Fatalf("screening failed: %v", err)
+	}
+
+	if out.WeekMonday != "2026-12-21" || out.MonDate != "2026-12-21" || out.TueDate != "2026-12-22" || out.WedDate != "2026-12-23" {
+		t.Fatalf("unexpected dates: %+v", out)
+	}
+	if out.Stats["universe_count"] != 5 {
+		t.Fatalf("universe_count=%v, want 5", out.Stats["universe_count"])
+	}
+	if out.Stats["monday_top_count"] != 5 {
+		t.Fatalf("monday_top_count=%v, want 5", out.Stats["monday_top_count"])
+	}
+	if out.Stats["monday_pool_count"] != 4 {
+		t.Fatalf("monday_pool_count=%v, want 4 (600002 excluded)", out.Stats["monday_pool_count"])
+	}
+	if out.Stats["tuesday_pool_count"] != 3 || out.Stats["wednesday_pool_count"] != 3 || out.Stats["overlap_count"] != 2 {
+		t.Fatalf("unexpected pool counts: %+v", out.Stats)
+	}
+
+	// Overlap sorted by wed_vs_mon_ratio desc: 600003 (2.0) before 600001 (1.6).
+	if len(out.OverlapPool) != 2 || out.OverlapPool[0]["code"] != "600003" || out.OverlapPool[1]["code"] != "600001" {
+		t.Fatalf("unexpected overlap order: %+v", out.OverlapPool)
+	}
+	r600001 := out.OverlapPool[1]
+	if r600001["mon_amount_rank"] != 4 {
+		t.Fatalf("600001 mon_amount_rank=%v, want 4 (behind 600003/300001/600002)", r600001["mon_amount_rank"])
+	}
+	if r600001["prev_high"] != 10.2 || r600001["mon_high"] != 10.6 {
+		t.Fatalf("600001 highs=%v/%v, want 10.2/10.6", r600001["prev_high"], r600001["mon_high"])
+	}
+	if r600001["tue_vs_mon_ratio"] != 1.4 || r600001["wed_vs_mon_ratio"] != 1.6 {
+		t.Fatalf("600001 ratios=%v/%v, want 1.4/1.6", r600001["tue_vs_mon_ratio"], r600001["wed_vs_mon_ratio"])
+	}
+	if !reflect.DeepEqual(r600001["core_themes"], []string{"有色金属", "磁性材料"}) {
+		t.Fatalf("600001 core_themes=%v, want [有色金属 磁性材料]", r600001["core_themes"])
+	}
+	if r600001["mcap_yi"] != 100.0 {
+		t.Fatalf("600001 mcap_yi=%v, want 100", r600001["mcap_yi"])
+	}
+
+	// Verify concepts fetched ONLY for overlap_pool.
+	if len(provider.conceptCalls) != 2 {
+		t.Fatalf("expected 2 F10 concept calls (overlap only), got %v", provider.conceptCalls)
+	}
+	for _, c := range provider.conceptCalls {
+		if c != "600001" && c != "600003" {
+			t.Fatalf("unexpected F10 concept call for non-overlap stock %s", c)
+		}
+	}
+
+	// Verify non-overlap rows have empty non-nil core_themes slice.
+	for _, r := range out.TuesdayPool {
+		themes, ok := r["core_themes"].([]string)
+		if !ok || themes == nil {
+			t.Fatalf("tuesday pool core_themes must be non-nil []string, got %#v", r["core_themes"])
+		}
+		if r["code"] == "300001" && len(themes) != 0 {
+			t.Fatalf("non-overlap 300001 should have empty core_themes, got %v", themes)
+		}
+	}
+
+	// Verify JSON marshaling produces [] instead of null and valid JSON.
+	if _, err := json.Marshal(out); err != nil {
+		t.Fatalf("json.Marshal(out) failed: %v", err)
+	}
+}
+
+func TestWednesdayNoiseKeywordFiltering(t *testing.T) {
+	if !IsWednesdayNoiseTheme("安徽板块", nil) {
+		t.Fatal("expected 安徽板块 to be filtered")
+	}
+	if !IsWednesdayNoiseTheme("融资融券", nil) {
+		t.Fatal("expected 融资融券 to be filtered")
+	}
+	if !IsWednesdayNoiseTheme("专精特新", nil) {
+		t.Fatal("expected 专精特新 to be filtered")
+	}
+	if !IsWednesdayNoiseTheme("概念_", nil) {
+		t.Fatal("expected trailing underscore to be filtered")
+	}
+	if IsWednesdayNoiseTheme("有色金属", nil) {
+		t.Fatal("expected 有色金属 to be kept")
+	}
+	if IsWednesdayNoiseTheme("磁性材料", nil) {
+		t.Fatal("expected 磁性材料 to be kept")
+	}
+
+	raw := []string{"融资融券", "有色金属", "有色金属", "定制噪声", "磁性材料", "半导体"}
+	// Default list keeps first 2 non-noise unique tags.
+	gotDefault := FilterWednesdayConcepts(raw, nil, 2)
+	if !reflect.DeepEqual(gotDefault, []string{"有色金属", "定制噪声"}) {
+		t.Fatalf("default filter=%v, want [有色金属 定制噪声]", gotDefault)
+	}
+	// Custom list replaces default (so 融资融券 passes, 定制噪声 is filtered).
+	gotCustom := FilterWednesdayConcepts(raw, []string{"定制噪声"}, 2)
+	if !reflect.DeepEqual(gotCustom, []string{"融资融券", "有色金属"}) {
+		t.Fatalf("custom filter=%v, want [融资融券 有色金属]", gotCustom)
+	}
+	// ExtraNoiseKeywords extends default list inside RunWednesdayScreening.
+	active := resolveWednesdayNoiseKeywords(WednesdayParams{ExtraNoiseKeywords: []string{"定制噪声"}})
+	gotExtra := FilterWednesdayConcepts(raw, active, 2)
+	if !reflect.DeepEqual(gotExtra, []string{"有色金属", "磁性材料"}) {
+		t.Fatalf("extra noise filter=%v, want [有色金属 磁性材料]", gotExtra)
+	}
+}
+
+func TestWednesdayF10FailureGracefulDegradation(t *testing.T) {
+	provider := &fakeWednesdayProvider{
+		indexBars:   makeWedBars(1e11, 1e11, 1e11, 1e6, 1e6, 1e6, 3000, 3010, 3020, 3030),
+		snapshots:   []AShareCandidate{{Code: "600001", TXSymbol: "sh600001", Name: "主板重合", Board: "沪主板"}},
+		snapshotSrc: "腾讯财经",
+		dailyMap: map[string][]Bar{
+			"600001": makeWedBars(5e8, 7e8, 8e8, 1000, 1200, 1500, 10.0, 10.5, 10.8, 11.0),
+		},
+		conceptsErr: errors.New("eastmoney F10 timeout"),
+	}
+
+	out, err := RunWednesdayScreening(context.Background(), provider, WednesdayParams{Workers: 2}, nil)
+	if err != nil {
+		t.Fatalf("expected graceful F10 degradation, got error: %v", err)
+	}
+	if len(out.OverlapPool) != 1 {
+		t.Fatalf("overlap length=%d, want 1", len(out.OverlapPool))
+	}
+	themes, ok := out.OverlapPool[0]["core_themes"].([]string)
+	if !ok || themes == nil || len(themes) != 0 {
+		t.Fatalf("core_themes=%#v, want empty non-nil []string", out.OverlapPool[0]["core_themes"])
+	}
+}
+
+func TestWednesdayCancelReturnsErrCancelled(t *testing.T) {
+	baseProvider := &fakeWednesdayProvider{
+		indexBars:   makeWedBars(1e11, 1e11, 1e11, 1e6, 1e6, 1e6, 3000, 3010, 3020, 3030),
+		snapshots:   []AShareCandidate{{Code: "600001", TXSymbol: "sh600001", Name: "主板重合", Board: "沪主板"}},
+		snapshotSrc: "腾讯财经",
+		dailyMap: map[string][]Bar{
+			"600001": makeWedBars(5e8, 7e8, 8e8, 1000, 1200, 1500, 10.0, 10.5, 10.8, 11.0),
+		},
+	}
+
+	// Pre-cancelled context.
+	cancelledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := RunWednesdayScreening(cancelledCtx, baseProvider, WednesdayParams{}, nil); !errors.Is(err, ErrCancelled) {
+		t.Fatalf("pre-cancelled err=%v, want ErrCancelled", err)
+	}
+
+	// Mid-run cancellation during daily fetch.
+	midCtx, midCancel := context.WithCancel(context.Background())
+	midProvider := &fakeWednesdayProvider{
+		indexBars:   baseProvider.indexBars,
+		snapshots:   baseProvider.snapshots,
+		snapshotSrc: "腾讯财经",
+		dailyFn: func(ctx context.Context, code string, limit int, useProxy bool) ([]Bar, string, error) {
+			midCancel()
+			return nil, "", ctx.Err()
+		},
+	}
+	if _, err := RunWednesdayScreening(midCtx, midProvider, WednesdayParams{Workers: 1}, nil); !errors.Is(err, ErrCancelled) {
+		t.Fatalf("mid-run daily cancel err=%v, want ErrCancelled", err)
+	}
+
+	// Mid-run cancellation during F10 concepts fetch.
+	f10Ctx, f10Cancel := context.WithCancel(context.Background())
+	f10Provider := &fakeWednesdayProvider{
+		indexBars:   baseProvider.indexBars,
+		snapshots:   baseProvider.snapshots,
+		snapshotSrc: "腾讯财经",
+		dailyMap:    baseProvider.dailyMap,
+		conceptsFn: func(ctx context.Context, code string, useProxy bool) ([]string, error) {
+			f10Cancel()
+			return nil, ctx.Err()
+		},
+	}
+	if _, err := RunWednesdayScreening(f10Ctx, f10Provider, WednesdayParams{Workers: 1}, nil); !errors.Is(err, ErrCancelled) {
+		t.Fatalf("mid-run F10 cancel err=%v, want ErrCancelled", err)
+	}
+}
+
+func TestWednesdayEdgeCasesAndWorkerClamping(t *testing.T) {
+	if got := normalizeWednesdayWorkers(0); got != WednesdayDefaultWorkers {
+		t.Fatalf("workers 0 -> %d, want %d", got, WednesdayDefaultWorkers)
+	}
+	if got := normalizeWednesdayWorkers(-5); got != WednesdayDefaultWorkers {
+		t.Fatalf("workers -5 -> %d, want %d", got, WednesdayDefaultWorkers)
+	}
+	if got := normalizeWednesdayWorkers(99); got != WednesdayMaxWorkers {
+		t.Fatalf("workers 99 -> %d, want %d", got, WednesdayMaxWorkers)
+	}
+	if _, err := RunWednesdayScreening(context.Background(), nil, WednesdayParams{}, nil); err == nil {
+		t.Fatal("expected error for nil provider")
+	}
+
+	emptyProvider := &fakeWednesdayProvider{
+		indexBars: makeWedBars(1e11, 1e11, 1e11, 1e6, 1e6, 1e6, 3000, 3010, 3020, 3030),
+		snapshots: nil,
+	}
+	if _, err := RunWednesdayScreening(context.Background(), emptyProvider, WednesdayParams{}, nil); err == nil {
+		t.Fatal("expected error for empty snapshots")
+	}
+
+	// Empty noise keyword slice falls back cleanly to DefaultWednesdayNoiseKeywords.
+	if !strings.Contains(strings.Join(resolveWednesdayNoiseKeywords(WednesdayParams{}), ","), "融资融券") {
+		t.Fatal("expected default noise keywords when NoiseKeywords is empty")
+	}
+}

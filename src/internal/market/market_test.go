@@ -1,0 +1,903 @@
+package market
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"math"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+func TestTTLCacheLifecycleAndConcurrency(t *testing.T) {
+	now := time.Date(2026, 4, 20, 10, 0, 0, 0, shanghaiLoc)
+	c := NewTTLCache[string, int](5 * time.Minute)
+	c.nowFn = func() time.Time { return now }
+
+	if _, ok := c.Get("missing"); ok {
+		t.Fatal("expected miss on empty cache")
+	}
+
+	c.Set("a", 1)
+	if v, ok := c.Get("a"); !ok || v != 1 {
+		t.Fatalf("expected (1, true), got (%d, %v)", v, ok)
+	}
+
+	c.Set("a", 2)
+	if v, ok := c.Get("a"); !ok || v != 2 {
+		t.Fatalf("expected overwrite (2, true), got (%d, %v)", v, ok)
+	}
+
+	c.SetWithTTL("short", 9, 10*time.Second)
+	now = now.Add(11 * time.Second)
+	if _, ok := c.Get("short"); ok {
+		t.Fatal("expected short entry to expire")
+	}
+	if v, ok := c.Get("a"); !ok || v != 2 {
+		t.Fatalf("expected long entry to remain, got (%d, %v)", v, ok)
+	}
+	if c.Len() != 1 {
+		t.Fatalf("expected Len()=1, got %d", c.Len())
+	}
+
+	c.Delete("a")
+	if c.Len() != 0 {
+		t.Fatalf("expected Len()=0 after Delete, got %d", c.Len())
+	}
+
+	c.Set("x", 10)
+	c.Set("y", 20)
+	c.Clear()
+	if c.Len() != 0 {
+		t.Fatalf("expected Len()=0 after Clear, got %d", c.Len())
+	}
+
+	// Concurrency smoke test (run with -race).
+	var wg sync.WaitGroup
+	for i := 0; i < 16; i++ {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			for j := 0; j < 200; j++ {
+				key := fmt.Sprintf("k-%d-%d", id, j%10)
+				c.Set(key, j)
+				_, _ = c.Get(key)
+				if j%50 == 0 {
+					c.Delete(key)
+				}
+			}
+		}(i)
+	}
+	wg.Wait()
+}
+
+func TestAShareDailyCacheRolloverAndTradingHours(t *testing.T) {
+	dc := newAShareDailyCache[string, string]()
+	// Monday 10:00 CST (trading hours)
+	tradingTime := time.Date(2026, 4, 20, 10, 0, 0, 0, shanghaiLoc)
+	if !IsAShareTradingNow(tradingTime) {
+		t.Fatal("expected Monday 10:00 CST to be trading hours")
+	}
+	dc.Set("sh600519:320", "v1", tradingTime)
+	if _, ok := dc.Get("sh600519:320", tradingTime); ok {
+		t.Fatal("expected cache disabled during trading hours")
+	}
+
+	// Monday 16:00 CST (after close)
+	afterClose := time.Date(2026, 4, 20, 16, 0, 0, 0, shanghaiLoc)
+	if IsAShareTradingNow(afterClose) {
+		t.Fatal("expected Monday 16:00 CST to be non-trading hours")
+	}
+	dc.Set("sh600519:320", "v1", afterClose)
+	if v, ok := dc.Get("sh600519:320", afterClose); !ok || v != "v1" {
+		t.Fatalf("expected cache hit after close, got (%q, %v)", v, ok)
+	}
+
+	// Tuesday 08:30 CST (next calendar day before open -> invalidated)
+	nextDayPreOpen := time.Date(2026, 4, 21, 8, 30, 0, 0, shanghaiLoc)
+	if _, ok := dc.Get("sh600519:320", nextDayPreOpen); ok {
+		t.Fatal("expected cache invalidated across Asia/Shanghai calendar date rollover")
+	}
+
+	// Saturday 11:00 CST (weekend -> non-trading hours)
+	weekend := time.Date(2026, 4, 25, 11, 0, 0, 0, shanghaiLoc)
+	if IsAShareTradingNow(weekend) {
+		t.Fatal("expected Saturday to be non-trading hours")
+	}
+	dc.Set("sh600519:320", "wk", weekend)
+	if v, ok := dc.Get("sh600519:320", weekend); !ok || v != "wk" {
+		t.Fatalf("expected cache hit on weekend, got (%q, %v)", v, ok)
+	}
+}
+
+func TestFlexFloatAndFlexIntEdgeCases(t *testing.T) {
+	type payload struct {
+		F1 FlexFloat `json:"f1"`
+		F2 FlexFloat `json:"f2"`
+		F3 FlexFloat `json:"f3"`
+		F4 FlexFloat `json:"f4"`
+		F5 FlexFloat `json:"f5"`
+		F6 FlexFloat `json:"f6"`
+		F7 FlexFloat `json:"f7"`
+		F8 FlexFloat `json:"f8"`
+		I1 FlexInt   `json:"i1"`
+		I2 FlexInt   `json:"i2"`
+		I3 FlexInt   `json:"i3"`
+		I4 FlexInt   `json:"i4"`
+		I5 FlexInt   `json:"i5"`
+		I6 FlexInt   `json:"i6"`
+		I7 FlexInt   `json:"i7"`
+	}
+	raw := `{
+		"f1": "-",
+		"f2": "",
+		"f3": null,
+		"f4": "N/A",
+		"f5": "123.45",
+		"f6": 67,
+		"f7": "NaN",
+		"f8": [1, 2],
+		"i1": "-",
+		"i2": "",
+		"i3": null,
+		"i4": "N/A",
+		"i5": "20200115",
+		"i6": 42.9,
+		"i7": {"bad": true}
+	}`
+	var p payload
+	if err := json.Unmarshal([]byte(raw), &p); err != nil {
+		t.Fatalf("unexpected unmarshal error: %v", err)
+	}
+
+	for name, f := range map[string]FlexFloat{"f1": p.F1, "f2": p.F2, "f3": p.F3, "f4": p.F4, "f7": p.F7, "f8": p.F8} {
+		if f.Valid || f.Ptr() != nil {
+			t.Errorf("%s expected invalid, got %+v", name, f)
+		}
+	}
+	if !p.F5.Valid || p.F5.Float64() != 123.45 {
+		t.Errorf("f5 expected 123.45, got %+v", p.F5)
+	}
+	if !p.F6.Valid || p.F6.Float64() != 67 {
+		t.Errorf("f6 expected 67, got %+v", p.F6)
+	}
+
+	for name, iv := range map[string]FlexInt{"i1": p.I1, "i2": p.I2, "i3": p.I3, "i4": p.I4, "i7": p.I7} {
+		if iv.Valid || iv.Ptr() != nil {
+			t.Errorf("%s expected invalid, got %+v", name, iv)
+		}
+	}
+	if !p.I5.Valid || p.I5.Int() != 20200115 {
+		t.Errorf("i5 expected 20200115, got %+v", p.I5)
+	}
+	if !p.I6.Valid || p.I6.Int64() != 42 {
+		t.Errorf("i6 expected 42, got %+v", p.I6)
+	}
+
+	// Marshaling invalid / NaN produces JSON null.
+	b, err := json.Marshal(FlexFloat{Val: math.NaN(), Valid: true})
+	if err != nil || string(b) != "null" {
+		t.Fatalf("expected null for NaN FlexFloat, got %q err=%v", string(b), err)
+	}
+}
+
+func newTestClient(ep Endpoints, now time.Time, fb HistoryFallback) *Client {
+	return NewClient(ClientOptions{
+		Endpoints:       ep,
+		AShareTransport: http.DefaultTransport,
+		USTransport:     http.DefaultTransport,
+		USFallback:      fb,
+		NowFn:           func() time.Time { return now },
+		SleepFn:         func(context.Context, time.Duration) error { return nil },
+	})
+}
+
+func TestAShareSnapshotsFallbackAndEarlyStop(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 4, 20, 16, 0, 0, 0, shanghaiLoc)
+
+	// 1. Tencent early-stop vs full scan.
+	var txPages atomic.Int32
+	txServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		offset := r.URL.Query().Get("offset")
+		txPages.Add(1)
+		items := make([]map[string]any, 0, tencentRankPageSize)
+		if offset == "0" {
+			for i := 0; i < tencentRankPageSize; i++ {
+				turnoverWan := 50000.0 - float64(i)*100.0 // ends at 30100 wan (3.01 yi)
+				if i == tencentRankPageSize-1 {
+					turnoverWan = 2000.0 // 0.20 yi -> triggers early stop if threshold > 0.20
+				}
+				items = append(items, map[string]any{
+					"code":     fmt.Sprintf("sh60%04d", i),
+					"name":     fmt.Sprintf("测试%d", i),
+					"zxj":      "12.5",
+					"zdf":      "2.1",
+					"turnover": fmt.Sprintf("%.1f", turnoverWan),
+					"volume":   "1000",
+					"hsl":      "1.5",
+					"zsz":      "100.0",
+					"ltsz":     "80.0",
+				})
+			}
+		} else {
+			items = append(items, map[string]any{
+				"code":     "sz000001",
+				"name":     "*ST测试",
+				"zxj":      "10.0",
+				"zdf":      "-1.0",
+				"turnover": "1000.0",
+				"volume":   "500",
+				"zsz":      "50.0",
+			})
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"code": 0,
+			"data": map[string]any{"rank_list": items},
+		})
+	}))
+	defer txServer.Close()
+
+	c := newTestClient(Endpoints{TencentRankURL: txServer.URL}, now, nil)
+
+	// Early-stop at 0.3 yi (3000 wan) -> only 1 page fetched.
+	rows, src, err := c.FetchAShareSnapshots(ctx, AShareSnapshotOptions{
+		Strategy:             "stage2",
+		EarlyStopMinAmountYi: 0.3,
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if src != "腾讯财经" || len(rows) != tencentRankPageSize || txPages.Load() != 1 {
+		t.Fatalf("expected 1 page (early stop), got src=%q len=%d pages=%d", src, len(rows), txPages.Load())
+	}
+
+	// Full scan (EarlyStopMinAmountYi = 0) -> fetches 2nd page too.
+	txPages.Store(0)
+	rows, _, err = c.FetchAShareSnapshots(ctx, AShareSnapshotOptions{
+		Strategy:             "stage2",
+		EarlyStopMinAmountYi: 0,
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if txPages.Load() != 2 || len(rows) != tencentRankPageSize+1 {
+		t.Fatalf("expected 2 pages (full scan), got len=%d pages=%d", len(rows), txPages.Load())
+	}
+	if !rows[len(rows)-1].IsST {
+		t.Errorf("expected *ST stock to have IsST=true")
+	}
+
+	// 2. Tencent fail -> Eastmoney ok.
+	failSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer failSrv.Close()
+
+	emSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"data": map[string]any{
+				"diff": []map[string]any{
+					{
+						"f12": "688981",
+						"f13": 1,
+						"f14": "中芯国际",
+						"f2":  "90.5",
+						"f3":  "3.2",
+						"f5":  "50000",
+						"f6":  "450000000",
+						"f8":  "2.5",
+						"f20": 700000000000.0,
+						"f21": 200000000000.0,
+						"f24": -1.0,
+						"f26": 20200716,
+					},
+				},
+			},
+		})
+	}))
+	defer emSrv.Close()
+
+	c2 := newTestClient(Endpoints{
+		TencentRankURL:    failSrv.URL,
+		EastmoneyClistURL: emSrv.URL,
+	}, now, nil)
+	rows, src, err = c2.FetchAShareSnapshots(ctx, AShareSnapshotOptions{Strategy: "stage2", EarlyStopMinAmountYi: 0.3})
+	if err != nil {
+		t.Fatalf("expected Eastmoney fallback ok, got err=%v", err)
+	}
+	if src != "东方财富(备用)" || len(rows) != 1 || rows[0].Board != "科创板" || rows[0].Symbol != "688981.SH" {
+		t.Fatalf("unexpected Eastmoney result: src=%q rows=%+v", src, rows)
+	}
+
+	// 3. Tencent fail + Eastmoney fail -> Sina ok.
+	sinaSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode([]map[string]any{
+			{
+				"code":          "300750",
+				"name":          "宁德时代",
+				"trade":         "250.0",
+				"changepercent": "1.5",
+				"volume":        "1000000", // shares -> 10000 hands
+				"amount":        "250000000",
+				"turnoverratio": "0.9",
+				"mktcap":        "110000000", // 万元 -> 11000 亿
+				"nmc":           "95000000",
+			},
+		})
+	}))
+	defer sinaSrv.Close()
+
+	c3 := newTestClient(Endpoints{
+		TencentRankURL:    failSrv.URL,
+		EastmoneyClistURL: failSrv.URL,
+		SinaListURL:       sinaSrv.URL,
+	}, now, nil)
+	rows, src, err = c3.FetchAShareSnapshots(ctx, AShareSnapshotOptions{Strategy: "stage2", EarlyStopMinAmountYi: 0.3})
+	if err != nil {
+		t.Fatalf("expected Sina fallback ok, got err=%v", err)
+	}
+	if src != "新浪财经(备用)" || len(rows) != 1 || rows[0].Board != "创业板" {
+		t.Fatalf("unexpected Sina result: src=%q rows=%+v", src, rows)
+	}
+	if rows[0].Volume == nil || *rows[0].Volume != 10000 {
+		t.Fatalf("expected Sina volume converted to 10000 hands, got %v", rows[0].Volume)
+	}
+	if rows[0].MarketCapYi == nil || *rows[0].MarketCapYi != 11000 {
+		t.Fatalf("expected Sina market cap 11000 yi, got %v", rows[0].MarketCapYi)
+	}
+}
+
+func TestAShareDailyFallbackAndSTARNormalization(t *testing.T) {
+	ctx := context.Background()
+	afterClose := time.Date(2026, 4, 20, 16, 0, 0, 0, shanghaiLoc)
+
+	txSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		param := r.URL.Query().Get("param")
+		if strings.HasPrefix(param, "sh688981") {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"code": 0,
+				"data": map[string]any{
+					"sh688981": map[string]any{
+						"qfqday": [][]any{
+							// row[8] present (1234.5 万元 -> 12,345,000 元)
+							{"2026-04-17", "50.0", "51.0", "52.0", "49.5", "240000", map[string]any{}, "1.2", "1234.5"},
+							// row[8] missing -> STAR fallback uses close * volume (NOT * 100)
+							{"2026-04-20", "51.0", "50.0", "52.0", "49.0", "100000"},
+						},
+					},
+				},
+			})
+			return
+		}
+		if strings.HasPrefix(param, "sh600519") {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"code": 0,
+				"data": map[string]any{
+					"sh600519": map[string]any{
+						"qfqday": [][]any{
+							// row[8] missing -> mainboard fallback uses close * volume * 100
+							{"2026-04-20", "1500.0", "1500.0", "1510.0", "1490.0", "1000"},
+						},
+					},
+				},
+			})
+			return
+		}
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer txSrv.Close()
+
+	emSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"data": map[string]any{
+				"name": "宁德时代",
+				"klines": []string{
+					"2026-04-20,248.0,250.0,252.0,247.0,10000,250000000.0",
+				},
+			},
+		})
+	}))
+	defer emSrv.Close()
+
+	c := newTestClient(Endpoints{
+		TencentKlineURL:   txSrv.URL,
+		EastmoneyKlineURL: emSrv.URL,
+	}, afterClose, nil)
+
+	starBars, src, err := c.FetchAShareDaily(ctx, "688981.SH", 10, false)
+	if err != nil {
+		t.Fatalf("unexpected STAR error: %v", err)
+	}
+	if src != "tx" || len(starBars) != 2 {
+		t.Fatalf("expected tx 2 bars, got src=%q len=%d", src, len(starBars))
+	}
+	if starBars[0].Amount != 12345000 {
+		t.Errorf("STAR row[8] expected 12345000 yuan, got %v", starBars[0].Amount)
+	}
+	if starBars[1].Amount != 5000000 {
+		t.Errorf("STAR fallback expected close*vol=5000000 yuan, got %v", starBars[1].Amount)
+	}
+
+	// Non-trading hours cache hit.
+	_, src2, err := c.FetchAShareDaily(ctx, "688981", 10, false)
+	if err != nil || src2 != "cache" {
+		t.Fatalf("expected cache hit after close, got src=%q err=%v", src2, err)
+	}
+
+	// Mainboard fallback amount uses * 100.
+	mbBars, _, err := c.FetchAShareDaily(ctx, "600519", 10, false)
+	if err != nil || len(mbBars) != 1 {
+		t.Fatalf("unexpected mainboard error: %v", err)
+	}
+	if mbBars[0].Amount != 150000000 {
+		t.Errorf("mainboard fallback expected close*vol*100=150000000 yuan, got %v", mbBars[0].Amount)
+	}
+
+	// Tencent fail -> Eastmoney fallback.
+	emBars, emSrc, err := c.FetchAShareDaily(ctx, "300750.SZ", 10, false)
+	if err != nil || emSrc != "em" || len(emBars) != 1 {
+		t.Fatalf("expected em fallback ok, got src=%q len=%d err=%v", emSrc, len(emBars), err)
+	}
+	if emBars[0].Amount != 250000000 {
+		t.Errorf("Eastmoney amount mismatch: %v", emBars[0].Amount)
+	}
+}
+
+type stubUSFallback struct {
+	called atomic.Int32
+	bars   []Bar
+	err    error
+}
+
+func (s *stubUSFallback) FetchUSHistory(_ context.Context, _, _ string) ([]Bar, error) {
+	s.called.Add(1)
+	return s.bars, s.err
+}
+
+func TestUSSnapshotsYahooAdjustAndFallback(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 4, 20, 16, 0, 0, 0, newYorkLoc)
+
+	// TradingView mock returning 1 blacklisted (AAPL) + 1 valid (CRWD).
+	tvSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Errorf("invalid TV JSON payload: %v", err)
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"totalCount": 2,
+			"data": []map[string]any{
+				{
+					"s": "NASDAQ:AAPL",
+					"d": []any{"AAPL", "Apple Inc.", "NASDAQ", 200.0, 1.0, 1e7, 5e7, 1.2, 3e12, 195.0, 190.0, 180.0, 175.0, 210.0, 160.0, 3.0, 8.0, 15.0, 20.0},
+				},
+				{
+					"s": "NASDAQ:CRWD",
+					"d": []any{"CRWD", "CrowdStrike Holdings", "NASDAQ", 350.0, 2.5, 4e6, 3e6, 1.8, 8.5e10, 340.0, 320.0, 290.0, 270.0, 360.0, 210.0, 10.0, 25.0, 45.0, 60.0},
+				},
+			},
+		})
+	}))
+	defer tvSrv.Close()
+
+	// Yahoo v8 mock: returns adjclose ratio 0.5 for BRK-B, fails 500 for FAIL.
+	yahooSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/FAIL") {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		ts := time.Date(2026, 4, 17, 16, 0, 0, 0, newYorkLoc).Unix()
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"chart": map[string]any{
+				"result": []map[string]any{
+					{
+						"meta": map[string]any{
+							"symbol":               "BRK-B",
+							"shortName":            "Berkshire Hathaway Inc.",
+							"exchangeTimezoneName": "America/New_York",
+							"regularMarketPrice":   410.0,
+						},
+						"timestamp": []int64{ts},
+						"indicators": map[string]any{
+							"quote": []map[string]any{
+								{
+									"open":   []float64{400.0},
+									"high":   []float64{420.0},
+									"low":    []float64{390.0},
+									"close":  []float64{400.0},
+									"volume": []float64{3000000},
+								},
+							},
+							"adjclose": []map[string]any{
+								{"adjclose": []float64{200.0}},
+							},
+						},
+					},
+				},
+			},
+		})
+	}))
+	defer yahooSrv.Close()
+
+	fb := &stubUSFallback{
+		bars: []Bar{{Date: "2026-04-17", Open: 10, High: 11, Low: 9, Close: 10.5, Volume: 1000}},
+	}
+	c := newTestClient(Endpoints{
+		TradingViewScanURL: tvSrv.URL,
+		YahooChartBaseURL:  yahooSrv.URL,
+	}, now, fb)
+
+	// Symbol normalization.
+	tvTick, yfSym, err := NormalizeUSSymbol("NYSE:BRK-B.US")
+	if err != nil || tvTick != "BRK.B" || yfSym != "BRK-B" {
+		t.Fatalf("unexpected normalize result: %q %q err=%v", tvTick, yfSym, err)
+	}
+
+	// TradingView blacklist filtering.
+	snaps, src, err := c.FetchUSSnapshots(ctx, "stage2", 30)
+	if err != nil || src != "TradingView" {
+		t.Fatalf("unexpected TV error: src=%q err=%v", src, err)
+	}
+	if len(snaps) != 1 || snaps[0].Ticker != "CRWD" || snaps[0].Symbol != "CRWD.US" {
+		t.Fatalf("expected only CRWD after blacklist filter, got %+v", snaps)
+	}
+
+	// Yahoo adjclose auto-adjustment (ratio 0.5).
+	bars, name, ySrc, err := c.FetchUSDaily(ctx, "BRK.B", "18mo")
+	if err != nil || ySrc != "yahoo_v8" || name != "Berkshire Hathaway Inc." {
+		t.Fatalf("unexpected Yahoo result: name=%q src=%q err=%v", name, ySrc, err)
+	}
+	if len(bars) != 1 || bars[0].Open != 200 || bars[0].High != 210 || bars[0].Low != 195 || bars[0].Close != 200 {
+		t.Fatalf("expected adjclose ratio 0.5 applied, got %+v", bars)
+	}
+
+	// Yahoo error triggers HistoryFallback.
+	fbBars, _, fbSrc, err := c.FetchUSDaily(ctx, "FAIL", "18mo")
+	if err != nil || fbSrc != "fallback" || fb.called.Load() != 1 || len(fbBars) != 1 {
+		t.Fatalf("expected fallback invoked once, got src=%q called=%d err=%v", fbSrc, fb.called.Load(), err)
+	}
+
+	// Batch download.
+	batch, failed, err := c.FetchUSDailyBatch(ctx, []string{"BRK-B", "FAIL", "BRK-B"}, "18mo", 4)
+	if err != nil || failed != 0 || len(batch) != 2 {
+		t.Fatalf("expected batch 2 ok / 0 fail, got len=%d failed=%d err=%v", len(batch), failed, err)
+	}
+}
+
+func TestLookupStockCachingAndValidation(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 4, 20, 16, 0, 0, 0, shanghaiLoc)
+
+	var cnHits, usHits atomic.Int32
+	txSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		cnHits.Add(1)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"code": 0,
+			"data": map[string]any{
+				"sh600519": map[string]any{
+					"qfqday": [][]any{{"2026-04-20", "1500", "1505", "1510", "1495", "1000"}},
+					"qt": map[string]any{
+						"sh600519": []any{"1", "贵州茅台", "600519", "1505.00"},
+					},
+				},
+			},
+		})
+	}))
+	defer txSrv.Close()
+
+	yahooSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		usHits.Add(1)
+		if strings.HasSuffix(r.URL.Path, "/NOPE") {
+			_ = json.NewEncoder(w).Encode(map[string]any{"chart": map[string]any{"result": []any{}}})
+			return
+		}
+		ts := time.Date(2026, 4, 17, 16, 0, 0, 0, newYorkLoc).Unix()
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"chart": map[string]any{
+				"result": []map[string]any{
+					{
+						"meta":       map[string]any{"shortName": "NVIDIA Corp.", "regularMarketPrice": 120.0},
+						"timestamp":  []int64{ts},
+						"indicators": map[string]any{"quote": []map[string]any{{"open": []float64{118}, "high": []float64{121}, "low": []float64{117}, "close": []float64{120}, "volume": []float64{1000}}}},
+					},
+				},
+			},
+		})
+	}))
+	defer yahooSrv.Close()
+
+	tvSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": []any{}})
+	}))
+	defer tvSrv.Close()
+
+	c := newTestClient(Endpoints{
+		TencentKlineURL:    txSrv.URL,
+		YahooChartBaseURL:  yahooSrv.URL,
+		TradingViewScanURL: tvSrv.URL,
+	}, now, nil)
+
+	// Invalid market rejected cleanly.
+	if _, err := c.LookupStock(ctx, "CN", "600519"); err == nil {
+		t.Fatal("expected invalid market 'CN' to be rejected")
+	}
+
+	// A-share lookup + cache hit.
+	res1, err := c.LookupStock(ctx, MarketAShare, "600519")
+	if err != nil {
+		t.Fatalf("unexpected ashare lookup error: %v", err)
+	}
+	res2, err := c.LookupStock(ctx, MarketAShare, "sh600519")
+	if err != nil {
+		t.Fatalf("unexpected cached ashare lookup error: %v", err)
+	}
+	if res1.Symbol != "600519.SH" || res1.Name != "贵州茅台" || res1.EastmoneyURL != "https://quote.eastmoney.com/sh600519.html" {
+		t.Fatalf("unexpected ashare lookup payload: %+v", res1)
+	}
+	if res2.Name != "贵州茅台" || cnHits.Load() != 1 {
+		t.Fatalf("expected 1 upstream call due to cache, got hits=%d", cnHits.Load())
+	}
+
+	// US lookup + cache hit.
+	u1, err := c.LookupStock(ctx, MarketUS, "nvda.us")
+	if err != nil || u1.Symbol != "NVDA.US" || u1.Name != "NVIDIA Corp." || u1.Source != "Yahoo Finance" {
+		t.Fatalf("unexpected US lookup: %+v err=%v", u1, err)
+	}
+	if _, err := c.LookupStock(ctx, MarketUS, "NVDA"); err != nil || usHits.Load() != 1 {
+		t.Fatalf("expected 1 US Yahoo hit due to cache, got hits=%d err=%v", usHits.Load(), err)
+	}
+
+	// Not found returns ErrStockNotFound.
+	if _, err := c.LookupStock(ctx, MarketUS, "NOPE"); !errors.Is(err, ErrStockNotFound) {
+		t.Fatalf("expected ErrStockNotFound, got %v", err)
+	}
+}
+
+func TestGetKlineDailyWeeklyMAsAndCache(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 4, 20, 16, 0, 0, 0, shanghaiLoc)
+
+	// Build 60 consecutive weekdays of bars starting 2026-01-05 (Monday).
+	var rawRows [][]any
+	d := time.Date(2026, 1, 5, 0, 0, 0, 0, time.UTC)
+	price := 100.0
+	for len(rawRows) < 60 {
+		if d.Weekday() != time.Saturday && d.Weekday() != time.Sunday {
+			rawRows = append(rawRows, []any{
+				d.Format("2006-01-02"),
+				fmt.Sprintf("%.2f", price),
+				fmt.Sprintf("%.2f", price+1.0),
+				fmt.Sprintf("%.2f", price+2.0),
+				fmt.Sprintf("%.2f", price-1.0),
+				"1000",
+				map[string]any{},
+				"1.0",
+				"1000.0",
+			})
+			price += 1.0
+		}
+		d = d.AddDate(0, 0, 1)
+	}
+
+	var hits atomic.Int32
+	txSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits.Add(1)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"code": 0,
+			"data": map[string]any{
+				"sh600519": map[string]any{"qfqday": rawRows},
+			},
+		})
+	}))
+	defer txSrv.Close()
+
+	c := newTestClient(Endpoints{TencentKlineURL: txSrv.URL}, now, nil)
+
+	daily, err := c.GetKline(ctx, MarketAShare, "600519", "daily")
+	if err != nil {
+		t.Fatalf("unexpected daily kline error: %v", err)
+	}
+	if len(daily.Candles) != 60 {
+		t.Fatalf("expected 60 daily candles, got %d", len(daily.Candles))
+	}
+	if len(daily.MA["ma5"]) != 56 || len(daily.MA["ma50"]) != 11 {
+		t.Fatalf("unexpected MA lengths: ma5=%d ma50=%d", len(daily.MA["ma5"]), len(daily.MA["ma50"]))
+	}
+	// Empty MA200 must be non-nil slice [].
+	if daily.MA["ma200"] == nil || len(daily.MA["ma200"]) != 0 {
+		t.Fatalf("expected non-nil empty ma200 slice, got %#v", daily.MA["ma200"])
+	}
+	if daily.LatestClose == nil || *daily.LatestClose != 160.0 {
+		t.Fatalf("expected latest_close=160.0, got %v", daily.LatestClose)
+	}
+	expectedSL := roundToEven(160.0*0.93, 2)
+	if daily.StopLoss7Pct == nil || *daily.StopLoss7Pct != expectedSL {
+		t.Fatalf("expected stop_loss_7pct=%v, got %v", expectedSL, daily.StopLoss7Pct)
+	}
+
+	// Second call hits klineCache.
+	if _, err := c.GetKline(ctx, MarketAShare, "600519", "daily"); err != nil || hits.Load() != 1 {
+		t.Fatalf("expected kline cache hit, got hits=%d err=%v", hits.Load(), err)
+	}
+
+	// Weekly resampling: 60 weekdays == 12 exact W-FRI weeks.
+	weekly, err := c.GetKline(ctx, MarketAShare, "600519", "weekly")
+	if err != nil {
+		t.Fatalf("unexpected weekly kline error: %v", err)
+	}
+	if len(weekly.Candles) != 12 {
+		t.Fatalf("expected 12 weekly candles, got %d", len(weekly.Candles))
+	}
+	if len(weekly.MA["ma5"]) != 8 || len(weekly.MA["ma10"]) != 3 {
+		t.Fatalf("unexpected weekly MA lengths: ma5=%d ma10=%d", len(weekly.MA["ma5"]), len(weekly.MA["ma10"]))
+	}
+	if weekly.MA["ma40"] == nil || len(weekly.MA["ma40"]) != 0 {
+		t.Fatalf("expected non-nil empty weekly ma40 slice, got %#v", weekly.MA["ma40"])
+	}
+}
+
+func TestGetTradingDays(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 4, 20, 16, 0, 0, 0, shanghaiLoc)
+
+	txSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasPrefix(r.URL.Query().Get("param"), "sh000001") {
+			t.Errorf("expected sh000001 benchmark, got %s", r.URL.Query().Get("param"))
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"code": 0,
+			"data": map[string]any{
+				"sh000001": map[string]any{
+					"qfqday": [][]any{
+						{"2026-04-15", "3000", "3010", "3020", "2990", "1000"},
+						{"2026-04-16", "3010", "3020", "3030", "3000", "1000"},
+						{"2026-04-17", "3020", "3030", "3040", "3010", "1000"},
+						{"2026-04-20", "3030", "3040", "3050", "3020", "1000"},
+					},
+				},
+			},
+		})
+	}))
+	defer txSrv.Close()
+
+	yahooSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasSuffix(r.URL.Path, "/SPY") {
+			t.Errorf("expected SPY benchmark, got %s", r.URL.Path)
+		}
+		t1 := time.Date(2026, 4, 15, 16, 0, 0, 0, newYorkLoc).Unix()
+		t2 := time.Date(2026, 4, 16, 16, 0, 0, 0, newYorkLoc).Unix()
+		t3 := time.Date(2026, 4, 17, 16, 0, 0, 0, newYorkLoc).Unix()
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"chart": map[string]any{
+				"result": []map[string]any{
+					{
+						"meta":      map[string]any{"shortName": "SPDR S&P 500", "exchangeTimezoneName": "America/New_York"},
+						"timestamp": []int64{t1, t2, t3},
+						"indicators": map[string]any{
+							"quote": []map[string]any{
+								{
+									"open":   []float64{500, 501, 502},
+									"high":   []float64{505, 506, 507},
+									"low":    []float64{499, 500, 501},
+									"close":  []float64{502, 503, 504},
+									"volume": []float64{1e7, 1e7, 1e7},
+								},
+							},
+						},
+					},
+				},
+			},
+		})
+	}))
+	defer yahooSrv.Close()
+
+	c := newTestClient(Endpoints{
+		TencentKlineURL:   txSrv.URL,
+		YahooChartBaseURL: yahooSrv.URL,
+	}, now, nil)
+
+	cnDays, err := c.GetTradingDays(ctx, MarketAShare, 2)
+	if err != nil {
+		t.Fatalf("unexpected ashare calendar error: %v", err)
+	}
+	if len(cnDays) != 2 || cnDays[0] != "2026-04-17" || cnDays[1] != "2026-04-20" {
+		t.Fatalf("unexpected ashare trading days: %v", cnDays)
+	}
+
+	usDays, err := c.GetTradingDays(ctx, MarketUS, 2)
+	if err != nil {
+		t.Fatalf("unexpected us calendar error: %v", err)
+	}
+	if len(usDays) != 2 || usDays[0] != "2026-04-16" || usDays[1] != "2026-04-17" {
+		t.Fatalf("unexpected us trading days: %v", usDays)
+	}
+}
+
+func TestFetchLiveQuotesTencentAndEastmoneyFallback(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 4, 20, 14, 0, 0, 0, shanghaiLoc)
+
+	// Build a valid 38+ field Tencent quote line containing a GBK 2-byte sequence with 0x7E ('~') trail byte in the name.
+	fields := make([]string, 40)
+	fields[0] = "1"
+	fields[1] = string([]byte{0x81, 0x7E, 'A'}) // fake GBK char whose trail byte is '~'
+	fields[2] = "600519"
+	fields[3] = "1500.50"
+	fields[4] = "1490.00"
+	fields[5] = "1495.00"
+	fields[6] = "12345"
+	fields[30] = "20260420140000"
+	fields[32] = "0.70"
+	fields[33] = "1510.00"
+	fields[34] = "1488.00"
+	fields[35] = "1500.50/12345/1850123456"
+	fields[37] = "185012"
+	txBody := append([]byte(`v_sh600519="`), []byte(strings.Join(fields, "~"))...)
+	txBody = append(txBody, []byte(`";`)...)
+
+	txSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write(txBody)
+	}))
+	defer txSrv.Close()
+
+	c := newTestClient(Endpoints{TencentQuoteURL: txSrv.URL + "?q="}, now, nil)
+	quotes, err := c.FetchLiveQuotes(ctx, []string{"600519.SH"})
+	if err != nil {
+		t.Fatalf("unexpected Tencent live quote error: %v", err)
+	}
+	if len(quotes) != 1 {
+		t.Fatalf("expected 1 quote, got %d", len(quotes))
+	}
+	q := quotes[0]
+	if q.Code != "600519" || q.Price != 1500.50 || q.PrevClose != 1490.00 || q.ChangePct != 0.70 ||
+		q.Amount != 1850123456 || q.High != 1510.00 || q.Low != 1488.00 || q.Open != 1495.00 ||
+		q.Volume != 12345 || q.Time != "20260420140000" || q.Source != "腾讯实时" {
+		t.Fatalf("unexpected Tencent quote parsed: %+v", q)
+	}
+
+	// Tencent fail -> Eastmoney fallback.
+	failSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusBadGateway)
+	}))
+	defer failSrv.Close()
+
+	emSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"data": map[string]any{
+				"diff": []map[string]any{
+					{
+						"f12": "000001",
+						"f2":  11.25,
+						"f18": 11.10,
+						"f3":  1.35,
+						"f6":  987654321.0,
+						"f15": 11.30,
+						"f16": 11.05,
+						"f17": 11.12,
+						"f5":  880000.0,
+					},
+				},
+			},
+		})
+	}))
+	defer emSrv.Close()
+
+	c2 := newTestClient(Endpoints{
+		TencentQuoteURL:   failSrv.URL + "?q=",
+		EastmoneyUlistURL: emSrv.URL,
+	}, now, nil)
+	quotes, err = c2.FetchLiveQuotes(ctx, []string{"sz000001"})
+	if err != nil {
+		t.Fatalf("unexpected Eastmoney fallback error: %v", err)
+	}
+	if len(quotes) != 1 || quotes[0].Code != "000001" || quotes[0].Source != "东财实时" || quotes[0].Amount != 987654321 {
+		t.Fatalf("unexpected Eastmoney quote: %+v", quotes)
+	}
+}

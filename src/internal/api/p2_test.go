@@ -1,0 +1,338 @@
+package api
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/RobertCXC/FaCai/src/internal/config"
+	"github.com/RobertCXC/FaCai/src/internal/db"
+	"github.com/RobertCXC/FaCai/src/internal/longbridge"
+	"github.com/RobertCXC/FaCai/src/internal/market"
+	"github.com/RobertCXC/FaCai/src/internal/screener"
+)
+
+type fakeWednesdayProvider struct{}
+
+func (fakeWednesdayProvider) FetchIndexDaily(_ context.Context, _ string, _ int, _ bool) ([]screener.Bar, error) {
+	// Complete Mon/Tue/Wed week: 2026-12-14 (Mon), 2026-12-15 (Tue), 2026-12-16 (Wed), plus prior Fri 2026-12-11.
+	return []screener.Bar{
+		{Date: "2026-12-11", Open: 3200, High: 3210, Low: 3190, Close: 3205, Volume: 1000, Amount: 1e11},
+		{Date: "2026-12-14", Open: 3205, High: 3230, Low: 3200, Close: 3220, Volume: 1100, Amount: 1.2e11},
+		{Date: "2026-12-15", Open: 3220, High: 3240, Low: 3215, Close: 3235, Volume: 1200, Amount: 1.3e11},
+		{Date: "2026-12-16", Open: 3235, High: 3260, Low: 3230, Close: 3250, Volume: 1300, Amount: 1.4e11},
+	}, nil
+}
+
+func (fakeWednesdayProvider) FetchFullSnapshots(_ context.Context, _ bool) ([]screener.AShareCandidate, string, error) {
+	return []screener.AShareCandidate{
+		{Code: "600519", TXSymbol: "sh600519", Name: "贵州茅台", Board: "沪主板", Close: ptrF(1520), ChangePct: ptrF(2.1), MCapYuan: ptrF(1.9e12)},
+		{Code: "000001", TXSymbol: "sz000001", Name: "平安银行", Board: "深主板", Close: ptrF(12), ChangePct: ptrF(0.5), MCapYuan: ptrF(2.3e11)},
+	}, "fake-wed", nil
+}
+
+func (fakeWednesdayProvider) FetchDaily(_ context.Context, code string, _ int, _ bool) ([]screener.Bar, string, error) {
+	if code == "600519" {
+		// Mon high (1510) > prev high (1500), Tue amount > Mon, Wed amount > Mon -> overlap_pool!
+		return []screener.Bar{
+			{Date: "2026-12-11", Open: 1490, High: 1500, Low: 1480, Close: 1495, Volume: 20000, Amount: 3e9},
+			{Date: "2026-12-14", Open: 1496, High: 1510, Low: 1490, Close: 1505, Volume: 25000, Amount: 4e9},
+			{Date: "2026-12-15", Open: 1505, High: 1525, Low: 1500, Close: 1518, Volume: 30000, Amount: 5e9},
+			{Date: "2026-12-16", Open: 1518, High: 1535, Low: 1510, Close: 1520, Volume: 35000, Amount: 6e9},
+		}, "fake-wed", nil
+	}
+	// 000001 fails Mon breakout (mon_high 11.9 <= prev_high 12.0).
+	return []screener.Bar{
+		{Date: "2026-12-11", Open: 11.8, High: 12.0, Low: 11.7, Close: 11.9, Volume: 10000, Amount: 1e8},
+		{Date: "2026-12-14", Open: 11.8, High: 11.9, Low: 11.7, Close: 11.85, Volume: 11000, Amount: 1.2e8},
+		{Date: "2026-12-15", Open: 11.85, High: 12.1, Low: 11.8, Close: 12.0, Volume: 15000, Amount: 2e8},
+		{Date: "2026-12-16", Open: 12.0, High: 12.2, Low: 11.9, Close: 12.1, Volume: 16000, Amount: 2.2e8},
+	}, "fake-wed", nil
+}
+
+func (fakeWednesdayProvider) FetchCoreConcepts(_ context.Context, _ string, _ bool) ([]string, error) {
+	return []string{"融资融券", "白酒概念", "酿酒行业"}, nil
+}
+
+type fakeWatchlistAPI struct {
+	groups []longbridge.WatchlistGroup
+	err    error
+}
+
+func (f *fakeWatchlistAPI) WatchedGroups(_ context.Context) ([]longbridge.WatchlistGroup, error) {
+	if f.err != nil {
+		return nil, f.err
+	}
+	return f.groups, nil
+}
+
+func (f *fakeWatchlistAPI) CreateWatchlistGroup(_ context.Context, name string, secs []string) (int64, error) {
+	if f.err != nil {
+		return 0, f.err
+	}
+	id := int64(len(f.groups) + 1)
+	f.groups = append(f.groups, longbridge.WatchlistGroup{ID: id, Name: name, Securities: append([]string(nil), secs...)})
+	return id, nil
+}
+
+func (f *fakeWatchlistAPI) UpdateWatchlistGroup(_ context.Context, id int64, name string, secs []string) error {
+	if f.err != nil {
+		return f.err
+	}
+	for i := range f.groups {
+		if f.groups[i].ID == id {
+			f.groups[i].Name = name
+			f.groups[i].Securities = append([]string(nil), secs...)
+			return nil
+		}
+	}
+	return fmt.Errorf("group %d not found", id)
+}
+
+func (f *fakeWatchlistAPI) HistoryCandlesticksByDate(_ context.Context, _, _ string) ([]market.Bar, error) {
+	return []market.Bar{}, nil
+}
+
+func TestP2LiveQuotesWednesdayAndLongbridge(t *testing.T) {
+	ctx := context.Background()
+	database, err := db.Open(ctx, filepath.Join(t.TempDir(), "p2.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = database.Close() }()
+
+	// Mock Tencent qt.gtimg.cn response for 600519.
+	quoteUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/plain; charset=gbk")
+		fields := make([]string, 45)
+		fields[0] = "1"
+		fields[1] = "MOUTAI"
+		fields[2] = "600519"
+		fields[3] = "1520.50"
+		fields[4] = "1500.00"
+		fields[5] = "1505.00"
+		fields[6] = "30012"
+		fields[30] = "20261225150000"
+		fields[32] = "1.37"
+		fields[33] = "1528.00"
+		fields[34] = "1501.00"
+		fields[35] = "1520.50/30012/4567890123"
+		fields[37] = "456789.01"
+		_, _ = fmt.Fprintf(w, `v_sh600519="%s";`, strings.Join(fields, "~"))
+	}))
+	defer quoteUpstream.Close()
+
+	mkt := market.NewClient(market.ClientOptions{
+		Endpoints: market.Endpoints{
+			TencentQuoteURL: quoteUpstream.URL + "/q=",
+		},
+	})
+	fakeLB := &fakeWatchlistAPI{}
+	lbClient := longbridge.NewClient(t.TempDir(),
+		longbridge.WithCredentials(longbridge.Credentials{
+			AppKey:      "fake-key",
+			AppSecret:   "fake-secret",
+			AccessToken: "fake-token",
+			AuthMode:    longbridge.AuthModeAPIKey,
+		}),
+		longbridge.WithWatchlistAPI(fakeLB),
+	)
+
+	sh, _ := time.LoadLocation("Asia/Shanghai")
+	tm := NewTaskManager(ctx, database, &fakeMarketProvider{}, sh)
+	tm.SetWednesdayProvider(fakeWednesdayProvider{})
+
+	ts := httptest.NewServer(NewHandler(Options{
+		Mode:        config.ModeServer,
+		RootCtx:     ctx,
+		DB:          database,
+		Market:      mkt,
+		Longbridge:  lbClient,
+		TaskManager: tm,
+	}))
+	defer ts.Close()
+
+	// 1. /api/health reflects configured longbridge.
+	resp, err := http.Get(ts.URL + "/api/health")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var health map[string]any
+	_ = json.NewDecoder(resp.Body).Decode(&health)
+	_ = resp.Body.Close()
+	if health["longbridge_installed"] != true || health["longbridge_configured"] != true {
+		t.Fatalf("unexpected health longbridge flags: %v", health)
+	}
+
+	// 2. /api/quotes/live matches frontend contract: { source, quotes: { code: {...} } }.
+	resp, err = http.Get(ts.URL + "/api/quotes/live?codes=600519")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var liveResp struct {
+		Source string                      `json:"source"`
+		Quotes map[string]market.LiveQuote `json:"quotes"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&liveResp); err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	q, ok := liveResp.Quotes["600519"]
+	if resp.StatusCode != http.StatusOK || !ok || q.Price != 1520.5 || q.ChangePct != 1.37 || q.Amount != 4567890123 {
+		t.Fatalf("unexpected /api/quotes/live response: status=%d %+v", resp.StatusCode, liveResp)
+	}
+
+	// 3. Wednesday run -> SSE -> latest -> get -> export csv/codes.
+	resp, err = http.Post(ts.URL+"/api/wednesday/run", "application/json", strings.NewReader(`{"workers":4}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.StatusCode != http.StatusAccepted {
+		body, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		t.Fatalf("POST /api/wednesday/run status=%d body=%s", resp.StatusCode, body)
+	}
+	var task TaskStatus
+	_ = json.NewDecoder(resp.Body).Decode(&task)
+	_ = resp.Body.Close()
+
+	sseResp, err := http.Get(ts.URL + "/api/tasks/" + task.TaskID + "/events")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var finalTask TaskStatus
+	sc := bufio.NewScanner(sseResp.Body)
+	for sc.Scan() {
+		if line := sc.Text(); strings.HasPrefix(line, "data: ") {
+			_ = json.Unmarshal([]byte(strings.TrimPrefix(line, "data: ")), &finalTask)
+		}
+	}
+	_ = sseResp.Body.Close()
+	tm.Wait()
+	if finalTask.Status != "completed" || finalTask.RunID == nil {
+		t.Fatalf("unexpected wednesday task: %+v", finalTask)
+	}
+	wedID := *finalTask.RunID
+
+	resp, err = http.Get(ts.URL + "/api/wednesday/latest")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wed db.WednesdayRunDetail
+	if err := json.NewDecoder(resp.Body).Decode(&wed); err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if wed.ID != wedID || len(wed.OverlapPool) != 1 || wed.OverlapPool[0]["code"] != "600519" {
+		t.Fatalf("unexpected wednesday latest: %+v", wed)
+	}
+
+	resp, err = http.Get(fmt.Sprintf("%s/api/wednesday/%d/export?pool=overlap&format=csv", ts.URL, wedID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	csvBytes, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if !bytes.HasPrefix(csvBytes, []byte{0xef, 0xbb, 0xbf}) || !strings.Contains(string(csvBytes), "600519") {
+		t.Fatalf("unexpected wednesday csv export: %q", string(csvBytes))
+	}
+
+	resp, err = http.Get(fmt.Sprintf("%s/api/wednesday/%d/export?pool=overlap&format=codes", ts.URL, wedID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	codesBytes, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if !strings.Contains(string(codesBytes), "600519") {
+		t.Fatalf("unexpected wednesday codes export: %q", string(codesBytes))
+	}
+
+	// 4. Longbridge status, sync dry-run/real, reject non-US run, and theme push to 【动态复盘】.
+	resp, err = http.Get(ts.URL + "/api/longbridge/status")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var lbStat longbridge.StatusResponse
+	_ = json.NewDecoder(resp.Body).Decode(&lbStat)
+	_ = resp.Body.Close()
+	if !lbStat.Configured || lbStat.AuthMode != "api_key" {
+		t.Fatalf("unexpected longbridge status: %+v", lbStat)
+	}
+
+	usRunID, err := database.CreateRun(ctx, db.RunCreateInput{
+		Market:   "us",
+		Strategy: "stage2",
+		Status:   "completed",
+		Results: []map[string]any{
+			{"symbol": "NVDA", "name": "NVIDIA"},
+			{"symbol": "BRK-B", "name": "Berkshire"},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cnRunID, err := database.CreateRun(ctx, db.RunCreateInput{
+		Market:   "ashare",
+		Strategy: "stage2",
+		Status:   "completed",
+		Results:  []map[string]any{{"code": "600519"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Reject A-share run sync.
+	resp, err = http.Post(ts.URL+"/api/longbridge/sync", "application/json", strings.NewReader(fmt.Sprintf(`{"run_id":%d,"dry_run":true}`, cnRunID)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("non-US sync status=%d, want 400", resp.StatusCode)
+	}
+
+	// Real US sync.
+	resp, err = http.Post(ts.URL+"/api/longbridge/sync", "application/json", strings.NewReader(fmt.Sprintf(`{"run_id":%d,"group_name":"Livermore","top_n":10,"dry_run":false}`, usRunID)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var syncRes longbridge.SyncResponse
+	_ = json.NewDecoder(resp.Body).Decode(&syncRes)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || syncRes.Count != 2 || syncRes.Symbols[0] != "NVDA.US" || syncRes.Symbols[1] != "BRK.B.US" {
+		t.Fatalf("unexpected sync response: status=%d %+v", resp.StatusCode, syncRes)
+	}
+
+	// Push US theme to 【动态复盘】.
+	usTheme, err := database.CreateTheme(ctx, "AI芯片", "us", "核心半导体")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = database.AddStockToTheme(ctx, usTheme.ID, db.ThemeStockCreateInput{
+		Symbol: "AVGO.US",
+		Name:   "Broadcom",
+		Market: "us",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err = http.Post(fmt.Sprintf("%s/api/themes/%d/push-longbridge", ts.URL, usTheme.ID), "application/json", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var pushRes longbridge.PushThemeResponse
+	_ = json.NewDecoder(resp.Body).Decode(&pushRes)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || pushRes.GroupName != longbridge.DynamicReviewGroupName || pushRes.SuccessCount != 1 {
+		t.Fatalf("unexpected theme push response: status=%d %+v", resp.StatusCode, pushRes)
+	}
+}

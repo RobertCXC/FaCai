@@ -18,6 +18,8 @@ import (
 	"github.com/RobertCXC/FaCai/src/internal/api"
 	"github.com/RobertCXC/FaCai/src/internal/config"
 	"github.com/RobertCXC/FaCai/src/internal/db"
+	"github.com/RobertCXC/FaCai/src/internal/longbridge"
+	"github.com/RobertCXC/FaCai/src/internal/market"
 )
 
 func main() {
@@ -57,9 +59,16 @@ func main() {
 	// Allow dev-server origins only when explicitly running under `wails dev` / WAILS_DEV=1.
 	allowDev := os.Getenv("WAILS_DEV") == "1" || os.Getenv("frontenddevserverurl") != ""
 
+	lbClient := longbridge.NewClient(cfg.DataDir)
+	mkt := market.NewClient(market.ClientOptions{
+		USFallback: lbClient,
+	})
 	handler := api.NewHandler(api.Options{
 		Mode:           config.ModeDesktop,
+		RootCtx:        bgCtx,
 		DB:             database,
+		Market:         mkt,
+		Longbridge:     lbClient,
 		Token:          token,
 		AllowedOrigins: cfg.AllowedOrigins,
 		AllowDevOrigin: allowDev,
@@ -77,12 +86,13 @@ func main() {
 	distFS, err := src.FrontendDist()
 	if err != nil {
 		_ = httpServer.Close()
+		_ = lbClient.Close()
 		_ = database.Close()
 		bgCancel()
 		log.Fatalf("load embedded frontend: %v", err)
 	}
 
-	app := NewApp(apiInfo, httpServer, database, bgCancel)
+	app := NewApp(apiInfo, httpServer, database, lbClient, bgCancel)
 
 	err = wails.Run(&options.App{
 		Title:            "GiveMeMoney",

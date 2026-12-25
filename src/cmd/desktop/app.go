@@ -12,6 +12,7 @@ import (
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 
 	"github.com/RobertCXC/FaCai/src/internal/db"
+	"github.com/RobertCXC/FaCai/src/internal/longbridge"
 )
 
 type APIInfo struct {
@@ -26,14 +27,16 @@ type App struct {
 	bgCancel   context.CancelFunc
 	httpServer *http.Server
 	database   *db.DB
+	lbClient   *longbridge.Client
 	apiInfo    APIInfo
 }
 
-func NewApp(apiInfo APIInfo, httpServer *http.Server, database *db.DB, bgCancel context.CancelFunc) *App {
+func NewApp(apiInfo APIInfo, httpServer *http.Server, database *db.DB, lbClient *longbridge.Client, bgCancel context.CancelFunc) *App {
 	return &App{
 		apiInfo:    apiInfo,
 		httpServer: httpServer,
 		database:   database,
+		lbClient:   lbClient,
 		bgCancel:   bgCancel,
 	}
 }
@@ -44,7 +47,7 @@ func (a *App) startup(ctx context.Context) {
 	a.mu.Unlock()
 }
 
-// shutdown follows the required order: cancel background tasks -> stop HTTP -> close SQLite.
+// shutdown follows the required order: cancel background tasks -> stop HTTP -> close Longbridge -> close SQLite.
 func (a *App) shutdown(_ context.Context) {
 	if a.bgCancel != nil {
 		a.bgCancel()
@@ -53,6 +56,9 @@ func (a *App) shutdown(_ context.Context) {
 		shutCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
 		_ = a.httpServer.Shutdown(shutCtx)
+	}
+	if a.lbClient != nil {
+		_ = a.lbClient.Close()
 	}
 	if a.database != nil {
 		_ = a.database.Close()

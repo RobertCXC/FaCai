@@ -14,10 +14,17 @@ import (
 const pragmaQuery = "_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)&_pragma=synchronous(NORMAL)"
 
 // DB separates a single writer connection from a pooled reader to avoid SQLITE_BUSY.
+// For in-memory databases, Write and Read share the same single-connection pool.
 type DB struct {
 	Write *sql.DB
 	Read  *sql.DB
 	Path  string
+}
+
+func isMemoryPath(dbPath string) bool {
+	return dbPath == ":memory:" ||
+		strings.HasPrefix(dbPath, "file::memory:") ||
+		strings.Contains(dbPath, "mode=memory")
 }
 
 func buildDSN(dbPath string) string {
@@ -33,9 +40,11 @@ func buildDSN(dbPath string) string {
 	return "file:" + slashPath + "?" + pragmaQuery
 }
 
-// Open initializes SQLite with WAL, busy_timeout, foreign_keys, and JSON1 enabled on every connection.
+// Open initializes SQLite with WAL, busy_timeout, foreign_keys, and JSON1 enabled on every
+// connection, and automatically runs pending schema migrations.
 func Open(ctx context.Context, dbPath string) (*DB, error) {
-	if dbPath != ":memory:" && !strings.HasPrefix(dbPath, "file:") {
+	inMemory := isMemoryPath(dbPath)
+	if !inMemory && !strings.HasPrefix(dbPath, "file:") {
 		if err := os.MkdirAll(filepath.Dir(dbPath), 0o755); err != nil {
 			return nil, fmt.Errorf("create db dir: %w", err)
 		}
@@ -54,21 +63,29 @@ func Open(ctx context.Context, dbPath string) (*DB, error) {
 		return nil, fmt.Errorf("ping write sqlite: %w", err)
 	}
 
-	readDB, err := sql.Open("sqlite", dsn)
-	if err != nil {
-		_ = writeDB.Close()
-		return nil, fmt.Errorf("open read sqlite: %w", err)
-	}
-	readDB.SetMaxOpenConns(4)
-	readDB.SetMaxIdleConns(4)
+	readDB := writeDB
+	if !inMemory {
+		readDB, err = sql.Open("sqlite", dsn)
+		if err != nil {
+			_ = writeDB.Close()
+			return nil, fmt.Errorf("open read sqlite: %w", err)
+		}
+		readDB.SetMaxOpenConns(4)
+		readDB.SetMaxIdleConns(4)
 
-	if err := readDB.PingContext(ctx); err != nil {
-		_ = readDB.Close()
-		_ = writeDB.Close()
-		return nil, fmt.Errorf("ping read sqlite: %w", err)
+		if err := readDB.PingContext(ctx); err != nil {
+			_ = readDB.Close()
+			_ = writeDB.Close()
+			return nil, fmt.Errorf("ping read sqlite: %w", err)
+		}
 	}
 
-	return &DB{Write: writeDB, Read: readDB, Path: dbPath}, nil
+	d := &DB{Write: writeDB, Read: readDB, Path: dbPath}
+	if err := d.migrate(ctx); err != nil {
+		_ = d.Close()
+		return nil, err
+	}
+	return d, nil
 }
 
 // Version returns the active SQLite engine version.
@@ -83,7 +100,7 @@ func (d *DB) Version(ctx context.Context) (string, error) {
 // Close flushes and closes both connection pools.
 func (d *DB) Close() error {
 	var firstErr error
-	if d.Read != nil {
+	if d.Read != nil && d.Read != d.Write {
 		if err := d.Read.Close(); err != nil && firstErr == nil {
 			firstErr = err
 		}

@@ -13,6 +13,8 @@ import (
 	"github.com/RobertCXC/FaCai/src/internal/api"
 	"github.com/RobertCXC/FaCai/src/internal/config"
 	"github.com/RobertCXC/FaCai/src/internal/db"
+	"github.com/RobertCXC/FaCai/src/internal/longbridge"
+	"github.com/RobertCXC/FaCai/src/internal/market"
 )
 
 func main() {
@@ -39,10 +41,23 @@ func main() {
 		log.Fatalf("load embedded frontend: %v", err)
 	}
 
+	lbClient := longbridge.NewClient(cfg.DataDir)
+	defer func() {
+		if err := lbClient.Close(); err != nil {
+			log.Printf("close longbridge: %v", err)
+		}
+	}()
+
+	mkt := market.NewClient(market.ClientOptions{
+		USFallback: lbClient,
+	})
 	handler := api.NewHandler(api.Options{
-		Mode:     config.ModeServer,
-		DB:       database,
-		StaticFS: distFS,
+		Mode:       config.ModeServer,
+		RootCtx:    ctx,
+		DB:         database,
+		Market:     mkt,
+		Longbridge: lbClient,
+		StaticFS:   distFS,
 	})
 
 	srv := &http.Server{

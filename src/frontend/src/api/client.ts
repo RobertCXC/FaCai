@@ -1,3 +1,33 @@
+import type {
+  AShareRunParams,
+  BatchDetail,
+  BatchSummary,
+  CharacterType,
+  KlineResponse,
+  LongbridgeStatus,
+  LongbridgeSyncResponse,
+  MarketType,
+  RecognitionType,
+  RelevanceType,
+  RunDetail,
+  RunSummary,
+  StockAppearanceHistoryResponse,
+  StockLookupResponse,
+  StrategyInfo,
+  TaskStatus,
+  Theme,
+  ThemeImportDuplicatePolicy,
+  ThemeImportFormat,
+  ThemeImportResponse,
+  ThemeMarketType,
+  ThemePushLongbridgeResponse,
+  ThemeStockBatchCreateResponse,
+  ThemeStockBatchItem,
+  ThemeStockItem,
+  USRunParams,
+  WednesdayRunDetail,
+} from '../types/screener';
+
 export interface APIInfo {
   baseUrl: string;
   token: string;
@@ -19,12 +49,23 @@ declare global {
   }
 }
 
-export interface HealthResponse {
-  status: string;
-  mode: 'server' | 'desktop';
-  sqlite_version: string;
-  time_shanghai: string;
-  time_newyork: string;
+export interface LiveQuotesProxyItem {
+  code: string;
+  price: number;
+  prev_close?: number | null;
+  change_pct: number;
+  amount: number;
+  high?: number | null;
+  low?: number | null;
+  open?: number | null;
+  volume?: number | null;
+  time?: string | null;
+  source?: string | null;
+}
+
+export interface LiveQuotesProxyResponse {
+  source?: string;
+  quotes: Record<string, LiveQuotesProxyItem>;
 }
 
 let cachedInfoPromise: Promise<APIInfo> | null = null;
@@ -49,60 +90,43 @@ export function getAPIInfo(): Promise<APIInfo> {
   return cachedInfoPromise;
 }
 
-async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
+export async function getTaskEventsUrl(taskId: string): Promise<string> {
   const { baseUrl, token } = await getAPIInfo();
-  const headers = new Headers(init?.headers);
-  if (token) {
-    headers.set('X-App-Token', token);
-  }
-  const resp = await fetch(`${baseUrl}${path}`, { ...init, headers });
-  const body = (await resp.json().catch(() => ({}))) as { detail?: string } & T;
-  if (!resp.ok) {
-    throw new Error(body.detail || `请求失败（HTTP ${resp.status}）`);
-  }
-  return body;
-}
-
-export function fetchHealth(): Promise<HealthResponse> {
-  return apiFetch<HealthResponse>('/api/health');
-}
-
-export async function subscribePingEvents(
-  onMessage: (data: string) => void,
-  onDone: () => void,
-  onError: (err: string) => void,
-): Promise<() => void> {
-  const { baseUrl, token } = await getAPIInfo();
-  const query = token ? `?token=${encodeURIComponent(token)}` : '';
-  const es = new EventSource(`${baseUrl}/api/events/ping${query}`);
-  let received = 0;
-
-  es.onmessage = (ev) => {
-    received += 1;
-    onMessage(ev.data);
-    if (received >= 3) {
-      es.close();
-      onDone();
-    }
-  };
-  es.onerror = () => {
-    es.close();
-    if (received > 0) {
-      onDone();
-    } else {
-      onError('SSE 连接中断或鉴权失败');
-    }
-  };
-  return () => es.close();
+  const path = `${baseUrl}/api/tasks/${taskId}/events`;
+  if (!token) return path;
+  const sep = path.includes('?') ? '&' : '?';
+  return `${path}${sep}token=${encodeURIComponent(token)}`;
 }
 
 export async function openExternalURL(url: string): Promise<void> {
-  const bridge = getWailsBridge();
-  if (bridge?.OpenExternalURL) {
-    await bridge.OpenExternalURL(url);
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
     return;
   }
-  window.open(url, '_blank', 'noopener,noreferrer');
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    return;
+  }
+  const bridge = getWailsBridge();
+  if (bridge?.OpenExternalURL) {
+    await bridge.OpenExternalURL(parsed.href);
+    return;
+  }
+  window.open(parsed.href, '_blank', 'noopener,noreferrer');
+}
+
+function triggerWebTextDownload(filename: string, content: string, mimeType: string): string {
+  const blob = new Blob([content], { type: mimeType });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  return filename;
 }
 
 export async function saveCSVWithBOM(filename: string, content: string): Promise<string> {
@@ -111,12 +135,384 @@ export async function saveCSVWithBOM(filename: string, content: string): Promise
   if (bridge?.SaveFileDialog) {
     return bridge.SaveFileDialog(filename, withBOM);
   }
-  const blob = new Blob([withBOM], { type: 'text/csv;charset=utf-8;' });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = filename;
-  a.click();
-  URL.revokeObjectURL(url);
-  return filename;
+  return triggerWebTextDownload(filename, withBOM, 'text/csv;charset=utf-8;');
 }
+
+function parseFilenameFromContentDisposition(
+  header: string | null,
+  fallbackFilename: string,
+): string {
+  if (!header) return fallbackFilename;
+  const utf8Match = header.match(/filename\*\s*=\s*UTF-8''([^;]+)/i);
+  if (utf8Match?.[1]) {
+    try {
+      return decodeURIComponent(utf8Match[1].trim().replace(/^"|"$/g, ''));
+    } catch {
+      // fall through
+    }
+  }
+  const plainMatch = header.match(/filename\s*=\s*(?:"([^"]+)"|([^;\s]+))/i);
+  const raw = (plainMatch?.[1] || plainMatch?.[2] || '').trim();
+  return raw || fallbackFilename;
+}
+
+async function parseErrorDetail(resp: Response): Promise<string> {
+  let detail = `HTTP ${resp.status}`;
+  try {
+    const body = await resp.json();
+    if (body?.detail) {
+      detail = typeof body.detail === 'string' ? body.detail : JSON.stringify(body.detail);
+    }
+  } catch {
+    // ignore non-json error body
+  }
+  return detail;
+}
+
+export async function downloadExportFile(
+  apiPath: string,
+  fallbackFilename: string,
+  addCsvBom?: boolean,
+): Promise<string> {
+  const { baseUrl, token } = await getAPIInfo();
+  const headers = new Headers();
+  if (token) {
+    headers.set('X-App-Token', token);
+  }
+  const resp = await fetch(`${baseUrl}${apiPath}`, { headers });
+  if (!resp.ok) {
+    throw new Error(await parseErrorDetail(resp));
+  }
+
+  const filename = parseFilenameFromContentDisposition(
+    resp.headers.get('content-disposition'),
+    fallbackFilename,
+  );
+  const contentType = (resp.headers.get('content-type') || '').toLowerCase();
+  const shouldAddBom =
+    addCsvBom ??
+    (filename.toLowerCase().endsWith('.csv') || contentType.includes('text/csv'));
+
+  let text = await resp.text();
+  if (shouldAddBom && !text.startsWith('\ufeff')) {
+    text = `\ufeff${text}`;
+  }
+
+  const bridge = getWailsBridge();
+  if (bridge?.SaveFileDialog) {
+    return bridge.SaveFileDialog(filename, text);
+  }
+  const mime = shouldAddBom ? 'text/csv;charset=utf-8;' : 'text/plain;charset=utf-8;';
+  return triggerWebTextDownload(filename, text, mime);
+}
+
+async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
+  const { baseUrl, token } = await getAPIInfo();
+  const headers = new Headers(init?.headers);
+  if (init?.body && !headers.has('Content-Type')) {
+    headers.set('Content-Type', 'application/json');
+  }
+  if (token) {
+    headers.set('X-App-Token', token);
+  }
+  const resp = await fetch(`${baseUrl}${path}`, {
+    ...init,
+    headers,
+  });
+
+  if (!resp.ok) {
+    throw new Error(await parseErrorDetail(resp));
+  }
+  return resp.json() as Promise<T>;
+}
+
+export async function fetchLiveQuotesProxy(
+  codes: string[],
+): Promise<LiveQuotesProxyResponse> {
+  const normalized = Array.from(
+    new Set(codes.map((c) => c.trim()).filter(Boolean)),
+  );
+  if (normalized.length === 0) {
+    return { source: 'none', quotes: {} };
+  }
+  const qs = new URLSearchParams({ codes: normalized.join(',') });
+  return apiFetch<LiveQuotesProxyResponse>(`/api/quotes/live?${qs.toString()}`);
+}
+
+export const api = {
+  listStrategies: (market?: MarketType) => {
+    const qs = market ? `?market=${encodeURIComponent(market)}` : '';
+    return apiFetch<StrategyInfo[]>(`/api/strategies${qs}`);
+  },
+
+  getActiveTask: () => apiFetch<TaskStatus | null>('/api/tasks/active'),
+
+  startRun: (
+    market: MarketType,
+    ashareParams?: AShareRunParams,
+    usParams?: USRunParams,
+  ) =>
+    apiFetch<TaskStatus>('/api/runs', {
+      method: 'POST',
+      body: JSON.stringify({
+        market,
+        ashare_params: market === 'ashare' ? ashareParams : undefined,
+        us_params: market === 'us' ? usParams : undefined,
+      }),
+    }),
+
+  startBatchRun: (
+    market: MarketType,
+    strategies: string[],
+    ashareParams?: AShareRunParams,
+    usParams?: USRunParams,
+  ) =>
+    apiFetch<TaskStatus>('/api/batches', {
+      method: 'POST',
+      body: JSON.stringify({
+        market,
+        strategies,
+        ashare_params: market === 'ashare' ? ashareParams : undefined,
+        us_params: market === 'us' ? usParams : undefined,
+      }),
+    }),
+
+  cancelTask: (taskId: string) =>
+    apiFetch<TaskStatus>(`/api/tasks/${taskId}/cancel`, { method: 'POST' }),
+
+  listRuns: (limit = 50, market?: MarketType) => {
+    const qs = new URLSearchParams({ limit: String(limit) });
+    if (market) qs.set('market', market);
+    return apiFetch<RunSummary[]>(`/api/runs?${qs.toString()}`);
+  },
+
+  getRunDetail: (runId: number) => apiFetch<RunDetail>(`/api/runs/${runId}`),
+
+  deleteRun: (runId: number) =>
+    apiFetch<{ deleted: boolean }>(`/api/runs/${runId}`, { method: 'DELETE' }),
+
+  listBatches: (limit = 50, market?: MarketType) => {
+    const qs = new URLSearchParams({ limit: String(limit) });
+    if (market) qs.set('market', market);
+    return apiFetch<BatchSummary[]>(`/api/batches?${qs.toString()}`);
+  },
+
+  getBatchDetail: (batchId: number) => apiFetch<BatchDetail>(`/api/batches/${batchId}`),
+
+  deleteBatch: (batchId: number) =>
+    apiFetch<{ deleted: boolean }>(`/api/batches/${batchId}`, { method: 'DELETE' }),
+
+  getExportUrl: (runId: number, format: 'csv' | 'codes') =>
+    `/api/runs/${runId}/export?format=${format}`,
+
+  getBatchExportUrl: (batchId: number, format: 'csv' | 'codes', minHits = 1) =>
+    `/api/batches/${batchId}/export?format=${format}&min_hits=${minHits}`,
+
+  getKline: (market: MarketType, symbol: string, interval: 'daily' | 'weekly' = 'daily') =>
+    apiFetch<KlineResponse>(
+      `/api/kline/${market}/${encodeURIComponent(symbol)}?interval=${interval}`,
+    ),
+
+  getLongbridgeStatus: () => apiFetch<LongbridgeStatus>('/api/longbridge/status'),
+
+  syncLongbridge: (payload: {
+    run_id?: number;
+    batch_id?: number;
+    min_hits?: number;
+    group_name: string;
+    top_n: number;
+    dry_run: boolean;
+  }) =>
+    apiFetch<LongbridgeSyncResponse>('/api/longbridge/sync', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  subscribeTaskEvents: (
+    taskId: string,
+    onUpdate: (status: TaskStatus) => void,
+    onError?: () => void,
+  ): (() => void) => {
+    let closed = false;
+    let es: EventSource | null = null;
+    getTaskEventsUrl(taskId)
+      .then((url) => {
+        if (closed) return;
+        es = new EventSource(url);
+        es.onmessage = (event) => {
+          try {
+            const data = JSON.parse(event.data) as TaskStatus;
+            onUpdate(data);
+            if (data.status !== 'running') {
+              es?.close();
+            }
+          } catch {
+            // ignore parse errors
+          }
+        };
+        es.onerror = () => {
+          es?.close();
+          onError?.();
+        };
+      })
+      .catch(() => {
+        if (!closed) {
+          onError?.();
+        }
+      });
+    return () => {
+      closed = true;
+      es?.close();
+    };
+  },
+
+  lookupStock: (symbol: string, market: ThemeMarketType) => {
+    const qs = new URLSearchParams({ symbol, market });
+    return apiFetch<StockLookupResponse>(`/api/stocks/lookup?${qs.toString()}`);
+  },
+
+  getStockAppearances: (
+    market: MarketType | ThemeMarketType,
+    symbol: string,
+    asOf?: string,
+    days = 30,
+  ) => {
+    const qs = new URLSearchParams({
+      market,
+      symbol,
+      days: String(days),
+    });
+    if (asOf) qs.set('as_of', asOf);
+    return apiFetch<StockAppearanceHistoryResponse>(`/api/stocks/appearances?${qs.toString()}`);
+  },
+
+  listThemes: (market?: ThemeMarketType, includeArchived = false) => {
+    const qs = new URLSearchParams();
+    if (market) qs.set('market', market);
+    if (includeArchived) qs.set('include_archived', 'true');
+    const query = qs.toString();
+    return apiFetch<Theme[]>(`/api/themes${query ? `?${query}` : ''}`);
+  },
+
+  createTheme: (payload: { name: string; market: ThemeMarketType; description?: string }) =>
+    apiFetch<Theme>('/api/themes', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  updateTheme: (
+    themeId: number,
+    payload: { name?: string; description?: string; is_archived?: boolean },
+  ) =>
+    apiFetch<Theme>(`/api/themes/${themeId}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+
+  deleteTheme: (themeId: number) =>
+    apiFetch<{ deleted: boolean }>(`/api/themes/${themeId}`, { method: 'DELETE' }),
+
+  listThemeStocks: (
+    themeId: number,
+    filters?: {
+      search?: string;
+      relevance?: RelevanceType | '';
+      character?: CharacterType | '';
+      recognition?: RecognitionType | '';
+    },
+  ) => {
+    const qs = new URLSearchParams();
+    if (filters?.search?.trim()) qs.set('search', filters.search.trim());
+    if (filters?.relevance) qs.set('relevance', filters.relevance);
+    if (filters?.character) qs.set('character', filters.character);
+    if (filters?.recognition) qs.set('recognition', filters.recognition);
+    const query = qs.toString();
+    return apiFetch<ThemeStockItem[]>(
+      `/api/themes/${themeId}/stocks${query ? `?${query}` : ''}`,
+    );
+  },
+
+  addThemeStock: (
+    themeId: number,
+    payload: {
+      symbol: string;
+      sub_theme?: string;
+      relevance?: RelevanceType | null;
+      character?: CharacterType | null;
+      recognition?: RecognitionType | null;
+      core_logic?: string;
+    },
+  ) =>
+    apiFetch<ThemeStockItem>(`/api/themes/${themeId}/stocks`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  batchAddThemeStocks: (themeId: number, items: ThemeStockBatchItem[]) =>
+    apiFetch<ThemeStockBatchCreateResponse>(`/api/themes/${themeId}/stocks/batch`, {
+      method: 'POST',
+      body: JSON.stringify({ items }),
+    }),
+
+  updateThemeStock: (
+    themeId: number,
+    linkId: number,
+    payload: {
+      sub_theme?: string;
+      relevance?: RelevanceType | null;
+      character?: CharacterType | null;
+      recognition?: RecognitionType | null;
+      core_logic?: string;
+    },
+  ) =>
+    apiFetch<ThemeStockItem>(`/api/themes/${themeId}/stocks/${linkId}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+
+  deleteThemeStock: (themeId: number, linkId: number) =>
+    apiFetch<{ deleted: boolean }>(`/api/themes/${themeId}/stocks/${linkId}`, {
+      method: 'DELETE',
+    }),
+
+  pushThemeToLongbridge: (themeId: number) =>
+    apiFetch<ThemePushLongbridgeResponse>(`/api/themes/${themeId}/push-longbridge`, {
+      method: 'POST',
+    }),
+
+  importThemes: (payload: {
+    content: string;
+    market: ThemeMarketType;
+    format?: ThemeImportFormat;
+    on_duplicate?: ThemeImportDuplicatePolicy;
+    dry_run: boolean;
+  }) =>
+    apiFetch<ThemeImportResponse>('/api/themes/import', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  startWednesdayRun: (payload?: {
+    use_proxy?: boolean;
+    workers?: number;
+    week_monday?: string;
+  }) =>
+    apiFetch<TaskStatus>('/api/wednesday/run', {
+      method: 'POST',
+      body: JSON.stringify(payload || {}),
+    }),
+
+  getLatestWednesdayRun: () => apiFetch<WednesdayRunDetail | null>('/api/wednesday/latest'),
+
+  getWednesdayRunDetail: (runId: number) =>
+    apiFetch<WednesdayRunDetail>(`/api/wednesday/${runId}`),
+
+  getWednesdayExportUrl: (
+    runId: number,
+    pool: 'overlap' | 'tuesday' | 'wednesday',
+    format: 'csv' | 'codes',
+  ) => `/api/wednesday/${runId}/export?pool=${pool}&format=${format}`,
+
+  getLiveQuotes: (codes: string[]) => fetchLiveQuotesProxy(codes),
+};
+
