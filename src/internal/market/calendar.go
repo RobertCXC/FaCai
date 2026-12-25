@@ -32,7 +32,7 @@ func (c *Client) GetTradingDays(ctx context.Context, market string, windowDays i
 	case MarketUS:
 		today = c.now().In(newYorkLoc).Format("2006-01-02")
 	default:
-		return nil, fmt.Errorf("不支持的市场类型：%s（仅支持 %s 或 %s）", market, MarketAShare, MarketUS)
+		return nil, fmt.Errorf("%w: 不支持的市场类型：%s（仅支持 %s 或 %s）", ErrInvalidInput, market, MarketAShare, MarketUS)
 	}
 
 	cacheKey := fmt.Sprintf("%s:%d:%s", mkt, windowDays, today)

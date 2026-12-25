@@ -2,6 +2,7 @@ package db
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 )
 
@@ -142,20 +143,17 @@ func (d *DB) migrate(ctx context.Context) error {
 		if m.version <= current {
 			continue
 		}
-		tx, err := d.Write.BeginTx(ctx, nil)
+		err := d.withTx(ctx, fmt.Sprintf("migration v%d (%s)", m.version, m.name), func(tx *sql.Tx) error {
+			if _, err := tx.ExecContext(ctx, m.sql); err != nil {
+				return fmt.Errorf("exec migration v%d (%s): %w", m.version, m.name, err)
+			}
+			if _, err := tx.ExecContext(ctx, fmt.Sprintf("PRAGMA user_version = %d", m.version)); err != nil {
+				return fmt.Errorf("set user_version=%d: %w", m.version, err)
+			}
+			return nil
+		})
 		if err != nil {
-			return fmt.Errorf("begin migration v%d (%s): %w", m.version, m.name, err)
-		}
-		if _, err := tx.ExecContext(ctx, m.sql); err != nil {
-			_ = tx.Rollback()
-			return fmt.Errorf("exec migration v%d (%s): %w", m.version, m.name, err)
-		}
-		if _, err := tx.ExecContext(ctx, fmt.Sprintf("PRAGMA user_version = %d", m.version)); err != nil {
-			_ = tx.Rollback()
-			return fmt.Errorf("set user_version=%d: %w", m.version, err)
-		}
-		if err := tx.Commit(); err != nil {
-			return fmt.Errorf("commit migration v%d (%s): %w", m.version, m.name, err)
+			return err
 		}
 		current = m.version
 	}

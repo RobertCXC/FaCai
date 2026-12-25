@@ -53,7 +53,7 @@ func (c *Client) FetchLiveQuotes(ctx context.Context, codes []string) ([]LiveQuo
 		})
 	}
 	if len(items) == 0 {
-		return []LiveQuote{}, errors.New("没有有效的 A 股代码")
+		return []LiveQuote{}, fmt.Errorf("%w: 没有有效的 A 股代码", ErrInvalidInput)
 	}
 
 	quotes, txErr := c.fetchLiveQuotesTencent(ctx, items)

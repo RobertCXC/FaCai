@@ -617,10 +617,8 @@ func fetchOverlapCoreConcepts(
 	workerCount := min(min(WednesdayThemeMaxWorkers, workers), len(uniqueCodes))
 	resultsCh := make(chan conceptResult, len(uniqueCodes))
 	var wg sync.WaitGroup
-	for w := 0; w < workerCount; w++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+	for range workerCount {
+		wg.Go(func() {
 			for code := range jobs {
 				if workerCtx.Err() != nil {
 					return
@@ -636,7 +634,7 @@ func fetchOverlapCoreConcepts(
 				filtered := FilterWednesdayConcepts(raw, noiseKeywords, WednesdayMaxCoreThemes)
 				resultsCh <- conceptResult{code: code, themes: filtered}
 			}
-		}()
+		})
 	}
 
 	go func() {
@@ -753,10 +751,8 @@ func RunWednesdayScreening(
 		workerCount := min(workers, totalUniverse)
 		resultsCh := make(chan fetchResult, totalUniverse)
 		var wg sync.WaitGroup
-		for w := 0; w < workerCount; w++ {
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
+		for range workerCount {
+			wg.Go(func() {
 				for item := range jobs {
 					if workerCtx.Err() != nil {
 						return
@@ -767,7 +763,7 @@ func RunWednesdayScreening(
 					}
 					resultsCh <- fetchResult{item: item, bars: bars, err: fetchErr}
 				}
-			}()
+			})
 		}
 
 		go func() {

@@ -7,11 +7,11 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"strconv"
 	"strings"
 
+	"github.com/go-chi/chi/v5"
+
 	"github.com/RobertCXC/FaCai/src/internal/db"
-	"github.com/RobertCXC/FaCai/src/internal/market"
 	"github.com/RobertCXC/FaCai/src/internal/screener"
 	"github.com/RobertCXC/FaCai/src/internal/theme"
 )
@@ -32,28 +32,28 @@ func (s *Server) tradingDaysProvider() db.TradingDaysProvider {
 	}
 }
 
-func (s *Server) mountP1Routes() {
+func (s *Server) mountP1Routes(r chi.Router) {
 	// Multi-strategy batches & resonance
-	s.mux.HandleFunc("POST /api/batches", s.wrapAuth(false, s.handleCreateBatch))
-	s.mux.HandleFunc("GET /api/batches", s.wrapAuth(false, s.handleListBatches))
-	s.mux.HandleFunc("GET /api/batches/{batch_id}", s.wrapAuth(false, s.handleGetBatch))
-	s.mux.HandleFunc("DELETE /api/batches/{batch_id}", s.wrapAuth(false, s.handleDeleteBatch))
-	s.mux.HandleFunc("GET /api/batches/{batch_id}/export", s.wrapAuth(false, s.handleExportBatch))
+	r.Post("/batches", s.handleCreateBatch)
+	r.Get("/batches", s.handleListBatches)
+	r.Get("/batches/{batch_id}", s.handleGetBatch)
+	r.Delete("/batches/{batch_id}", s.handleDeleteBatch)
+	r.Get("/batches/{batch_id}/export", s.handleExportBatch)
 
 	// Stock appearance history (30 trading days)
-	s.mux.HandleFunc("GET /api/stocks/appearances", s.wrapAuth(false, s.handleGetStockAppearances))
+	r.Get("/stocks/appearances", s.handleGetStockAppearances)
 
 	// Theme & stock tagging review (unified market: ashare | us)
-	s.mux.HandleFunc("GET /api/themes", s.wrapAuth(false, s.handleListThemes))
-	s.mux.HandleFunc("POST /api/themes", s.wrapAuth(false, s.handleCreateTheme))
-	s.mux.HandleFunc("POST /api/themes/import", s.wrapAuth(false, s.handleImportThemes))
-	s.mux.HandleFunc("PATCH /api/themes/{theme_id}", s.wrapAuth(false, s.handleUpdateTheme))
-	s.mux.HandleFunc("DELETE /api/themes/{theme_id}", s.wrapAuth(false, s.handleDeleteTheme))
-	s.mux.HandleFunc("GET /api/themes/{theme_id}/stocks", s.wrapAuth(false, s.handleListThemeStocks))
-	s.mux.HandleFunc("POST /api/themes/{theme_id}/stocks", s.wrapAuth(false, s.handleAddStockToTheme))
-	s.mux.HandleFunc("POST /api/themes/{theme_id}/stocks/batch", s.wrapAuth(false, s.handleBatchAddStocksToTheme))
-	s.mux.HandleFunc("PATCH /api/themes/{theme_id}/stocks/{link_id}", s.wrapAuth(false, s.handleUpdateThemeStock))
-	s.mux.HandleFunc("DELETE /api/themes/{theme_id}/stocks/{link_id}", s.wrapAuth(false, s.handleDeleteThemeStock))
+	r.Get("/themes", s.handleListThemes)
+	r.Post("/themes", s.handleCreateTheme)
+	r.Post("/themes/import", s.handleImportThemes)
+	r.Patch("/themes/{theme_id}", s.handleUpdateTheme)
+	r.Delete("/themes/{theme_id}", s.handleDeleteTheme)
+	r.Get("/themes/{theme_id}/stocks", s.handleListThemeStocks)
+	r.Post("/themes/{theme_id}/stocks", s.handleAddStockToTheme)
+	r.Post("/themes/{theme_id}/stocks/batch", s.handleBatchAddStocksToTheme)
+	r.Patch("/themes/{theme_id}/stocks/{link_id}", s.handleUpdateThemeStock)
+	r.Delete("/themes/{theme_id}/stocks/{link_id}", s.handleDeleteThemeStock)
 }
 
 type createBatchRequest struct {
@@ -80,21 +80,8 @@ func (r *createBatchRequest) decodeWithDefaults(req *http.Request) error {
 	}
 	r.Market = strings.TrimSpace(envelope.Market)
 	r.Strategies = envelope.Strategies
-	if len(envelope.AShareParams) > 0 && string(envelope.AShareParams) != "null" {
-		ap := screener.DefaultAShareParams()
-		if err := json.Unmarshal(envelope.AShareParams, &ap); err != nil {
-			return err
-		}
-		r.AShareParams = &ap
-	}
-	if len(envelope.USParams) > 0 && string(envelope.USParams) != "null" {
-		up := screener.DefaultUSParams()
-		if err := json.Unmarshal(envelope.USParams, &up); err != nil {
-			return err
-		}
-		r.USParams = &up
-	}
-	return nil
+	r.AShareParams, r.USParams, err = decodeMarketParams(envelope.AShareParams, envelope.USParams)
+	return err
 }
 
 func (s *Server) handleCreateBatch(w http.ResponseWriter, r *http.Request) {
@@ -124,18 +111,14 @@ func (s *Server) handleListBatches(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, []db.BatchSummary{})
 		return
 	}
-	limit := 50
-	if raw := strings.TrimSpace(r.URL.Query().Get("limit")); raw != "" {
-		n, err := strconv.Atoi(raw)
-		if err != nil || n < 1 || n > 200 {
-			writeError(w, http.StatusBadRequest, "limit 必须在 [1, 200] 范围内")
-			return
-		}
-		limit = n
+	limit, err := parseIntQueryRange(r, "limit", 50, 1, 200)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
 	}
-	mkt := strings.TrimSpace(r.URL.Query().Get("market"))
-	if mkt != "" && mkt != screener.MarketAShare && mkt != screener.MarketUS {
-		writeError(w, http.StatusBadRequest, "market 仅支持 ashare 或 us")
+	mkt, err := parseMarketQuery(r, false)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	items, err := s.opts.DB.ListBatches(r.Context(), limit, mkt)
@@ -150,7 +133,7 @@ func (s *Server) handleListBatches(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleGetBatch(w http.ResponseWriter, r *http.Request) {
-	batchID, err := parsePositiveID(r.PathValue("batch_id"))
+	batchID, err := parsePositiveID(chi.URLParam(r, "batch_id"))
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "无效的 batch_id")
 		return
@@ -176,7 +159,7 @@ func (s *Server) handleGetBatch(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleDeleteBatch(w http.ResponseWriter, r *http.Request) {
-	batchID, err := parsePositiveID(r.PathValue("batch_id"))
+	batchID, err := parsePositiveID(chi.URLParam(r, "batch_id"))
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "无效的 batch_id")
 		return
@@ -194,7 +177,7 @@ func (s *Server) handleDeleteBatch(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleExportBatch(w http.ResponseWriter, r *http.Request) {
-	batchID, err := parsePositiveID(r.PathValue("batch_id"))
+	batchID, err := parsePositiveID(chi.URLParam(r, "batch_id"))
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "无效的 batch_id")
 		return
@@ -207,14 +190,10 @@ func (s *Server) handleExportBatch(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "format 仅支持 csv 或 codes")
 		return
 	}
-	minHits := 1
-	if raw := strings.TrimSpace(r.URL.Query().Get("min_hits")); raw != "" {
-		n, err := strconv.Atoi(raw)
-		if err != nil || n < 1 || n > 50 {
-			writeError(w, http.StatusBadRequest, "min_hits 必须在 [1, 50] 范围内")
-			return
-		}
-		minHits = n
+	minHits, err := parseIntQueryRange(r, "min_hits", 1, 1, 50)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
 	}
 	detail, err := s.opts.DB.GetBatchDetail(r.Context(), batchID)
 	if err != nil {
@@ -240,10 +219,7 @@ func (s *Server) handleExportBatch(w http.ResponseWriter, r *http.Request) {
 		}
 		content := db.FormatCodesText(filtered)
 		filename := fmt.Sprintf("%s_batch%d%s_codes.txt", detail.Market, batchID, suffix)
-		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-		w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, filename))
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write(content)
+		writeDownload(w, "text/plain; charset=utf-8", filename, content)
 		return
 	}
 	csvBytes, err := db.FormatBatchCSV(detail, minHits)
@@ -252,32 +228,25 @@ func (s *Server) handleExportBatch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	filename := fmt.Sprintf("%s_batch%d%s_summary.csv", detail.Market, batchID, suffix)
-	w.Header().Set("Content-Type", "text/csv; charset=utf-8")
-	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, filename))
-	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write(csvBytes)
+	writeDownload(w, "text/csv; charset=utf-8", filename, csvBytes)
 }
 
 func (s *Server) handleGetStockAppearances(w http.ResponseWriter, r *http.Request) {
 	sym := strings.TrimSpace(r.URL.Query().Get("symbol"))
-	mkt := strings.TrimSpace(r.URL.Query().Get("market"))
 	asOf := strings.TrimSpace(r.URL.Query().Get("as_of"))
 	if sym == "" {
 		writeError(w, http.StatusBadRequest, "symbol 不能为空")
 		return
 	}
-	if mkt != market.MarketAShare && mkt != market.MarketUS {
-		writeError(w, http.StatusBadRequest, "market 仅支持 ashare 或 us")
+	mkt, err := parseMarketQuery(r, true)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	days := 30
-	if raw := strings.TrimSpace(r.URL.Query().Get("days")); raw != "" {
-		n, err := strconv.Atoi(raw)
-		if err != nil || n < 1 || n > 365 {
-			writeError(w, http.StatusBadRequest, "days 必须在 [1, 365] 范围内")
-			return
-		}
-		days = n
+	days, err := parseIntQueryRange(r, "days", 30, 1, 365)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
 	}
 	hist, err := s.opts.DB.GetStockAppearanceHistory(r.Context(), mkt, sym, asOf, days, s.tradingDaysProvider())
 	if err != nil {
@@ -294,9 +263,9 @@ func (s *Server) handleGetStockAppearances(w http.ResponseWriter, r *http.Reques
 // --- Theme CRUD & Import ---
 
 func (s *Server) handleListThemes(w http.ResponseWriter, r *http.Request) {
-	mkt := strings.TrimSpace(r.URL.Query().Get("market"))
-	if mkt != "" && mkt != market.MarketAShare && mkt != market.MarketUS {
-		writeError(w, http.StatusBadRequest, "market 仅支持 ashare 或 us")
+	mkt, err := parseMarketQuery(r, false)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	incArchived := strings.EqualFold(r.URL.Query().Get("include_archived"), "true") || r.URL.Query().Get("include_archived") == "1"
@@ -330,7 +299,7 @@ func (s *Server) handleCreateTheme(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleUpdateTheme(w http.ResponseWriter, r *http.Request) {
-	themeID, err := parsePositiveID(r.PathValue("theme_id"))
+	themeID, err := parsePositiveID(chi.URLParam(r, "theme_id"))
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "无效的 theme_id")
 		return
@@ -357,7 +326,7 @@ func (s *Server) handleUpdateTheme(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleDeleteTheme(w http.ResponseWriter, r *http.Request) {
-	themeID, err := parsePositiveID(r.PathValue("theme_id"))
+	themeID, err := parsePositiveID(chi.URLParam(r, "theme_id"))
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "无效的 theme_id")
 		return
@@ -375,7 +344,7 @@ func (s *Server) handleDeleteTheme(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleListThemeStocks(w http.ResponseWriter, r *http.Request) {
-	themeID, err := parsePositiveID(r.PathValue("theme_id"))
+	themeID, err := parsePositiveID(chi.URLParam(r, "theme_id"))
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "无效的 theme_id")
 		return
@@ -410,7 +379,7 @@ func (s *Server) handleListThemeStocks(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleAddStockToTheme(w http.ResponseWriter, r *http.Request) {
-	themeID, err := parsePositiveID(r.PathValue("theme_id"))
+	themeID, err := parsePositiveID(chi.URLParam(r, "theme_id"))
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "无效的 theme_id")
 		return
@@ -438,15 +407,7 @@ func (s *Server) handleAddStockToTheme(w http.ResponseWriter, r *http.Request) {
 	}
 	info, err := s.market.LookupStock(r.Context(), existing.Market, req.Symbol)
 	if err != nil {
-		if errors.Is(err, market.ErrStockNotFound) {
-			writeError(w, http.StatusNotFound, err.Error())
-			return
-		}
-		if strings.Contains(err.Error(), "无效") || strings.Contains(err.Error(), "暂不支持") || strings.Contains(err.Error(), "请输入") {
-			writeError(w, http.StatusBadRequest, err.Error())
-			return
-		}
-		writeError(w, http.StatusBadGateway, err.Error())
+		writeMarketError(w, err)
 		return
 	}
 	added, err := s.opts.DB.AddStockToTheme(r.Context(), themeID, db.ThemeStockCreateInput{
@@ -467,7 +428,7 @@ func (s *Server) handleAddStockToTheme(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleBatchAddStocksToTheme(w http.ResponseWriter, r *http.Request) {
-	themeID, err := parsePositiveID(r.PathValue("theme_id"))
+	themeID, err := parsePositiveID(chi.URLParam(r, "theme_id"))
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "无效的 theme_id")
 		return
@@ -531,12 +492,12 @@ func (s *Server) handleBatchAddStocksToTheme(w http.ResponseWriter, r *http.Requ
 }
 
 func (s *Server) handleUpdateThemeStock(w http.ResponseWriter, r *http.Request) {
-	themeID, err := parsePositiveID(r.PathValue("theme_id"))
+	themeID, err := parsePositiveID(chi.URLParam(r, "theme_id"))
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "无效的 theme_id")
 		return
 	}
-	linkID, err := parsePositiveID(r.PathValue("link_id"))
+	linkID, err := parsePositiveID(chi.URLParam(r, "link_id"))
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "无效的 link_id")
 		return
@@ -567,12 +528,12 @@ func (s *Server) handleUpdateThemeStock(w http.ResponseWriter, r *http.Request) 
 }
 
 func (s *Server) handleDeleteThemeStock(w http.ResponseWriter, r *http.Request) {
-	themeID, err := parsePositiveID(r.PathValue("theme_id"))
+	themeID, err := parsePositiveID(chi.URLParam(r, "theme_id"))
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "无效的 theme_id")
 		return
 	}
-	linkID, err := parsePositiveID(r.PathValue("link_id"))
+	linkID, err := parsePositiveID(chi.URLParam(r, "link_id"))
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "无效的 link_id")
 		return

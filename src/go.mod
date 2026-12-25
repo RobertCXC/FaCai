@@ -3,6 +3,7 @@ module github.com/RobertCXC/FaCai/src
 go 1.26.0
 
 require (
+	github.com/go-chi/chi/v5 v5.5.0
 	github.com/longbridge/openapi-go v0.34.0
 	github.com/shopspring/decimal v1.3.1
 	github.com/wailsapp/wails/v2 v2.17.4

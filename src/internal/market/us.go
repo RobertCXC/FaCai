@@ -73,13 +73,13 @@ func IsBlacklistedUSSymbol(ticker string) bool {
 func NormalizeUSSymbol(raw string) (tvTicker, yfSymbol string, err error) {
 	cleaned := strings.ToUpper(strings.TrimSpace(raw))
 	if cleaned == "" {
-		return "", "", errors.New("请输入股票代码")
+		return "", "", fmt.Errorf("%w: 请输入股票代码", ErrInvalidInput)
 	}
 	ticker := usExchangePrefixRe.ReplaceAllString(cleaned, "")
 	ticker = strings.TrimSuffix(ticker, ".US")
 	ticker = strings.ReplaceAll(ticker, "-", ".")
 	if !usTickerRe.MatchString(ticker) {
-		return "", "", fmt.Errorf("无效的美股代码格式：%s（示例：NVDA、NVDA.US、BRK.B）", raw)
+		return "", "", fmt.Errorf("%w: 无效的美股代码格式：%s（示例：NVDA、NVDA.US、BRK.B）", ErrInvalidInput, raw)
 	}
 	return ticker, strings.ReplaceAll(ticker, ".", "-"), nil
 }
@@ -173,7 +173,7 @@ func BuildTradingViewPayload(strategy string, limit int) (map[string]any, error)
 		)
 		sortBy = "relative_volume_10d_calc"
 	default:
-		return nil, fmt.Errorf("不支持的美股选股策略：%s", strategy)
+		return nil, fmt.Errorf("%w: 不支持的美股选股策略：%s", ErrInvalidInput, strategy)
 	}
 
 	cols := make([]string, len(tvColumns))
@@ -599,10 +599,8 @@ func (c *Client) FetchUSDailyBatch(ctx context.Context, symbols []string, rng st
 	}
 
 	var wg sync.WaitGroup
-	wg.Add(workerCount)
-	for i := 0; i < workerCount; i++ {
-		go func() {
-			defer wg.Done()
+	for range workerCount {
+		wg.Go(func() {
 			for sym := range jobs {
 				if ctx.Err() != nil {
 					return
@@ -616,7 +614,7 @@ func (c *Client) FetchUSDailyBatch(ctx context.Context, symbols []string, rng st
 				}
 				mu.Unlock()
 			}
-		}()
+		})
 	}
 	wg.Wait()
 	return results, failed, ctx.Err()

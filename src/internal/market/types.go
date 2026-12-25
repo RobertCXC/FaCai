@@ -42,6 +42,8 @@ const (
 var (
 	// ErrStockNotFound is returned when upstream APIs responded successfully but no matching security exists.
 	ErrStockNotFound = errors.New("stock not found")
+	// ErrInvalidInput is returned when caller-supplied market, symbol, interval, or strategy parameters are invalid.
+	ErrInvalidInput = errors.New("invalid input")
 
 	shanghaiLoc = mustLoadLocation("Asia/Shanghai", 8*3600)
 	newYorkLoc  = mustLoadLocation("America/New_York", 0)

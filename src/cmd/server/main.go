@@ -3,8 +3,9 @@ package main
 import (
 	"context"
 	"errors"
-	"log"
+	"log/slog"
 	"net/http"
+	"os"
 	"os/signal"
 	"syscall"
 	"time"
@@ -23,28 +24,31 @@ func main() {
 
 	cfg, err := config.Load(config.ModeServer)
 	if err != nil {
-		log.Fatalf("load config: %v", err)
+		slog.Error("load config failed", "err", err)
+		os.Exit(1)
 	}
 
 	database, err := db.Open(ctx, cfg.DBPath)
 	if err != nil {
-		log.Fatalf("open db: %v", err)
+		slog.Error("open db failed", "path", cfg.DBPath, "err", err)
+		os.Exit(1)
 	}
 	defer func() {
 		if err := database.Close(); err != nil {
-			log.Printf("close db: %v", err)
+			slog.Warn("close db failed", "err", err)
 		}
 	}()
 
 	distFS, err := src.FrontendDist()
 	if err != nil {
-		log.Fatalf("load embedded frontend: %v", err)
+		slog.Error("load embedded frontend failed", "err", err)
+		os.Exit(1)
 	}
 
 	lbClient := longbridge.NewClient(cfg.DataDir)
 	defer func() {
 		if err := lbClient.Close(); err != nil {
-			log.Printf("close longbridge: %v", err)
+			slog.Warn("close longbridge failed", "err", err)
 		}
 	}()
 
@@ -67,17 +71,18 @@ func main() {
 	}
 
 	go func() {
-		log.Printf("GiveMeMoney Web server listening on http://%s (data: %s)", cfg.ServerAddr, cfg.DataDir)
+		slog.Info("GiveMeMoney Web server listening", "url", "http://"+cfg.ServerAddr, "data_dir", cfg.DataDir)
 		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			log.Fatalf("http server: %v", err)
+			slog.Error("http server exited unexpectedly", "err", err)
+			os.Exit(1)
 		}
 	}()
 
 	<-ctx.Done()
-	log.Println("shutting down...")
+	slog.Info("shutting down...")
 	shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	if err := srv.Shutdown(shutCtx); err != nil {
-		log.Printf("http shutdown: %v", err)
+		slog.Warn("http shutdown failed", "err", err)
 	}
 }

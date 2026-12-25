@@ -720,19 +720,13 @@ func insertRunTx(ctx context.Context, tx *sql.Tx, input RunCreateInput) (int64, 
 
 // CreateRun inserts a screening run and all of its result rows in a single transaction.
 func (d *DB) CreateRun(ctx context.Context, input RunCreateInput) (int64, error) {
-	tx, err := d.Write.BeginTx(ctx, nil)
-	if err != nil {
-		return 0, fmt.Errorf("begin create run: %w", err)
-	}
-	runID, err := insertRunTx(ctx, tx, input)
-	if err != nil {
-		_ = tx.Rollback()
-		return 0, err
-	}
-	if err := tx.Commit(); err != nil {
-		return 0, fmt.Errorf("commit create run: %w", err)
-	}
-	return runID, nil
+	var runID int64
+	err := d.withTx(ctx, "create run", func(tx *sql.Tx) error {
+		var err error
+		runID, err = insertRunTx(ctx, tx, input)
+		return err
+	})
+	return runID, err
 }
 
 func scanRunSummary(scanner interface{ Scan(dest ...any) error }) (RunSummary, string, error) {
@@ -866,33 +860,29 @@ func (d *DB) GetRunDetail(ctx context.Context, runID int64) (*RunDetail, error) 
 
 // DeleteRun deletes a run (cascading run_results) and updates or removes its parent batch if any.
 func (d *DB) DeleteRun(ctx context.Context, runID int64) (bool, error) {
-	tx, err := d.Write.BeginTx(ctx, nil)
-	if err != nil {
-		return false, fmt.Errorf("begin delete run: %w", err)
-	}
+	deleted := false
+	err := d.withTx(ctx, fmt.Sprintf("delete run %d", runID), func(tx *sql.Tx) error {
+		var batchID sql.NullInt64
+		err := tx.QueryRowContext(ctx, "SELECT batch_id FROM runs WHERE id = ?", runID).Scan(&batchID)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("lookup run %d: %w", runID, err)
+		}
 
-	var batchID sql.NullInt64
-	err = tx.QueryRowContext(ctx, "SELECT batch_id FROM runs WHERE id = ?", runID).Scan(&batchID)
-	if errors.Is(err, sql.ErrNoRows) {
-		_ = tx.Rollback()
-		return false, nil
-	}
-	if err != nil {
-		_ = tx.Rollback()
-		return false, fmt.Errorf("lookup run %d: %w", runID, err)
-	}
+		if _, err := tx.ExecContext(ctx, "DELETE FROM runs WHERE id = ?", runID); err != nil {
+			return fmt.Errorf("delete run %d: %w", runID, err)
+		}
+		deleted = true
 
-	if _, err := tx.ExecContext(ctx, "DELETE FROM runs WHERE id = ?", runID); err != nil {
-		_ = tx.Rollback()
-		return false, fmt.Errorf("delete run %d: %w", runID, err)
-	}
-
-	if batchID.Valid {
+		if !batchID.Valid {
+			return nil
+		}
 		bid := batchID.Int64
 		rows, err := tx.QueryContext(ctx, "SELECT id, strategy FROM runs WHERE batch_id = ? ORDER BY id ASC", bid)
 		if err != nil {
-			_ = tx.Rollback()
-			return false, fmt.Errorf("query sibling runs for batch %d: %w", bid, err)
+			return fmt.Errorf("query sibling runs for batch %d: %w", bid, err)
 		}
 		type sib struct {
 			id       int64
@@ -903,94 +893,86 @@ func (d *DB) DeleteRun(ctx context.Context, runID int64) (bool, error) {
 			var s sib
 			if err := rows.Scan(&s.id, &s.strategy); err != nil {
 				_ = rows.Close()
-				_ = tx.Rollback()
-				return false, err
+				return err
 			}
 			siblings = append(siblings, s)
 		}
 		if err := rows.Err(); err != nil {
 			_ = rows.Close()
-			_ = tx.Rollback()
-			return false, err
+			return err
 		}
 		_ = rows.Close()
 
 		if len(siblings) == 0 {
 			if _, err := tx.ExecContext(ctx, "DELETE FROM run_batches WHERE id = ?", bid); err != nil {
-				_ = tx.Rollback()
-				return false, fmt.Errorf("delete empty batch %d: %w", bid, err)
+				return fmt.Errorf("delete empty batch %d: %w", bid, err)
 			}
-		} else {
-			placeholders := make([]string, len(siblings))
-			args := make([]any, len(siblings))
-			byRun := make(map[int64][]map[string]any, len(siblings))
-			strategies := make([]string, len(siblings))
-			for i, s := range siblings {
-				placeholders[i] = "?"
-				args[i] = s.id
-				byRun[s.id] = []map[string]any{}
-				strategies[i] = s.strategy
-			}
-			resRows, err := tx.QueryContext(
-				ctx,
-				fmt.Sprintf("SELECT run_id, row_json FROM run_results WHERE run_id IN (%s) ORDER BY run_id ASC, rank ASC", strings.Join(placeholders, ",")),
-				args...,
-			)
-			if err != nil {
-				_ = tx.Rollback()
-				return false, err
-			}
-			for resRows.Next() {
-				var rid int64
-				var raw string
-				if err := resRows.Scan(&rid, &raw); err != nil {
-					_ = resRows.Close()
-					_ = tx.Rollback()
-					return false, err
-				}
-				item, err := unmarshalMap(raw)
-				if err != nil {
-					_ = resRows.Close()
-					_ = tx.Rollback()
-					return false, err
-				}
-				byRun[rid] = append(byRun[rid], item)
-			}
-			if err := resRows.Err(); err != nil {
-				_ = resRows.Close()
-				_ = tx.Rollback()
-				return false, err
-			}
-			_ = resRows.Close()
-
-			resInputs := make([]resonanceInput, len(siblings))
-			for i, s := range siblings {
-				resInputs[i] = resonanceInput{strategy: s.strategy, results: byRun[s.id]}
-			}
-			merged, resonanceCount := computeResonanceResults(resInputs)
-			stratJSON, err := marshalCleanStrings(strategies)
-			if err != nil {
-				_ = tx.Rollback()
-				return false, err
-			}
-			if _, err := tx.ExecContext(
-				ctx,
-				`UPDATE run_batches SET strategies_json = ?, total_unique_count = ?, resonance_count = ? WHERE id = ?`,
-				stratJSON,
-				len(merged),
-				resonanceCount,
-				bid,
-			); err != nil {
-				_ = tx.Rollback()
-				return false, fmt.Errorf("update batch %d after run delete: %w", bid, err)
-			}
+			return nil
 		}
-	}
 
-	if err := tx.Commit(); err != nil {
-		return false, fmt.Errorf("commit delete run %d: %w", runID, err)
+		placeholders := make([]string, len(siblings))
+		args := make([]any, len(siblings))
+		byRun := make(map[int64][]map[string]any, len(siblings))
+		strategies := make([]string, len(siblings))
+		for i, s := range siblings {
+			placeholders[i] = "?"
+			args[i] = s.id
+			byRun[s.id] = []map[string]any{}
+			strategies[i] = s.strategy
+		}
+		resRows, err := tx.QueryContext(
+			ctx,
+			fmt.Sprintf("SELECT run_id, row_json FROM run_results WHERE run_id IN (%s) ORDER BY run_id ASC, rank ASC", strings.Join(placeholders, ",")),
+			args...,
+		)
+		if err != nil {
+			return err
+		}
+		for resRows.Next() {
+			var rid int64
+			var raw string
+			if err := resRows.Scan(&rid, &raw); err != nil {
+				_ = resRows.Close()
+				return err
+			}
+			item, err := unmarshalMap(raw)
+			if err != nil {
+				_ = resRows.Close()
+				return err
+			}
+			byRun[rid] = append(byRun[rid], item)
+		}
+		if err := resRows.Err(); err != nil {
+			_ = resRows.Close()
+			return err
+		}
+		_ = resRows.Close()
+
+		resInputs := make([]resonanceInput, len(siblings))
+		for i, s := range siblings {
+			resInputs[i] = resonanceInput{strategy: s.strategy, results: byRun[s.id]}
+		}
+		merged, resonanceCount := computeResonanceResults(resInputs)
+		stratJSON, err := marshalCleanStrings(strategies)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(
+			ctx,
+			`UPDATE run_batches SET strategies_json = ?, total_unique_count = ?, resonance_count = ? WHERE id = ?`,
+			stratJSON,
+			len(merged),
+			resonanceCount,
+			bid,
+		); err != nil {
+			return fmt.Errorf("update batch %d after run delete: %w", bid, err)
+		}
+		return nil
+	})
+	if err != nil {
+		return false, err
 	}
-	return true, nil
+	return deleted, nil
 }
 
 // CreateBatch atomically inserts a multi-strategy batch and all child runs with resonance counts.
@@ -1023,67 +1005,64 @@ func (d *DB) CreateBatch(ctx context.Context, input BatchCreateInput) (int64, []
 		return 0, nil, fmt.Errorf("marshal batch params: %w", err)
 	}
 
-	tx, err := d.Write.BeginTx(ctx, nil)
-	if err != nil {
-		return 0, nil, fmt.Errorf("begin create batch: %w", err)
-	}
-
-	res, err := tx.ExecContext(
-		ctx,
-		`INSERT INTO run_batches (
-			market, strategies_json, status, params_json, data_source,
-			total_unique_count, resonance_count, duration_sec, error_message, created_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		input.Market,
-		stratJSON,
-		status,
-		paramsJSON,
-		input.DataSource,
-		len(merged),
-		resonanceCount,
-		roundHalfToEven(input.DurationSec, 2),
-		input.ErrorMessage,
-		createdAt,
+	var (
+		batchID int64
+		runIDs  = make([]int64, 0, len(input.Runs))
 	)
-	if err != nil {
-		_ = tx.Rollback()
-		return 0, nil, fmt.Errorf("insert run_batch: %w", err)
-	}
-	batchID, err := res.LastInsertId()
-	if err != nil {
-		_ = tx.Rollback()
-		return 0, nil, fmt.Errorf("get batch id: %w", err)
-	}
-
-	runIDs := make([]int64, 0, len(input.Runs))
-	for i, child := range input.Runs {
-		childCopy := child
-		childCopy.BatchID = &batchID
-		if strings.TrimSpace(childCopy.Market) == "" {
-			childCopy.Market = input.Market
-		}
-		if strings.TrimSpace(childCopy.Status) == "" {
-			childCopy.Status = "completed"
-		}
-		if childCopy.DataSource == nil {
-			childCopy.DataSource = input.DataSource
-		}
-		if childCopy.DurationSec == 0 {
-			childCopy.DurationSec = input.DurationSec
-		}
-		if strings.TrimSpace(childCopy.CreatedAt) == "" {
-			childCopy.CreatedAt = createdAt
-		}
-		rid, err := insertRunTx(ctx, tx, childCopy)
+	err = d.withTx(ctx, "create batch", func(tx *sql.Tx) error {
+		res, err := tx.ExecContext(
+			ctx,
+			`INSERT INTO run_batches (
+				market, strategies_json, status, params_json, data_source,
+				total_unique_count, resonance_count, duration_sec, error_message, created_at
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			input.Market,
+			stratJSON,
+			status,
+			paramsJSON,
+			input.DataSource,
+			len(merged),
+			resonanceCount,
+			roundHalfToEven(input.DurationSec, 2),
+			input.ErrorMessage,
+			createdAt,
+		)
 		if err != nil {
-			_ = tx.Rollback()
-			return 0, nil, fmt.Errorf("insert batch child run %d (%s): %w", i, childCopy.Strategy, err)
+			return fmt.Errorf("insert run_batch: %w", err)
 		}
-		runIDs = append(runIDs, rid)
-	}
+		batchID, err = res.LastInsertId()
+		if err != nil {
+			return fmt.Errorf("get batch id: %w", err)
+		}
 
-	if err := tx.Commit(); err != nil {
-		return 0, nil, fmt.Errorf("commit create batch: %w", err)
+		for i, child := range input.Runs {
+			childCopy := child
+			childCopy.BatchID = &batchID
+			if strings.TrimSpace(childCopy.Market) == "" {
+				childCopy.Market = input.Market
+			}
+			if strings.TrimSpace(childCopy.Status) == "" {
+				childCopy.Status = "completed"
+			}
+			if childCopy.DataSource == nil {
+				childCopy.DataSource = input.DataSource
+			}
+			if childCopy.DurationSec == 0 {
+				childCopy.DurationSec = input.DurationSec
+			}
+			if strings.TrimSpace(childCopy.CreatedAt) == "" {
+				childCopy.CreatedAt = createdAt
+			}
+			rid, err := insertRunTx(ctx, tx, childCopy)
+			if err != nil {
+				return fmt.Errorf("insert batch child run %d (%s): %w", i, childCopy.Strategy, err)
+			}
+			runIDs = append(runIDs, rid)
+		}
+		return nil
+	})
+	if err != nil {
+		return 0, nil, err
 	}
 	return batchID, runIDs, nil
 }

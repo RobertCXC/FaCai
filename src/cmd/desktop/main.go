@@ -3,7 +3,7 @@ package main
 import (
 	"context"
 	"errors"
-	"log"
+	"log/slog"
 	"net"
 	"net/http"
 	"os"
@@ -28,20 +28,23 @@ func main() {
 	cfg, err := config.Load(config.ModeDesktop)
 	if err != nil {
 		bgCancel()
-		log.Fatalf("load config: %v", err)
+		slog.Error("load config failed", "err", err)
+		os.Exit(1)
 	}
 
 	database, err := db.Open(bgCtx, cfg.DBPath)
 	if err != nil {
 		bgCancel()
-		log.Fatalf("open db: %v", err)
+		slog.Error("open db failed", "path", cfg.DBPath, "err", err)
+		os.Exit(1)
 	}
 
 	token, err := api.GenerateToken()
 	if err != nil {
 		_ = database.Close()
 		bgCancel()
-		log.Fatalf("generate token: %v", err)
+		slog.Error("generate token failed", "err", err)
+		os.Exit(1)
 	}
 
 	// Listen strictly on IPv4 loopback with an OS-assigned port (never ":0").
@@ -49,7 +52,8 @@ func main() {
 	if err != nil {
 		_ = database.Close()
 		bgCancel()
-		log.Fatalf("listen loopback: %v", err)
+		slog.Error("listen loopback failed", "addr", cfg.ServerAddr, "err", err)
+		os.Exit(1)
 	}
 	apiInfo := APIInfo{
 		BaseURL: "http://" + ln.Addr().String(),
@@ -79,7 +83,7 @@ func main() {
 	}
 	go func() {
 		if err := httpServer.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			log.Printf("loopback http server error: %v", err)
+			slog.Error("loopback http server error", "err", err)
 		}
 	}()
 
@@ -89,7 +93,8 @@ func main() {
 		_ = lbClient.Close()
 		_ = database.Close()
 		bgCancel()
-		log.Fatalf("load embedded frontend: %v", err)
+		slog.Error("load embedded frontend failed", "err", err)
+		os.Exit(1)
 	}
 
 	app := NewApp(apiInfo, httpServer, database, lbClient, bgCancel)
@@ -109,6 +114,7 @@ func main() {
 	})
 	if err != nil {
 		app.shutdown(context.Background())
-		log.Fatalf("wails run: %v", err)
+		slog.Error("wails run failed", "err", err)
+		os.Exit(1)
 	}
 }

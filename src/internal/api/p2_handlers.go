@@ -6,26 +6,28 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/go-chi/chi/v5"
+
 	"github.com/RobertCXC/FaCai/src/internal/db"
 	"github.com/RobertCXC/FaCai/src/internal/longbridge"
 	"github.com/RobertCXC/FaCai/src/internal/market"
 	"github.com/RobertCXC/FaCai/src/internal/screener"
 )
 
-func (s *Server) mountP2Routes() {
+func (s *Server) mountP2Routes(r chi.Router) {
 	// Real-time A-share quote proxy for local server / Wails desktop (avoids JSONP/CORS/Referer issues).
-	s.mux.HandleFunc("GET /api/quotes/live", s.wrapAuth(false, s.handleLiveQuotes))
+	r.Get("/quotes/live", s.handleLiveQuotes)
 
 	// Wednesday ("周三见") weekly amount breakout endpoints.
-	s.mux.HandleFunc("POST /api/wednesday/run", s.wrapAuth(false, s.handleCreateWednesdayRun))
-	s.mux.HandleFunc("GET /api/wednesday/latest", s.wrapAuth(false, s.handleGetLatestWednesday))
-	s.mux.HandleFunc("GET /api/wednesday/{run_id}", s.wrapAuth(false, s.handleGetWednesdayRun))
-	s.mux.HandleFunc("GET /api/wednesday/{run_id}/export", s.wrapAuth(false, s.handleExportWednesdayRun))
+	r.Post("/wednesday/run", s.handleCreateWednesdayRun)
+	r.Get("/wednesday/latest", s.handleGetLatestWednesday)
+	r.Get("/wednesday/{run_id}", s.handleGetWednesdayRun)
+	r.Get("/wednesday/{run_id}/export", s.handleExportWednesdayRun)
 
 	// Longbridge OpenAPI watchlist sync endpoints.
-	s.mux.HandleFunc("GET /api/longbridge/status", s.wrapAuth(false, s.handleLongbridgeStatus))
-	s.mux.HandleFunc("POST /api/longbridge/sync", s.wrapAuth(false, s.handleLongbridgeSync))
-	s.mux.HandleFunc("POST /api/themes/{theme_id}/push-longbridge", s.wrapAuth(false, s.handlePushThemeLongbridge))
+	r.Get("/longbridge/status", s.handleLongbridgeStatus)
+	r.Post("/longbridge/sync", s.handleLongbridgeSync)
+	r.Post("/themes/{theme_id}/push-longbridge", s.handlePushThemeLongbridge)
 }
 
 func (s *Server) handleLiveQuotes(w http.ResponseWriter, r *http.Request) {
@@ -59,11 +61,7 @@ func (s *Server) handleLiveQuotes(w http.ResponseWriter, r *http.Request) {
 
 	items, err := s.market.FetchLiveQuotes(r.Context(), codes)
 	if err != nil {
-		if strings.Contains(err.Error(), "没有有效的 A 股代码") {
-			writeError(w, http.StatusBadRequest, err.Error())
-			return
-		}
-		writeError(w, http.StatusBadGateway, err.Error())
+		writeMarketError(w, err)
 		return
 	}
 
@@ -118,9 +116,7 @@ func (s *Server) handleCreateWednesdayRun(w http.ResponseWriter, r *http.Request
 
 func (s *Server) handleGetLatestWednesday(w http.ResponseWriter, r *http.Request) {
 	if s.opts.DB == nil {
-		w.Header().Set("Content-Type", "application/json; charset=utf-8")
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte("null"))
+		writeNullJSON(w)
 		return
 	}
 	detail, err := s.opts.DB.GetLatestWednesdayRun(r.Context())
@@ -129,16 +125,14 @@ func (s *Server) handleGetLatestWednesday(w http.ResponseWriter, r *http.Request
 		return
 	}
 	if detail == nil {
-		w.Header().Set("Content-Type", "application/json; charset=utf-8")
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte("null"))
+		writeNullJSON(w)
 		return
 	}
 	writeJSON(w, http.StatusOK, detail)
 }
 
 func (s *Server) handleGetWednesdayRun(w http.ResponseWriter, r *http.Request) {
-	runID, err := parsePositiveID(r.PathValue("run_id"))
+	runID, err := parsePositiveID(chi.URLParam(r, "run_id"))
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "无效的 run_id")
 		return
@@ -156,7 +150,7 @@ func (s *Server) handleGetWednesdayRun(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleExportWednesdayRun(w http.ResponseWriter, r *http.Request) {
-	runID, err := parsePositiveID(r.PathValue("run_id"))
+	runID, err := parsePositiveID(chi.URLParam(r, "run_id"))
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "无效的 run_id")
 		return
@@ -199,10 +193,7 @@ func (s *Server) handleExportWednesdayRun(w http.ResponseWriter, r *http.Request
 	if format == "codes" {
 		content := db.FormatWednesdayCodes(rows)
 		filename := fmt.Sprintf("wednesday_%s_%s.txt", pool, detail.WeekMonday)
-		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-		w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, filename))
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write(content)
+		writeDownload(w, "text/plain; charset=utf-8", filename, content)
 		return
 	}
 	csvBytes, err := db.FormatWednesdayCSV(rows)
@@ -211,10 +202,7 @@ func (s *Server) handleExportWednesdayRun(w http.ResponseWriter, r *http.Request
 		return
 	}
 	filename := fmt.Sprintf("wednesday_%s_%s.csv", pool, detail.WeekMonday)
-	w.Header().Set("Content-Type", "text/csv; charset=utf-8")
-	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, filename))
-	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write(csvBytes)
+	writeDownload(w, "text/csv; charset=utf-8", filename, csvBytes)
 }
 
 func (s *Server) handleLongbridgeStatus(w http.ResponseWriter, _ *http.Request) {
@@ -329,7 +317,7 @@ func (s *Server) handleLongbridgeSync(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handlePushThemeLongbridge(w http.ResponseWriter, r *http.Request) {
-	themeID, err := parsePositiveID(r.PathValue("theme_id"))
+	themeID, err := parsePositiveID(chi.URLParam(r, "theme_id"))
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "无效的 theme_id")
 		return

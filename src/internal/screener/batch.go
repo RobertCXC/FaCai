@@ -231,10 +231,8 @@ func RunAShareBatch(
 		resultsCh := make(chan fetchResult, totalUnion)
 		var wg sync.WaitGroup
 		workerCount := min(params.Workers, totalUnion)
-		for w := 0; w < workerCount; w++ {
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
+		for range workerCount {
+			wg.Go(func() {
 				for item := range jobs {
 					if workerCtx.Err() != nil {
 						return
@@ -245,7 +243,7 @@ func RunAShareBatch(
 					}
 					resultsCh <- fetchResult{item: item, bars: bars, source: src, err: fetchErr}
 				}
-			}()
+			})
 		}
 
 		go func() {

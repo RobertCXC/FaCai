@@ -79,7 +79,7 @@ func (c *Client) LookupStock(ctx context.Context, market, rawSymbol string) (*St
 		return res, nil
 
 	default:
-		return nil, fmt.Errorf("不支持的市场类型：%s（仅支持 %s 或 %s）", market, MarketAShare, MarketUS)
+		return nil, fmt.Errorf("%w: 不支持的市场类型：%s（仅支持 %s 或 %s）", ErrInvalidInput, market, MarketAShare, MarketUS)
 	}
 }
 

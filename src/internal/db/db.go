@@ -88,6 +88,24 @@ func Open(ctx context.Context, dbPath string) (*DB, error) {
 	return d, nil
 }
 
+// withTx executes fn inside a single SQLite write transaction, rolling back automatically on error or panic.
+func (d *DB) withTx(ctx context.Context, op string, fn func(tx *sql.Tx) error) error {
+	tx, err := d.Write.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin %s: %w", op, err)
+	}
+	defer func() {
+		_ = tx.Rollback()
+	}()
+	if err := fn(tx); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit %s: %w", op, err)
+	}
+	return nil
+}
+
 // Version returns the active SQLite engine version.
 func (d *DB) Version(ctx context.Context) (string, error) {
 	var v string

@@ -25,7 +25,7 @@ func (c *Client) GetKline(ctx context.Context, market, symbol, interval string) 
 		iv = "daily"
 	}
 	if iv != "daily" && iv != "weekly" {
-		return nil, fmt.Errorf("不支持的 K 线周期：%s", interval)
+		return nil, fmt.Errorf("%w: 不支持的 K 线周期：%s", ErrInvalidInput, interval)
 	}
 
 	var normSym, cacheKey string
@@ -43,7 +43,7 @@ func (c *Client) GetKline(ctx context.Context, market, symbol, interval string) 
 		}
 		normSym = tvTicker
 	default:
-		return nil, fmt.Errorf("不支持的市场类型：%s（仅支持 %s 或 %s）", market, MarketAShare, MarketUS)
+		return nil, fmt.Errorf("%w: 不支持的市场类型：%s（仅支持 %s 或 %s）", ErrInvalidInput, market, MarketAShare, MarketUS)
 	}
 
 	cacheKey = mkt + ":" + normSym + ":" + iv

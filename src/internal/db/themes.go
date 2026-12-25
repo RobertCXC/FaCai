@@ -418,152 +418,132 @@ func (d *DB) CreateTheme(ctx context.Context, name, market, description string) 
 	}
 	now := nowISO()
 
-	tx, err := d.Write.BeginTx(ctx, nil)
-	if err != nil {
-		return nil, fmt.Errorf("begin create theme: %w", err)
-	}
-	res, err := tx.ExecContext(
-		ctx,
-		`INSERT INTO themes (name, market, description, is_archived, created_at, updated_at)
-		 VALUES (?, ?, ?, 0, ?, ?)`,
-		cleanName, normMarket, cleanDesc, now, now,
-	)
-	if err != nil {
-		_ = tx.Rollback()
-		if isUniqueConstraintErr(err) {
-			return nil, fmt.Errorf("%w: %s/%s", ErrThemeExists, normMarket, cleanName)
+	var created *Theme
+	err = d.withTx(ctx, "create theme", func(tx *sql.Tx) error {
+		res, err := tx.ExecContext(
+			ctx,
+			`INSERT INTO themes (name, market, description, is_archived, created_at, updated_at)
+			 VALUES (?, ?, ?, 0, ?, ?)`,
+			cleanName, normMarket, cleanDesc, now, now,
+		)
+		if err != nil {
+			if isUniqueConstraintErr(err) {
+				return fmt.Errorf("%w: %s/%s", ErrThemeExists, normMarket, cleanName)
+			}
+			return fmt.Errorf("insert theme: %w", err)
 		}
-		return nil, fmt.Errorf("insert theme: %w", err)
-	}
-	themeID, err := res.LastInsertId()
+		themeID, err := res.LastInsertId()
+		if err != nil {
+			return fmt.Errorf("get theme id: %w", err)
+		}
+		created, err = getThemeWith(ctx, tx, themeID)
+		return err
+	})
 	if err != nil {
-		_ = tx.Rollback()
-		return nil, fmt.Errorf("get theme id: %w", err)
-	}
-	t, err := getThemeWith(ctx, tx, themeID)
-	if err != nil {
-		_ = tx.Rollback()
 		return nil, err
 	}
-	if err := tx.Commit(); err != nil {
-		return nil, fmt.Errorf("commit create theme: %w", err)
-	}
-	return t, nil
+	return created, nil
 }
 
 // UpdateTheme applies partial updates to a theme using Optional[T].
 func (d *DB) UpdateTheme(ctx context.Context, themeID int64, input ThemeUpdateInput) (*Theme, error) {
-	tx, err := d.Write.BeginTx(ctx, nil)
-	if err != nil {
-		return nil, fmt.Errorf("begin update theme: %w", err)
-	}
-
-	var market string
-	err = tx.QueryRowContext(ctx, "SELECT market FROM themes WHERE id = ?", themeID).Scan(&market)
-	if errors.Is(err, sql.ErrNoRows) {
-		_ = tx.Rollback()
-		return nil, ErrThemeNotFound
-	}
-	if err != nil {
-		_ = tx.Rollback()
-		return nil, fmt.Errorf("lookup theme %d: %w", themeID, err)
-	}
-
-	sets := make([]string, 0, 4)
-	args := make([]any, 0, 5)
-	if input.Name.Set {
-		if !input.Name.Valid {
-			_ = tx.Rollback()
-			return nil, errors.New("theme name cannot be null")
+	var updated *Theme
+	err := d.withTx(ctx, fmt.Sprintf("update theme %d", themeID), func(tx *sql.Tx) error {
+		var market string
+		err := tx.QueryRowContext(ctx, "SELECT market FROM themes WHERE id = ?", themeID).Scan(&market)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrThemeNotFound
 		}
-		cleanName, err := validateThemeName(input.Name.Value)
 		if err != nil {
-			_ = tx.Rollback()
-			return nil, err
+			return fmt.Errorf("lookup theme %d: %w", themeID, err)
 		}
-		sets = append(sets, "name = ?")
-		args = append(args, cleanName)
-	}
-	if input.Description.Set {
-		descVal := ""
-		if input.Description.Valid {
-			descVal, err = validateThemeDesc(input.Description.Value)
+
+		sets := make([]string, 0, 4)
+		args := make([]any, 0, 5)
+		if input.Name.Set {
+			if !input.Name.Valid {
+				return errors.New("theme name cannot be null")
+			}
+			cleanName, err := validateThemeName(input.Name.Value)
 			if err != nil {
-				_ = tx.Rollback()
-				return nil, err
+				return err
+			}
+			sets = append(sets, "name = ?")
+			args = append(args, cleanName)
+		}
+		if input.Description.Set {
+			descVal := ""
+			if input.Description.Valid {
+				descVal, err = validateThemeDesc(input.Description.Value)
+				if err != nil {
+					return err
+				}
+			}
+			sets = append(sets, "description = ?")
+			args = append(args, descVal)
+		}
+		if input.IsArchived.Set && input.IsArchived.Valid {
+			val := 0
+			if input.IsArchived.Value {
+				val = 1
+			}
+			sets = append(sets, "is_archived = ?")
+			args = append(args, val)
+		}
+
+		if len(sets) > 0 {
+			sets = append(sets, "updated_at = ?")
+			args = append(args, nowISO(), themeID)
+			_, err := tx.ExecContext(
+				ctx,
+				fmt.Sprintf("UPDATE themes SET %s WHERE id = ?", strings.Join(sets, ", ")),
+				args...,
+			)
+			if err != nil {
+				if isUniqueConstraintErr(err) {
+					return fmt.Errorf("%w: %s", ErrThemeExists, market)
+				}
+				return fmt.Errorf("update theme %d: %w", themeID, err)
 			}
 		}
-		sets = append(sets, "description = ?")
-		args = append(args, descVal)
-	}
-	if input.IsArchived.Set && input.IsArchived.Valid {
-		val := 0
-		if input.IsArchived.Value {
-			val = 1
-		}
-		sets = append(sets, "is_archived = ?")
-		args = append(args, val)
-	}
 
-	if len(sets) > 0 {
-		sets = append(sets, "updated_at = ?")
-		args = append(args, nowISO(), themeID)
-		_, err := tx.ExecContext(
-			ctx,
-			fmt.Sprintf("UPDATE themes SET %s WHERE id = ?", strings.Join(sets, ", ")),
-			args...,
-		)
-		if err != nil {
-			_ = tx.Rollback()
-			if isUniqueConstraintErr(err) {
-				return nil, fmt.Errorf("%w: %s", ErrThemeExists, market)
-			}
-			return nil, fmt.Errorf("update theme %d: %w", themeID, err)
-		}
-	}
-
-	t, err := getThemeWith(ctx, tx, themeID)
+		updated, err = getThemeWith(ctx, tx, themeID)
+		return err
+	})
 	if err != nil {
-		_ = tx.Rollback()
 		return nil, err
 	}
-	if err := tx.Commit(); err != nil {
-		return nil, fmt.Errorf("commit update theme %d: %w", themeID, err)
-	}
-	return t, nil
+	return updated, nil
 }
 
 // DeleteTheme removes a theme (cascading stock_themes) and prunes orphaned stocks rows.
 func (d *DB) DeleteTheme(ctx context.Context, themeID int64) (bool, error) {
-	tx, err := d.Write.BeginTx(ctx, nil)
+	deleted := false
+	err := d.withTx(ctx, fmt.Sprintf("delete theme %d", themeID), func(tx *sql.Tx) error {
+		res, err := tx.ExecContext(ctx, "DELETE FROM themes WHERE id = ?", themeID)
+		if err != nil {
+			return fmt.Errorf("delete theme %d: %w", themeID, err)
+		}
+		affected, err := res.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if affected == 0 {
+			return nil
+		}
+		deleted = true
+		if _, err := tx.ExecContext(
+			ctx,
+			"DELETE FROM stocks WHERE symbol NOT IN (SELECT DISTINCT symbol FROM stock_themes)",
+		); err != nil {
+			return fmt.Errorf("prune orphan stocks: %w", err)
+		}
+		return nil
+	})
 	if err != nil {
-		return false, fmt.Errorf("begin delete theme: %w", err)
-	}
-	res, err := tx.ExecContext(ctx, "DELETE FROM themes WHERE id = ?", themeID)
-	if err != nil {
-		_ = tx.Rollback()
-		return false, fmt.Errorf("delete theme %d: %w", themeID, err)
-	}
-	affected, err := res.RowsAffected()
-	if err != nil {
-		_ = tx.Rollback()
 		return false, err
 	}
-	if affected == 0 {
-		_ = tx.Rollback()
-		return false, nil
-	}
-	if _, err := tx.ExecContext(
-		ctx,
-		"DELETE FROM stocks WHERE symbol NOT IN (SELECT DISTINCT symbol FROM stock_themes)",
-	); err != nil {
-		_ = tx.Rollback()
-		return false, fmt.Errorf("prune orphan stocks: %w", err)
-	}
-	if err := tx.Commit(); err != nil {
-		return false, fmt.Errorf("commit delete theme %d: %w", themeID, err)
-	}
-	return true, nil
+	return deleted, nil
 }
 
 func (d *DB) getOtherThemesMap(ctx context.Context, q queryExecutor, symbols []string, excludeThemeID int64) (map[string][]ThemeRefItem, error) {
@@ -859,67 +839,58 @@ func (d *DB) AddStockToTheme(ctx context.Context, themeID int64, input ThemeStoc
 	}
 	now := nowISO()
 
-	tx, err := d.Write.BeginTx(ctx, nil)
-	if err != nil {
-		return nil, fmt.Errorf("begin add stock to theme: %w", err)
-	}
-	var themeMarket string
-	err = tx.QueryRowContext(ctx, "SELECT market FROM themes WHERE id = ?", themeID).Scan(&themeMarket)
-	if errors.Is(err, sql.ErrNoRows) {
-		_ = tx.Rollback()
-		return nil, ErrThemeNotFound
-	}
-	if err != nil {
-		_ = tx.Rollback()
-		return nil, fmt.Errorf("lookup theme %d: %w", themeID, err)
-	}
-	if themeMarket != clean.Market {
-		_ = tx.Rollback()
-		return nil, fmt.Errorf("theme market (%s) does not match stock market (%s)", themeMarket, clean.Market)
-	}
-
-	if _, err := tx.ExecContext(
-		ctx,
-		`INSERT INTO stocks (symbol, name, market, created_at)
-		 VALUES (?, ?, ?, ?)
-		 ON CONFLICT(symbol) DO UPDATE SET name = excluded.name`,
-		clean.Symbol, clean.Name, clean.Market, now,
-	); err != nil {
-		_ = tx.Rollback()
-		return nil, fmt.Errorf("upsert stock %s: %w", clean.Symbol, err)
-	}
-
-	res, err := tx.ExecContext(
-		ctx,
-		`INSERT INTO stock_themes (symbol, theme_id, sub_theme, relevance, character, recognition, core_logic, updated_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-		clean.Symbol,
-		themeID,
-		clean.SubTheme,
-		nullableStringArg(clean.Relevance),
-		nullableStringArg(clean.Character),
-		nullableStringArg(clean.Recognition),
-		clean.CoreLogic,
-		now,
-	)
-	if err != nil {
-		_ = tx.Rollback()
-		if isUniqueConstraintErr(err) {
-			return nil, fmt.Errorf("%w: %s", ErrThemeStockExists, clean.Symbol)
+	var linkID int64
+	err = d.withTx(ctx, "add stock to theme", func(tx *sql.Tx) error {
+		var themeMarket string
+		err := tx.QueryRowContext(ctx, "SELECT market FROM themes WHERE id = ?", themeID).Scan(&themeMarket)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrThemeNotFound
 		}
-		return nil, fmt.Errorf("insert stock_theme %s: %w", clean.Symbol, err)
-	}
-	linkID, err := res.LastInsertId()
+		if err != nil {
+			return fmt.Errorf("lookup theme %d: %w", themeID, err)
+		}
+		if themeMarket != clean.Market {
+			return fmt.Errorf("theme market (%s) does not match stock market (%s)", themeMarket, clean.Market)
+		}
+
+		if _, err := tx.ExecContext(
+			ctx,
+			`INSERT INTO stocks (symbol, name, market, created_at)
+			 VALUES (?, ?, ?, ?)
+			 ON CONFLICT(symbol) DO UPDATE SET name = excluded.name`,
+			clean.Symbol, clean.Name, clean.Market, now,
+		); err != nil {
+			return fmt.Errorf("upsert stock %s: %w", clean.Symbol, err)
+		}
+
+		res, err := tx.ExecContext(
+			ctx,
+			`INSERT INTO stock_themes (symbol, theme_id, sub_theme, relevance, character, recognition, core_logic, updated_at)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+			clean.Symbol,
+			themeID,
+			clean.SubTheme,
+			nullableStringArg(clean.Relevance),
+			nullableStringArg(clean.Character),
+			nullableStringArg(clean.Recognition),
+			clean.CoreLogic,
+			now,
+		)
+		if err != nil {
+			if isUniqueConstraintErr(err) {
+				return fmt.Errorf("%w: %s", ErrThemeStockExists, clean.Symbol)
+			}
+			return fmt.Errorf("insert stock_theme %s: %w", clean.Symbol, err)
+		}
+		linkID, err = res.LastInsertId()
+		if err != nil {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, "UPDATE themes SET updated_at = ? WHERE id = ?", now, themeID)
+		return err
+	})
 	if err != nil {
-		_ = tx.Rollback()
 		return nil, err
-	}
-	if _, err := tx.ExecContext(ctx, "UPDATE themes SET updated_at = ? WHERE id = ?", now, themeID); err != nil {
-		_ = tx.Rollback()
-		return nil, err
-	}
-	if err := tx.Commit(); err != nil {
-		return nil, fmt.Errorf("commit add stock to theme: %w", err)
 	}
 
 	items, err := d.fetchThemeStockItems(ctx, []int64{linkID}, nil)
@@ -936,105 +907,93 @@ func (d *DB) AddStockToTheme(ctx context.Context, themeID int64, input ThemeStoc
 // skipping symbols already linked to the theme (or duplicated within items).
 func (d *DB) BatchAddStocksToTheme(ctx context.Context, themeID int64, items []ThemeStockCreateInput) (*ThemeStockBatchResult, error) {
 	now := nowISO()
-	tx, err := d.Write.BeginTx(ctx, nil)
-	if err != nil {
-		return nil, fmt.Errorf("begin batch add stocks: %w", err)
-	}
-
-	var themeMarket string
-	err = tx.QueryRowContext(ctx, "SELECT market FROM themes WHERE id = ?", themeID).Scan(&themeMarket)
-	if errors.Is(err, sql.ErrNoRows) {
-		_ = tx.Rollback()
-		return nil, ErrThemeNotFound
-	}
-	if err != nil {
-		_ = tx.Rollback()
-		return nil, fmt.Errorf("lookup theme %d: %w", themeID, err)
-	}
-
-	rows, err := tx.QueryContext(ctx, "SELECT symbol FROM stock_themes WHERE theme_id = ?", themeID)
-	if err != nil {
-		_ = tx.Rollback()
-		return nil, fmt.Errorf("load existing theme symbols: %w", err)
-	}
-	existing := make(map[string]struct{})
-	for rows.Next() {
-		var sym string
-		if err := rows.Scan(&sym); err != nil {
-			_ = rows.Close()
-			_ = tx.Rollback()
-			return nil, err
-		}
-		existing[sym] = struct{}{}
-	}
-	if err := rows.Err(); err != nil {
-		_ = rows.Close()
-		_ = tx.Rollback()
-		return nil, err
-	}
-	_ = rows.Close()
-
 	addedIDs := make([]int64, 0, len(items))
 	skippedSymbols := []string{}
-	for _, raw := range items {
-		clean, err := validateThemeStockInput(raw)
-		if err != nil {
-			_ = tx.Rollback()
-			return nil, err
-		}
-		if clean.Market != themeMarket {
-			_ = tx.Rollback()
-			return nil, fmt.Errorf("stock %s market (%s) does not match theme market (%s)", clean.Symbol, clean.Market, themeMarket)
-		}
-		if _, dup := existing[clean.Symbol]; dup {
-			skippedSymbols = append(skippedSymbols, clean.Symbol)
-			continue
-		}
-		existing[clean.Symbol] = struct{}{}
 
-		if _, err := tx.ExecContext(
-			ctx,
-			`INSERT INTO stocks (symbol, name, market, created_at)
-			 VALUES (?, ?, ?, ?)
-			 ON CONFLICT(symbol) DO UPDATE SET name = excluded.name`,
-			clean.Symbol, clean.Name, clean.Market, now,
-		); err != nil {
-			_ = tx.Rollback()
-			return nil, fmt.Errorf("upsert stock %s: %w", clean.Symbol, err)
+	err := d.withTx(ctx, "batch add stocks", func(tx *sql.Tx) error {
+		var themeMarket string
+		err := tx.QueryRowContext(ctx, "SELECT market FROM themes WHERE id = ?", themeID).Scan(&themeMarket)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrThemeNotFound
 		}
-		res, err := tx.ExecContext(
-			ctx,
-			`INSERT INTO stock_themes (symbol, theme_id, sub_theme, relevance, character, recognition, core_logic, updated_at)
-			 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-			clean.Symbol,
-			themeID,
-			clean.SubTheme,
-			nullableStringArg(clean.Relevance),
-			nullableStringArg(clean.Character),
-			nullableStringArg(clean.Recognition),
-			clean.CoreLogic,
-			now,
-		)
 		if err != nil {
-			_ = tx.Rollback()
-			return nil, fmt.Errorf("insert stock_theme %s: %w", clean.Symbol, err)
+			return fmt.Errorf("lookup theme %d: %w", themeID, err)
 		}
-		id, err := res.LastInsertId()
-		if err != nil {
-			_ = tx.Rollback()
-			return nil, err
-		}
-		addedIDs = append(addedIDs, id)
-	}
 
-	if len(addedIDs) > 0 {
-		if _, err := tx.ExecContext(ctx, "UPDATE themes SET updated_at = ? WHERE id = ?", now, themeID); err != nil {
-			_ = tx.Rollback()
-			return nil, err
+		rows, err := tx.QueryContext(ctx, "SELECT symbol FROM stock_themes WHERE theme_id = ?", themeID)
+		if err != nil {
+			return fmt.Errorf("load existing theme symbols: %w", err)
 		}
-	}
-	if err := tx.Commit(); err != nil {
-		return nil, fmt.Errorf("commit batch add stocks: %w", err)
+		existing := make(map[string]struct{})
+		for rows.Next() {
+			var sym string
+			if err := rows.Scan(&sym); err != nil {
+				_ = rows.Close()
+				return err
+			}
+			existing[sym] = struct{}{}
+		}
+		if err := rows.Err(); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		_ = rows.Close()
+
+		for _, raw := range items {
+			clean, err := validateThemeStockInput(raw)
+			if err != nil {
+				return err
+			}
+			if clean.Market != themeMarket {
+				return fmt.Errorf("stock %s market (%s) does not match theme market (%s)", clean.Symbol, clean.Market, themeMarket)
+			}
+			if _, dup := existing[clean.Symbol]; dup {
+				skippedSymbols = append(skippedSymbols, clean.Symbol)
+				continue
+			}
+			existing[clean.Symbol] = struct{}{}
+
+			if _, err := tx.ExecContext(
+				ctx,
+				`INSERT INTO stocks (symbol, name, market, created_at)
+				 VALUES (?, ?, ?, ?)
+				 ON CONFLICT(symbol) DO UPDATE SET name = excluded.name`,
+				clean.Symbol, clean.Name, clean.Market, now,
+			); err != nil {
+				return fmt.Errorf("upsert stock %s: %w", clean.Symbol, err)
+			}
+			res, err := tx.ExecContext(
+				ctx,
+				`INSERT INTO stock_themes (symbol, theme_id, sub_theme, relevance, character, recognition, core_logic, updated_at)
+				 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+				clean.Symbol,
+				themeID,
+				clean.SubTheme,
+				nullableStringArg(clean.Relevance),
+				nullableStringArg(clean.Character),
+				nullableStringArg(clean.Recognition),
+				clean.CoreLogic,
+				now,
+			)
+			if err != nil {
+				return fmt.Errorf("insert stock_theme %s: %w", clean.Symbol, err)
+			}
+			id, err := res.LastInsertId()
+			if err != nil {
+				return err
+			}
+			addedIDs = append(addedIDs, id)
+		}
+
+		if len(addedIDs) > 0 {
+			if _, err := tx.ExecContext(ctx, "UPDATE themes SET updated_at = ? WHERE id = ?", now, themeID); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
 
 	addedItems, err := d.fetchThemeStockItems(ctx, addedIDs, nil)
@@ -1053,110 +1012,98 @@ func (d *DB) BatchAddStocksToTheme(ctx context.Context, themeID int64, items []T
 // semantics: absent leaves the column unchanged, explicit null clears nullable tag columns to
 // SQL NULL (and resets sub_theme/core_logic to ""), and non-null updates the value.
 func (d *DB) UpdateStockTheme(ctx context.Context, themeID, linkID int64, input ThemeStockUpdateInput) (*ThemeStockItem, error) {
-	tx, err := d.Write.BeginTx(ctx, nil)
-	if err != nil {
-		return nil, fmt.Errorf("begin update stock_theme: %w", err)
-	}
-
-	var existingID int64
-	err = tx.QueryRowContext(
-		ctx,
-		"SELECT id FROM stock_themes WHERE id = ? AND theme_id = ?",
-		linkID, themeID,
-	).Scan(&existingID)
-	if errors.Is(err, sql.ErrNoRows) {
-		_ = tx.Rollback()
-		return nil, ErrThemeStockNotFound
-	}
-	if err != nil {
-		_ = tx.Rollback()
-		return nil, fmt.Errorf("lookup stock_theme %d: %w", linkID, err)
-	}
-
-	sets := make([]string, 0, 6)
-	args := make([]any, 0, 8)
-
-	if input.SubTheme.Set {
-		val := ""
-		if input.SubTheme.Valid {
-			val, err = validateSubTheme(input.SubTheme.Value)
-			if err != nil {
-				_ = tx.Rollback()
-				return nil, err
-			}
-		}
-		sets = append(sets, "sub_theme = ?")
-		args = append(args, val)
-	}
-	if input.Relevance.Set {
-		var val *string
-		if input.Relevance.Valid {
-			val, err = validateOptionalTag("relevance", &input.Relevance.Value, allowedRelevance)
-			if err != nil {
-				_ = tx.Rollback()
-				return nil, err
-			}
-		}
-		sets = append(sets, "relevance = ?")
-		args = append(args, nullableStringArg(val))
-	}
-	if input.Character.Set {
-		var val *string
-		if input.Character.Valid {
-			val, err = validateOptionalTag("character", &input.Character.Value, allowedCharacter)
-			if err != nil {
-				_ = tx.Rollback()
-				return nil, err
-			}
-		}
-		sets = append(sets, "character = ?")
-		args = append(args, nullableStringArg(val))
-	}
-	if input.Recognition.Set {
-		var val *string
-		if input.Recognition.Valid {
-			val, err = validateOptionalTag("recognition", &input.Recognition.Value, allowedRecognition)
-			if err != nil {
-				_ = tx.Rollback()
-				return nil, err
-			}
-		}
-		sets = append(sets, "recognition = ?")
-		args = append(args, nullableStringArg(val))
-	}
-	if input.CoreLogic.Set {
-		val := ""
-		if input.CoreLogic.Valid {
-			val, err = validateCoreLogic(input.CoreLogic.Value)
-			if err != nil {
-				_ = tx.Rollback()
-				return nil, err
-			}
-		}
-		sets = append(sets, "core_logic = ?")
-		args = append(args, val)
-	}
-
-	if len(sets) > 0 {
-		now := nowISO()
-		sets = append(sets, "updated_at = ?")
-		args = append(args, now, linkID, themeID)
-		if _, err := tx.ExecContext(
+	err := d.withTx(ctx, fmt.Sprintf("update stock_theme %d", linkID), func(tx *sql.Tx) error {
+		var existingID int64
+		err := tx.QueryRowContext(
 			ctx,
-			fmt.Sprintf("UPDATE stock_themes SET %s WHERE id = ? AND theme_id = ?", strings.Join(sets, ", ")),
-			args...,
-		); err != nil {
-			_ = tx.Rollback()
-			return nil, fmt.Errorf("update stock_theme %d: %w", linkID, err)
+			"SELECT id FROM stock_themes WHERE id = ? AND theme_id = ?",
+			linkID, themeID,
+		).Scan(&existingID)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrThemeStockNotFound
 		}
-		if _, err := tx.ExecContext(ctx, "UPDATE themes SET updated_at = ? WHERE id = ?", now, themeID); err != nil {
-			_ = tx.Rollback()
-			return nil, err
+		if err != nil {
+			return fmt.Errorf("lookup stock_theme %d: %w", linkID, err)
 		}
-	}
 
-	if err := tx.Commit(); err != nil {
-		return nil, fmt.Errorf("commit update stock_theme %d: %w", linkID, err)
+		sets := make([]string, 0, 6)
+		args := make([]any, 0, 8)
+
+		if input.SubTheme.Set {
+			val := ""
+			if input.SubTheme.Valid {
+				val, err = validateSubTheme(input.SubTheme.Value)
+				if err != nil {
+					return err
+				}
+			}
+			sets = append(sets, "sub_theme = ?")
+			args = append(args, val)
+		}
+		if input.Relevance.Set {
+			var val *string
+			if input.Relevance.Valid {
+				val, err = validateOptionalTag("relevance", &input.Relevance.Value, allowedRelevance)
+				if err != nil {
+					return err
+				}
+			}
+			sets = append(sets, "relevance = ?")
+			args = append(args, nullableStringArg(val))
+		}
+		if input.Character.Set {
+			var val *string
+			if input.Character.Valid {
+				val, err = validateOptionalTag("character", &input.Character.Value, allowedCharacter)
+				if err != nil {
+					return err
+				}
+			}
+			sets = append(sets, "character = ?")
+			args = append(args, nullableStringArg(val))
+		}
+		if input.Recognition.Set {
+			var val *string
+			if input.Recognition.Valid {
+				val, err = validateOptionalTag("recognition", &input.Recognition.Value, allowedRecognition)
+				if err != nil {
+					return err
+				}
+			}
+			sets = append(sets, "recognition = ?")
+			args = append(args, nullableStringArg(val))
+		}
+		if input.CoreLogic.Set {
+			val := ""
+			if input.CoreLogic.Valid {
+				val, err = validateCoreLogic(input.CoreLogic.Value)
+				if err != nil {
+					return err
+				}
+			}
+			sets = append(sets, "core_logic = ?")
+			args = append(args, val)
+		}
+
+		if len(sets) > 0 {
+			now := nowISO()
+			sets = append(sets, "updated_at = ?")
+			args = append(args, now, linkID, themeID)
+			if _, err := tx.ExecContext(
+				ctx,
+				fmt.Sprintf("UPDATE stock_themes SET %s WHERE id = ? AND theme_id = ?", strings.Join(sets, ", ")),
+				args...,
+			); err != nil {
+				return fmt.Errorf("update stock_theme %d: %w", linkID, err)
+			}
+			if _, err := tx.ExecContext(ctx, "UPDATE themes SET updated_at = ? WHERE id = ?", now, themeID); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
 
 	items, err := d.fetchThemeStockItems(ctx, []int64{linkID}, nil)
@@ -1171,45 +1118,39 @@ func (d *DB) UpdateStockTheme(ctx context.Context, themeID, linkID int64, input 
 
 // DeleteStockTheme removes a stock from a theme and prunes the stocks row if orphaned.
 func (d *DB) DeleteStockTheme(ctx context.Context, themeID, linkID int64) (bool, error) {
-	tx, err := d.Write.BeginTx(ctx, nil)
-	if err != nil {
-		return false, fmt.Errorf("begin delete stock_theme: %w", err)
-	}
-	var symbol string
-	err = tx.QueryRowContext(
-		ctx,
-		"SELECT symbol FROM stock_themes WHERE id = ? AND theme_id = ?",
-		linkID, themeID,
-	).Scan(&symbol)
-	if errors.Is(err, sql.ErrNoRows) {
-		_ = tx.Rollback()
-		return false, nil
-	}
-	if err != nil {
-		_ = tx.Rollback()
-		return false, err
-	}
+	deleted := false
+	err := d.withTx(ctx, fmt.Sprintf("delete stock_theme %d", linkID), func(tx *sql.Tx) error {
+		var symbol string
+		err := tx.QueryRowContext(
+			ctx,
+			"SELECT symbol FROM stock_themes WHERE id = ? AND theme_id = ?",
+			linkID, themeID,
+		).Scan(&symbol)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
 
-	if _, err := tx.ExecContext(ctx, "DELETE FROM stock_themes WHERE id = ? AND theme_id = ?", linkID, themeID); err != nil {
-		_ = tx.Rollback()
-		return false, fmt.Errorf("delete stock_theme %d: %w", linkID, err)
-	}
-	if _, err := tx.ExecContext(
-		ctx,
-		`DELETE FROM stocks WHERE symbol = ? AND NOT EXISTS (SELECT 1 FROM stock_themes WHERE symbol = ?)`,
-		symbol, symbol,
-	); err != nil {
-		_ = tx.Rollback()
-		return false, fmt.Errorf("prune orphan stock %s: %w", symbol, err)
-	}
-	if _, err := tx.ExecContext(ctx, "UPDATE themes SET updated_at = ? WHERE id = ?", nowISO(), themeID); err != nil {
-		_ = tx.Rollback()
+		if _, err := tx.ExecContext(ctx, "DELETE FROM stock_themes WHERE id = ? AND theme_id = ?", linkID, themeID); err != nil {
+			return fmt.Errorf("delete stock_theme %d: %w", linkID, err)
+		}
+		deleted = true
+		if _, err := tx.ExecContext(
+			ctx,
+			`DELETE FROM stocks WHERE symbol = ? AND NOT EXISTS (SELECT 1 FROM stock_themes WHERE symbol = ?)`,
+			symbol, symbol,
+		); err != nil {
+			return fmt.Errorf("prune orphan stock %s: %w", symbol, err)
+		}
+		_, err = tx.ExecContext(ctx, "UPDATE themes SET updated_at = ? WHERE id = ?", nowISO(), themeID)
+		return err
+	})
+	if err != nil {
 		return false, err
 	}
-	if err := tx.Commit(); err != nil {
-		return false, fmt.Errorf("commit delete stock_theme %d: %w", linkID, err)
-	}
-	return true, nil
+	return deleted, nil
 }
 
 // ImportThemes previews (dryRun=true, zero writes) or atomically imports normalized themes and

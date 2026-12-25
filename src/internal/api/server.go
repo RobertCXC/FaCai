@@ -16,6 +16,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/go-chi/chi/v5"
+	"github.com/go-chi/chi/v5/middleware"
+
 	"github.com/RobertCXC/FaCai/src/internal/config"
 	"github.com/RobertCXC/FaCai/src/internal/db"
 	"github.com/RobertCXC/FaCai/src/internal/longbridge"
@@ -45,7 +48,7 @@ type Server struct {
 	allowedOrigins map[string]bool
 	shanghaiLoc    *time.Location
 	newYorkLoc     *time.Location
-	mux            *http.ServeMux
+	router         chi.Router
 }
 
 // GenerateToken returns a cryptographically random hex token for desktop loopback auth.
@@ -92,41 +95,56 @@ func NewHandler(opts Options) http.Handler {
 		allowedOrigins: allowed,
 		shanghaiLoc:    sh,
 		newYorkLoc:     ny,
-		mux:            http.NewServeMux(),
+		router:         chi.NewRouter(),
 	}
 
-	// System & strategies
-	s.mux.HandleFunc("GET /api/health", s.wrapAuth(false, s.handleHealth))
-	s.mux.HandleFunc("GET /api/events/ping", s.wrapAuth(true, s.handleEventsPing))
-	s.mux.HandleFunc("GET /api/strategies", s.wrapAuth(false, s.handleListStrategies))
+	s.router.Use(middleware.Recoverer)
+	s.router.Use(s.corsMiddleware)
 
-	// Async tasks & SSE
-	s.mux.HandleFunc("GET /api/tasks/active", s.wrapAuth(false, s.handleGetActiveTask))
-	s.mux.HandleFunc("GET /api/tasks/{task_id}", s.wrapAuth(false, s.handleGetTask))
-	s.mux.HandleFunc("POST /api/tasks/{task_id}/cancel", s.wrapAuth(false, s.handleCancelTask))
-	s.mux.HandleFunc("GET /api/tasks/{task_id}/events", s.wrapAuth(true, s.handleStreamTaskEvents))
+	s.router.Route("/api", func(r chi.Router) {
+		// SSE endpoints accept ?token= in addition to X-App-Token.
+		r.Group(func(sse chi.Router) {
+			sse.Use(s.authMiddleware(true))
+			sse.Get("/events/ping", s.handleEventsPing)
+			sse.Get("/tasks/{task_id}/events", s.handleStreamTaskEvents)
+		})
 
-	// Single-strategy runs & export
-	s.mux.HandleFunc("POST /api/runs", s.wrapAuth(false, s.handleCreateRun))
-	s.mux.HandleFunc("GET /api/runs", s.wrapAuth(false, s.handleListRuns))
-	s.mux.HandleFunc("GET /api/runs/{run_id}", s.wrapAuth(false, s.handleGetRun))
-	s.mux.HandleFunc("DELETE /api/runs/{run_id}", s.wrapAuth(false, s.handleDeleteRun))
-	s.mux.HandleFunc("GET /api/runs/{run_id}/export", s.wrapAuth(false, s.handleExportRun))
+		// Standard JSON/CSV API endpoints require X-App-Token (when configured).
+		r.Group(func(api chi.Router) {
+			api.Use(s.authMiddleware(false))
 
-	// Market data
-	s.mux.HandleFunc("GET /api/kline/{market}/{symbol}", s.wrapAuth(false, s.handleGetKline))
-	s.mux.HandleFunc("GET /api/stocks/lookup", s.wrapAuth(false, s.handleLookupStock))
+			// System & strategies
+			api.Get("/health", s.handleHealth)
+			api.Get("/strategies", s.handleListStrategies)
 
-	// P1 routes: batches, 30-trading-day appearances, themes & import
-	s.mountP1Routes()
+			// Async tasks
+			api.Get("/tasks/active", s.handleGetActiveTask)
+			api.Get("/tasks/{task_id}", s.handleGetTask)
+			api.Post("/tasks/{task_id}/cancel", s.handleCancelTask)
 
-	// P2 routes: live quotes proxy, Wednesday ("周三见"), Longbridge sync
-	s.mountP2Routes()
+			// Single-strategy runs & export
+			api.Post("/runs", s.handleCreateRun)
+			api.Get("/runs", s.handleListRuns)
+			api.Get("/runs/{run_id}", s.handleGetRun)
+			api.Delete("/runs/{run_id}", s.handleDeleteRun)
+			api.Get("/runs/{run_id}/export", s.handleExportRun)
+
+			// Market data
+			api.Get("/kline/{market}/{symbol}", s.handleGetKline)
+			api.Get("/stocks/lookup", s.handleLookupStock)
+
+			// P1 routes: batches, 30-trading-day appearances, themes & import
+			s.mountP1Routes(api)
+
+			// P2 routes: live quotes proxy, Wednesday ("周三见"), Longbridge sync
+			s.mountP2Routes(api)
+		})
+	})
 
 	if opts.StaticFS != nil {
 		s.mountSPA(opts.StaticFS)
 	}
-	return s.corsMiddleware(s.mux)
+	return s.router
 }
 
 func (s *Server) isOriginAllowed(origin string) bool {
@@ -171,20 +189,89 @@ func (s *Server) corsMiddleware(next http.Handler) http.Handler {
 	})
 }
 
-func (s *Server) wrapAuth(isSSE bool, next http.HandlerFunc) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		if s.opts.Token != "" {
-			got := r.Header.Get("X-App-Token")
-			if isSSE && got == "" {
-				got = r.URL.Query().Get("token")
+func (s *Server) authMiddleware(isSSE bool) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if s.opts.Token != "" {
+				got := r.Header.Get("X-App-Token")
+				if isSSE && got == "" {
+					got = r.URL.Query().Get("token")
+				}
+				if subtle.ConstantTimeCompare([]byte(got), []byte(s.opts.Token)) != 1 {
+					writeError(w, http.StatusUnauthorized, "invalid app token")
+					return
+				}
 			}
-			if subtle.ConstantTimeCompare([]byte(got), []byte(s.opts.Token)) != 1 {
-				writeError(w, http.StatusUnauthorized, "invalid app token")
-				return
-			}
-		}
-		next(w, r)
+			next.ServeHTTP(w, r)
+		})
 	}
+}
+
+func writeNullJSON(w http.ResponseWriter) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write([]byte("null"))
+}
+
+func writeDownload(w http.ResponseWriter, contentType, filename string, data []byte) {
+	w.Header().Set("Content-Type", contentType)
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, filename))
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(data)
+}
+
+func writeMarketError(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, market.ErrStockNotFound):
+		writeError(w, http.StatusNotFound, err.Error())
+	case errors.Is(err, market.ErrInvalidInput):
+		writeError(w, http.StatusBadRequest, err.Error())
+	default:
+		writeError(w, http.StatusBadGateway, err.Error())
+	}
+}
+
+func parseIntQueryRange(r *http.Request, key string, defaultVal, minVal, maxVal int) (int, error) {
+	raw := strings.TrimSpace(r.URL.Query().Get(key))
+	if raw == "" {
+		return defaultVal, nil
+	}
+	n, err := strconv.Atoi(raw)
+	if err != nil || n < minVal || n > maxVal {
+		return 0, fmt.Errorf("%s 必须在 [%d, %d] 范围内", key, minVal, maxVal)
+	}
+	return n, nil
+}
+
+func parseMarketQuery(r *http.Request, required bool) (string, error) {
+	mkt := strings.TrimSpace(r.URL.Query().Get("market"))
+	if mkt == "" && !required {
+		return "", nil
+	}
+	if mkt != market.MarketAShare && mkt != market.MarketUS {
+		return "", errors.New("market 仅支持 ashare 或 us")
+	}
+	return mkt, nil
+}
+
+func decodeMarketParams(rawAShare, rawUS json.RawMessage) (*screener.AShareParams, *screener.USParams, error) {
+	var ap *screener.AShareParams
+	if len(rawAShare) > 0 && string(rawAShare) != "null" {
+		v := screener.DefaultAShareParams()
+		if err := json.Unmarshal(rawAShare, &v); err != nil {
+			return nil, nil, err
+		}
+		ap = &v
+	}
+	var up *screener.USParams
+	if len(rawUS) > 0 && string(rawUS) != "null" {
+		v := screener.DefaultUSParams()
+		if err := json.Unmarshal(rawUS, &v); err != nil {
+			return nil, nil, err
+		}
+		up = &v
+	}
+	return ap, up, nil
 }
 
 func writeJSON(w http.ResponseWriter, status int, payload any) {
@@ -255,9 +342,9 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleListStrategies(w http.ResponseWriter, r *http.Request) {
-	mkt := strings.TrimSpace(r.URL.Query().Get("market"))
-	if mkt != "" && mkt != screener.MarketAShare && mkt != screener.MarketUS {
-		writeError(w, http.StatusBadRequest, "market 仅支持 ashare 或 us")
+	mkt, err := parseMarketQuery(r, false)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	list := screener.ListStrategies(mkt)
@@ -270,16 +357,14 @@ func (s *Server) handleListStrategies(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleGetActiveTask(w http.ResponseWriter, _ *http.Request) {
 	active := s.tasks.GetActiveTask()
 	if active == nil {
-		w.Header().Set("Content-Type", "application/json; charset=utf-8")
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte("null"))
+		writeNullJSON(w)
 		return
 	}
 	writeJSON(w, http.StatusOK, active)
 }
 
 func (s *Server) handleGetTask(w http.ResponseWriter, r *http.Request) {
-	taskID := r.PathValue("task_id")
+	taskID := chi.URLParam(r, "task_id")
 	status := s.tasks.GetTask(taskID)
 	if status == nil {
 		writeError(w, http.StatusNotFound, "任务不存在")
@@ -289,7 +374,7 @@ func (s *Server) handleGetTask(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleCancelTask(w http.ResponseWriter, r *http.Request) {
-	taskID := r.PathValue("task_id")
+	taskID := chi.URLParam(r, "task_id")
 	status := s.tasks.CancelTask(taskID)
 	if status == nil {
 		writeError(w, http.StatusNotFound, "任务不存在")
@@ -304,7 +389,7 @@ func (s *Server) handleStreamTaskEvents(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusInternalServerError, "streaming unsupported")
 		return
 	}
-	taskID := r.PathValue("task_id")
+	taskID := chi.URLParam(r, "task_id")
 	ch, unsub := s.tasks.Subscribe(taskID)
 	if ch == nil {
 		writeError(w, http.StatusNotFound, "任务不存在")
@@ -363,21 +448,8 @@ func (r *createRunRequest) decodeWithDefaults(req *http.Request) error {
 		return err
 	}
 	r.Market = strings.TrimSpace(envelope.Market)
-	if len(envelope.AShareParams) > 0 && string(envelope.AShareParams) != "null" {
-		ap := screener.DefaultAShareParams()
-		if err := json.Unmarshal(envelope.AShareParams, &ap); err != nil {
-			return err
-		}
-		r.AShareParams = &ap
-	}
-	if len(envelope.USParams) > 0 && string(envelope.USParams) != "null" {
-		up := screener.DefaultUSParams()
-		if err := json.Unmarshal(envelope.USParams, &up); err != nil {
-			return err
-		}
-		r.USParams = &up
-	}
-	return nil
+	r.AShareParams, r.USParams, err = decodeMarketParams(envelope.AShareParams, envelope.USParams)
+	return err
 }
 
 func (s *Server) handleCreateRun(w http.ResponseWriter, r *http.Request) {
@@ -403,18 +475,14 @@ func (s *Server) handleListRuns(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, []db.RunSummary{})
 		return
 	}
-	limit := 50
-	if raw := strings.TrimSpace(r.URL.Query().Get("limit")); raw != "" {
-		n, err := strconv.Atoi(raw)
-		if err != nil || n < 1 || n > 200 {
-			writeError(w, http.StatusBadRequest, "limit 必须在 [1, 200] 范围内")
-			return
-		}
-		limit = n
+	limit, err := parseIntQueryRange(r, "limit", 50, 1, 200)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
 	}
-	mkt := strings.TrimSpace(r.URL.Query().Get("market"))
-	if mkt != "" && mkt != screener.MarketAShare && mkt != screener.MarketUS {
-		writeError(w, http.StatusBadRequest, "market 仅支持 ashare 或 us")
+	mkt, err := parseMarketQuery(r, false)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	runs, err := s.opts.DB.ListRuns(r.Context(), limit, mkt)
@@ -429,7 +497,7 @@ func (s *Server) handleListRuns(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleGetRun(w http.ResponseWriter, r *http.Request) {
-	runID, err := parsePositiveID(r.PathValue("run_id"))
+	runID, err := parsePositiveID(chi.URLParam(r, "run_id"))
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "无效的 run_id")
 		return
@@ -455,7 +523,7 @@ func (s *Server) handleGetRun(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleDeleteRun(w http.ResponseWriter, r *http.Request) {
-	runID, err := parsePositiveID(r.PathValue("run_id"))
+	runID, err := parsePositiveID(chi.URLParam(r, "run_id"))
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "无效的 run_id")
 		return
@@ -473,7 +541,7 @@ func (s *Server) handleDeleteRun(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleExportRun(w http.ResponseWriter, r *http.Request) {
-	runID, err := parsePositiveID(r.PathValue("run_id"))
+	runID, err := parsePositiveID(chi.URLParam(r, "run_id"))
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "无效的 run_id")
 		return
@@ -499,10 +567,7 @@ func (s *Server) handleExportRun(w http.ResponseWriter, r *http.Request) {
 	if format == "codes" {
 		content := db.FormatCodesText(detail.Results)
 		filename := fmt.Sprintf("%s_%s_run%d_codes.txt", detail.Market, detail.Strategy, runID)
-		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-		w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, filename))
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write(content)
+		writeDownload(w, "text/plain; charset=utf-8", filename, content)
 		return
 	}
 	csvBytes, err := db.FormatRunCSV(detail)
@@ -511,15 +576,12 @@ func (s *Server) handleExportRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	filename := fmt.Sprintf("%s_%s_run%d.csv", detail.Market, detail.Strategy, runID)
-	w.Header().Set("Content-Type", "text/csv; charset=utf-8")
-	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, filename))
-	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write(csvBytes)
+	writeDownload(w, "text/csv; charset=utf-8", filename, csvBytes)
 }
 
 func (s *Server) handleGetKline(w http.ResponseWriter, r *http.Request) {
-	mkt := strings.TrimSpace(r.PathValue("market"))
-	sym := strings.TrimSpace(r.PathValue("symbol"))
+	mkt := strings.TrimSpace(chi.URLParam(r, "market"))
+	sym := strings.TrimSpace(chi.URLParam(r, "symbol"))
 	interval := strings.TrimSpace(r.URL.Query().Get("interval"))
 	if interval == "" {
 		interval = "daily"
@@ -534,15 +596,7 @@ func (s *Server) handleGetKline(w http.ResponseWriter, r *http.Request) {
 	}
 	data, err := s.market.GetKline(r.Context(), mkt, sym, interval)
 	if err != nil {
-		if errors.Is(err, market.ErrStockNotFound) {
-			writeError(w, http.StatusNotFound, err.Error())
-			return
-		}
-		if strings.Contains(err.Error(), "无效") || strings.Contains(err.Error(), "暂不支持") || strings.Contains(err.Error(), "请输入") {
-			writeError(w, http.StatusBadRequest, err.Error())
-			return
-		}
-		writeError(w, http.StatusBadGateway, err.Error())
+		writeMarketError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, data)
@@ -550,26 +604,18 @@ func (s *Server) handleGetKline(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleLookupStock(w http.ResponseWriter, r *http.Request) {
 	sym := strings.TrimSpace(r.URL.Query().Get("symbol"))
-	mkt := strings.TrimSpace(r.URL.Query().Get("market"))
 	if sym == "" {
 		writeError(w, http.StatusBadRequest, "symbol 不能为空")
 		return
 	}
-	if mkt != market.MarketAShare && mkt != market.MarketUS {
-		writeError(w, http.StatusBadRequest, "market 仅支持 ashare 或 us")
+	mkt, err := parseMarketQuery(r, true)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	info, err := s.market.LookupStock(r.Context(), mkt, sym)
 	if err != nil {
-		if errors.Is(err, market.ErrStockNotFound) {
-			writeError(w, http.StatusNotFound, err.Error())
-			return
-		}
-		if strings.Contains(err.Error(), "无效") || strings.Contains(err.Error(), "暂不支持") || strings.Contains(err.Error(), "请输入") {
-			writeError(w, http.StatusBadRequest, err.Error())
-			return
-		}
-		writeError(w, http.StatusBadGateway, err.Error())
+		writeMarketError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, info)
@@ -611,7 +657,7 @@ func (s *Server) handleEventsPing(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) mountSPA(distFS fs.FS) {
 	fileServer := http.FileServer(http.FS(distFS))
-	s.mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+	s.router.NotFound(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(r.URL.Path, "/api/") {
 			writeError(w, http.StatusNotFound, "api route not found")
 			return

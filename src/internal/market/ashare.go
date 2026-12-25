@@ -95,11 +95,11 @@ func IsExcludedAShareName(name string) bool {
 func NormalizeAShareCode(raw string) (code6, prefixed, board string, err error) {
 	cleaned := strings.ToUpper(strings.TrimSpace(raw))
 	if cleaned == "" {
-		return "", "", "", errors.New("请输入股票代码")
+		return "", "", "", fmt.Errorf("%w: 请输入股票代码", ErrInvalidInput)
 	}
 	m := cnSymbolRe.FindStringSubmatch(cleaned)
 	if m == nil {
-		return "", "", "", fmt.Errorf("无效的 A 股代码格式：%s（请输入 6 位沪深代码，如 600519 或 300750.SZ）", raw)
+		return "", "", "", fmt.Errorf("%w: 无效的 A 股代码格式：%s（请输入 6 位沪深代码，如 600519 或 300750.SZ）", ErrInvalidInput, raw)
 	}
 	prefixPart, codeFromPrefix, codeFromSuffix, suffixPart := m[1], m[2], m[3], m[4]
 	if codeFromPrefix != "" {
@@ -117,12 +117,12 @@ func NormalizeAShareCode(raw string) (code6, prefixed, board string, err error) 
 		strings.HasPrefix(code6, "689") ||
 		strings.HasPrefix(code6, "00") ||
 		strings.HasPrefix(code6, "30")) {
-		return "", "", "", fmt.Errorf("暂不支持的 A 股代码前缀：%s（仅支持沪深主板/创业板/科创板）", code6)
+		return "", "", "", fmt.Errorf("%w: 暂不支持的 A 股代码前缀：%s（仅支持沪深主板/创业板/科创板）", ErrInvalidInput, code6)
 	}
 
 	prefixed, _ = ashareMarketPrefix(code6, nil)
 	if explicitMkt != "" && explicitMkt != prefixed {
-		return "", "", "", fmt.Errorf("A 股代码 %s 归属交易所应为 .%s，而非 .%s", code6, strings.ToUpper(prefixed), strings.ToUpper(explicitMkt))
+		return "", "", "", fmt.Errorf("%w: A 股代码 %s 归属交易所应为 .%s，而非 .%s", ErrInvalidInput, code6, strings.ToUpper(prefixed), strings.ToUpper(explicitMkt))
 	}
 	return code6, prefixed, ClassifyAShareBoard(code6), nil
 }
@@ -644,7 +644,7 @@ func (c *Client) FetchAShareIndexDaily(ctx context.Context, indexCode string, li
 	cleaned := strings.ToUpper(strings.TrimSpace(indexCode))
 	m := cnSymbolRe.FindStringSubmatch(cleaned)
 	if m == nil {
-		return nil, "", fmt.Errorf("无效的 A 股指数代码格式：%s（请带交易所前缀或后缀，如 sh000001 或 399001.SZ）", indexCode)
+		return nil, "", fmt.Errorf("%w: 无效的 A 股指数代码格式：%s（请带交易所前缀或后缀，如 sh000001 或 399001.SZ）", ErrInvalidInput, indexCode)
 	}
 	prefixPart, codeFromPrefix, codeFromSuffix, suffixPart := m[1], m[2], m[3], m[4]
 	code6 := codeFromPrefix
