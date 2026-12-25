@@ -157,7 +157,7 @@ func newWednesdayProvider(client *market.Client) screener.WednesdayProvider {
 }
 
 func (p *wednesdayProvider) FetchIndexDaily(ctx context.Context, code string, limit int, useProxy bool) ([]screener.Bar, error) {
-	bars, _, err := p.client.FetchAShareDaily(ctx, code, limit, useProxy)
+	bars, _, err := p.client.FetchAShareIndexDaily(ctx, code, limit, useProxy)
 	if err != nil {
 		return nil, err
 	}

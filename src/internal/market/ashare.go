@@ -636,6 +636,35 @@ func (c *Client) FetchAShareDaily(ctx context.Context, code string, limit int, u
 	return c.fetchAShareDailyBySymbol(ctx, prefixed+code6, fmt.Sprintf("%d.%s", mktFlag, code6), limit, useProxy)
 }
 
+// FetchAShareIndexDaily fetches daily bars for an A-share index (e.g. "sh000001",
+// "000001.SH", "sz399001", "399001.SZ") using Tencent -> Eastmoney fallback.
+// An explicit exchange prefix or suffix is required so index codes such as sh000001
+// (SSE Composite) do not collide with stock codes such as 000001.SZ (Ping An Bank).
+func (c *Client) FetchAShareIndexDaily(ctx context.Context, indexCode string, limit int, useProxy bool) ([]Bar, string, error) {
+	cleaned := strings.ToUpper(strings.TrimSpace(indexCode))
+	m := cnSymbolRe.FindStringSubmatch(cleaned)
+	if m == nil {
+		return nil, "", fmt.Errorf("无效的 A 股指数代码格式：%s（请带交易所前缀或后缀，如 sh000001 或 399001.SZ）", indexCode)
+	}
+	prefixPart, codeFromPrefix, codeFromSuffix, suffixPart := m[1], m[2], m[3], m[4]
+	code6 := codeFromPrefix
+	if code6 == "" {
+		code6 = codeFromSuffix
+	}
+	explicitMkt := strings.ToLower(prefixPart)
+	if explicitMkt == "" {
+		explicitMkt = strings.ToLower(suffixPart)
+	}
+	if explicitMkt == "" {
+		return nil, "", fmt.Errorf("A 股指数代码 %s 缺少交易所前缀或后缀（如 sh%s 或 sz%s）", indexCode, code6, code6)
+	}
+	mktFlag := 0
+	if explicitMkt == "sh" {
+		mktFlag = 1
+	}
+	return c.fetchAShareDailyBySymbol(ctx, explicitMkt+code6, fmt.Sprintf("%d.%s", mktFlag, code6), limit, useProxy)
+}
+
 func (c *Client) fetchAShareDailyBySymbol(ctx context.Context, txSymbol, emSecID string, limit int, useProxy bool) ([]Bar, string, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, "", err

@@ -336,3 +336,34 @@ func TestP2LiveQuotesWednesdayAndLongbridge(t *testing.T) {
 		t.Fatalf("unexpected theme push response: status=%d %+v", resp.StatusCode, pushRes)
 	}
 }
+
+func TestWednesdayProviderFetchIndexDailySH000001(t *testing.T) {
+	var gotParam string
+	txSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotParam = r.URL.Query().Get("param")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"code": 0,
+			"data": map[string]any{
+				"sh000001": map[string]any{
+					"day": [][]any{
+						{"2026-12-23", "3300", "3310", "3320", "3290", "1000"},
+						{"2026-12-24", "3310", "3320", "3330", "3305", "1100"},
+					},
+				},
+			},
+		})
+	}))
+	defer txSrv.Close()
+
+	mkt := market.NewClient(market.ClientOptions{
+		Endpoints: market.Endpoints{TencentKlineURL: txSrv.URL},
+	})
+	prov := newWednesdayProvider(mkt)
+	bars, err := prov.FetchIndexDaily(context.Background(), screener.WednesdayIndexCode, screener.WednesdayIndexDays, false)
+	if err != nil {
+		t.Fatalf("FetchIndexDaily(%s) failed: %v", screener.WednesdayIndexCode, err)
+	}
+	if len(bars) != 2 || !strings.HasPrefix(gotParam, "sh000001,") {
+		t.Fatalf("unexpected bars=%d param=%s", len(bars), gotParam)
+	}
+}

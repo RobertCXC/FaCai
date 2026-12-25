@@ -901,3 +901,94 @@ func TestFetchLiveQuotesTencentAndEastmoneyFallback(t *testing.T) {
 		t.Fatalf("unexpected Eastmoney quote: %+v", quotes)
 	}
 }
+
+func TestFetchAShareIndexDaily(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 12, 26, 10, 0, 0, 0, shanghaiLoc)
+
+	var lastTxParam string
+	txSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		lastTxParam = r.URL.Query().Get("param")
+		sym := strings.Split(lastTxParam, ",")[0]
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"code": 0,
+			"data": map[string]any{
+				sym: map[string]any{
+					"day": [][]any{
+						{"2026-12-24", "3300", "3320", "3330", "3295", "100000"},
+						{"2026-12-25", "3320", "3350", "3360", "3310", "110000"},
+					},
+				},
+			},
+		})
+	}))
+	defer txSrv.Close()
+
+	var lastEMSecID string
+	emSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		lastEMSecID = r.URL.Query().Get("secid")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"data": map[string]any{
+				"name":   "上证指数",
+				"klines": []string{"2026-12-25,3320,3350,3360,3310,110000,450000000000"},
+			},
+		})
+	}))
+	defer emSrv.Close()
+
+	c := newTestClient(Endpoints{
+		TencentKlineURL:   txSrv.URL,
+		EastmoneyKlineURL: emSrv.URL,
+	}, now, nil)
+
+	// sh000001 (SSE Composite) must NOT be rejected by stock exchange validation for 000001.SZ.
+	bars, src, err := c.FetchAShareIndexDaily(ctx, "sh000001", 40, false)
+	if err != nil {
+		t.Fatalf("FetchAShareIndexDaily(sh000001) failed: %v", err)
+	}
+	if src != "tx" || len(bars) != 2 || !strings.HasPrefix(lastTxParam, "sh000001,") {
+		t.Fatalf("unexpected tx index result: src=%s len=%d param=%s", src, len(bars), lastTxParam)
+	}
+
+	// Suffix form 000001.SH also maps to sh000001.
+	bars, src, err = c.FetchAShareIndexDaily(ctx, "000001.SH", 20, false)
+	if err != nil {
+		t.Fatalf("FetchAShareIndexDaily(000001.SH) failed: %v", err)
+	}
+	if src != "tx" || len(bars) != 2 || !strings.HasPrefix(lastTxParam, "sh000001,") {
+		t.Fatalf("unexpected suffix index result: src=%s len=%d param=%s", src, len(bars), lastTxParam)
+	}
+
+	// SZ index works too.
+	bars, src, err = c.FetchAShareIndexDaily(ctx, "sz399001", 40, false)
+	if err != nil {
+		t.Fatalf("FetchAShareIndexDaily(sz399001) failed: %v", err)
+	}
+	if src != "tx" || len(bars) != 2 || !strings.HasPrefix(lastTxParam, "sz399001,") {
+		t.Fatalf("unexpected sz index result: src=%s len=%d param=%s", src, len(bars), lastTxParam)
+	}
+
+	// Eastmoney fallback uses secid 1.000001 for sh000001.
+	failSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "boom", http.StatusBadGateway)
+	}))
+	defer failSrv.Close()
+	cFallback := newTestClient(Endpoints{
+		TencentKlineURL:   failSrv.URL,
+		EastmoneyKlineURL: emSrv.URL,
+	}, now, nil)
+	bars, src, err = cFallback.FetchAShareIndexDaily(ctx, "sh000001", 40, false)
+	if err != nil {
+		t.Fatalf("Eastmoney fallback failed: %v", err)
+	}
+	if src != "em" || len(bars) != 1 || lastEMSecID != "1.000001" {
+		t.Fatalf("unexpected em fallback result: src=%s len=%d secid=%s", src, len(bars), lastEMSecID)
+	}
+
+	// Bare 000001 without exchange prefix/suffix must be rejected to avoid stock/index ambiguity.
+	for _, bad := range []string{"", "000001", "BAD"} {
+		if _, _, err := c.FetchAShareIndexDaily(ctx, bad, 40, false); err == nil {
+			t.Fatalf("expected error for invalid index code %q", bad)
+		}
+	}
+}

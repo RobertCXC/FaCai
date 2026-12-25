@@ -27,6 +27,7 @@ interface WednesdayWorkspaceProps {
   isStatic?: boolean;
   onStartRun?: (opts: { use_proxy: boolean; week_monday?: string }) => void;
   onCancelTask?: () => void;
+  onDismissTask?: () => void;
   onOpenKline: (stock: StockRow) => void;
 }
 
@@ -577,6 +578,7 @@ export const WednesdayWorkspace: React.FC<WednesdayWorkspaceProps> = ({
   isStatic = false,
   onStartRun,
   onCancelTask,
+  onDismissTask,
   onOpenKline,
 }) => {
   const [useProxy, setUseProxy] = useState(false);
@@ -632,7 +634,8 @@ export const WednesdayWorkspace: React.FC<WednesdayWorkspaceProps> = ({
   }, [refreshIntervalSec, detail, handleRefreshLive]);
 
   const isRunning = activeTask?.status === 'running';
-  const isWednesdayTaskRunning = isRunning && activeTask?.strategy === 'wednesday_see';
+  const isWednesdayTask = activeTask?.strategy === 'wednesday_see';
+  const isWednesdayTaskRunning = isRunning && isWednesdayTask;
 
   const stats = detail?.stats || {};
   const availableWeeks = detail?.available_weeks || [];
@@ -722,7 +725,12 @@ export const WednesdayWorkspace: React.FC<WednesdayWorkspaceProps> = ({
             )}
           </div>
 
-          {!isStatic && isWednesdayTaskRunning && activeTask && <TaskProgressBar task={activeTask} />}
+          {!isStatic && isWednesdayTask && activeTask && (
+            <TaskProgressBar
+              task={activeTask}
+              onDismiss={onDismissTask}
+            />
+          )}
         </section>
 
         {!detail ? (
