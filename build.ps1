@@ -1,5 +1,7 @@
-[CmdletBinding()]
+﻿[CmdletBinding()]
 param(
+    [ValidateSet("Debug", "Release")]
+    [string]$Mode = "Debug",
     [switch]$SkipTest,
     [switch]$SkipServer,
     [switch]$SkipDesktop,
@@ -8,20 +10,53 @@ param(
 
 $ErrorActionPreference = "Stop"
 
+$IsRelease = ($Mode -eq "Release")
+$NameSuffix = if ($IsRelease) { "-Release" } else { "" }
+$LdFlags = if ($IsRelease) { "-s -w" } else { "" }
+
 $RepoRoot = $PSScriptRoot
 $SrcDir = Join-Path $RepoRoot "src"
 $FrontendDir = Join-Path $SrcDir "frontend"
-$FrontendDistDir = Join-Path $FrontendDir "dist"
 $OutDir = Join-Path $RepoRoot "output"
 $DesktopDir = Join-Path $SrcDir "cmd\desktop"
 $DesktopRawExe = Join-Path $DesktopDir "build\bin\GiveMeMoney.exe"
-$DesktopExe = Join-Path $OutDir "GiveMeMoney.exe"
-$ServerExe = Join-Path $OutDir "server.exe"
+
+$DesktopExe = Join-Path $OutDir "GiveMeMoney$NameSuffix.exe"
+$ServerExe = Join-Path $OutDir "server$NameSuffix.exe"
+$ServerLinux = Join-Path $OutDir "server-linux$NameSuffix"
 
 function Assert-Tool {
     param([string]$Name, [string]$Hint)
     if (-not (Get-Command $Name -ErrorAction SilentlyContinue)) {
         throw "Required tool '$Name' not found in PATH. $Hint"
+    }
+}
+
+function Clear-OutputDir {
+    param([string]$Dir)
+    if (-not (Test-Path $Dir)) {
+        New-Item -ItemType Directory -Path $Dir -Force | Out-Null
+        return
+    }
+    $dbExtensions = @("*.db", "*.db-wal", "*.db-shm", "*.db-journal", "*.sqlite", "*.sqlite3", "*.sqlite-wal", "*.sqlite-shm")
+    Get-ChildItem -Path $Dir -Force | ForEach-Object {
+        if ($_.PSIsContainer -and $_.Name -ieq "data") {
+            return
+        }
+        $isDb = $false
+        foreach ($pattern in $dbExtensions) {
+            if ($_.Name -like $pattern) {
+                $isDb = $true
+                break
+            }
+        }
+        if (-not $isDb) {
+            try {
+                Remove-Item -Path $_.FullName -Recurse -Force -ErrorAction Stop
+            } catch {
+                throw "无法清理 '$($_.FullName)'：文件可能正在运行中被占用，请先关闭相关程序后重试。"
+            }
+        }
     }
 }
 
@@ -35,6 +70,9 @@ try {
     if (-not $SkipDesktop) {
         Assert-Tool -Name "wails" -Hint "Install Wails v2 CLI: go install github.com/wailsapp/wails/v2/cmd/wails@latest"
     }
+
+    Write-Host "`n==> Mode: $Mode (Output: $OutDir)" -ForegroundColor Magenta
+    Clear-OutputDir -Dir $OutDir
 
     Write-Host "`n==> [1/4] Building frontend (src/frontend/dist)..." -ForegroundColor Cyan
     Push-Location $FrontendDir
@@ -63,19 +101,19 @@ try {
     }
 
     if (-not $SkipDesktop) {
-        Write-Host "`n==> [3/4] Building Wails desktop app..." -ForegroundColor Cyan
+        Write-Host "`n==> [3/4] Building Wails desktop app ($Mode)..." -ForegroundColor Cyan
         Push-Location $DesktopDir
         try {
             $wailsArgs = @("build", "-s")
             if ($Clean) {
                 $wailsArgs += "-clean"
             }
+            if ($LdFlags) {
+                $wailsArgs += @("-ldflags", $LdFlags)
+            }
             & wails @wailsArgs
             if ($LASTEXITCODE -ne 0) {
                 throw "wails build failed with exit code $LASTEXITCODE"
-            }
-            if (-not (Test-Path $OutDir)) {
-                New-Item -ItemType Directory -Path $OutDir -Force | Out-Null
             }
             Copy-Item -Path $DesktopRawExe -Destination $DesktopExe -Force
         } finally {
@@ -86,30 +124,54 @@ try {
     }
 
     if (-not $SkipServer) {
-        Write-Host "`n==> [4/4] Building Web server binary (CGO_ENABLED=0)..." -ForegroundColor Cyan
-        if (-not (Test-Path $OutDir)) {
-            New-Item -ItemType Directory -Path $OutDir -Force | Out-Null
-        }
+        Write-Host "`n==> [4/4] Building Web server binaries ($Mode, CGO_ENABLED=0)..." -ForegroundColor Cyan
         Push-Location $SrcDir
         try {
-            go build -o $ServerExe ./cmd/server
+            $winArgs = @("build")
+            if ($LdFlags) {
+                $winArgs += "-ldflags=$LdFlags"
+            }
+            $winArgs += @("-o", $ServerExe, "./cmd/server")
+            & go @winArgs
             if ($LASTEXITCODE -ne 0) {
-                throw "go build ./cmd/server failed with exit code $LASTEXITCODE"
+                throw "go build ./cmd/server (windows) failed with exit code $LASTEXITCODE"
+            }
+
+            $prevGoos = $env:GOOS
+            $prevGoarch = $env:GOARCH
+            try {
+                $env:GOOS = "linux"
+                $env:GOARCH = "amd64"
+                $linArgs = @("build")
+                if ($LdFlags) {
+                    $linArgs += "-ldflags=$LdFlags"
+                }
+                $linArgs += @("-o", $ServerLinux, "./cmd/server")
+                & go @linArgs
+                if ($LASTEXITCODE -ne 0) {
+                    throw "go build ./cmd/server (linux/amd64) failed with exit code $LASTEXITCODE"
+                }
+            } finally {
+                if ($null -eq $prevGoos) { Remove-Item Env:GOOS -ErrorAction SilentlyContinue } else { $env:GOOS = $prevGoos }
+                if ($null -eq $prevGoarch) { Remove-Item Env:GOARCH -ErrorAction SilentlyContinue } else { $env:GOARCH = $prevGoarch }
             }
         } finally {
             Pop-Location
         }
     } else {
-        Write-Host "`n==> [3/3] Skipping Web server build (-SkipServer)." -ForegroundColor Yellow
+        Write-Host "`n==> [4/4] Skipping Web server build (-SkipServer)." -ForegroundColor Yellow
     }
 
     $sw.Stop()
-    Write-Host "`nBuild succeeded in $([math]::Round($sw.Elapsed.TotalSeconds, 1))s." -ForegroundColor Green
+    Write-Host "`n$Mode build succeeded in $([math]::Round($sw.Elapsed.TotalSeconds, 1))s." -ForegroundColor Green
     if (-not $SkipDesktop -and (Test-Path $DesktopExe)) {
-        Write-Host "  Desktop: $DesktopExe" -ForegroundColor Green
+        Write-Host "  Desktop     : $DesktopExe" -ForegroundColor Green
     }
     if (-not $SkipServer -and (Test-Path $ServerExe)) {
-        Write-Host "  Server : $ServerExe" -ForegroundColor Green
+        Write-Host "  Server (Win): $ServerExe" -ForegroundColor Green
+    }
+    if (-not $SkipServer -and (Test-Path $ServerLinux)) {
+        Write-Host "  Server (Lin): $ServerLinux" -ForegroundColor Green
     }
 } finally {
     if ($null -eq $prevCgo) {

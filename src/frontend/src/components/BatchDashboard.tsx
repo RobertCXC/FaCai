@@ -5,6 +5,8 @@ import {
   ArrowUpDown,
   BarChart3,
   CandlestickChart,
+  ChevronDown,
+  ChevronUp,
   Download,
   FileText,
   FolderPlus,
@@ -81,6 +83,7 @@ export const BatchDashboard: React.FC<BatchDashboardProps> = ({
   const [sortAsc, setSortAsc] = useState(false);
   const [selectedCodes, setSelectedCodes] = useState<Set<string>>(new Set());
   const [exportError, setExportError] = useState<string | null>(null);
+  const [overviewOpen, setOverviewOpen] = useState(false);
 
   const handleExport = async (format: 'csv' | 'codes') => {
     setExportError(null);
@@ -369,101 +372,137 @@ export const BatchDashboard: React.FC<BatchDashboardProps> = ({
       {/* Tab Body */}
       {activeTab === 'resonance' ? (
         <div className="space-y-3.5">
-          {/* 4 KPI Cards */}
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-            <div className="rounded-xl bg-surface px-4 py-3.5 shadow-card">
-              <div className="flex items-start justify-between gap-2">
-                <span className="text-xs font-medium text-ink-secondary">联合运行策略</span>
-                <span className="w-7 h-7 rounded-full bg-subtle text-ink-muted flex items-center justify-center shrink-0">
-                  <Layers className="w-3.5 h-3.5" />
-                </span>
+          {/* Collapsible Resonance Overview (default collapsed so results table sits up top) */}
+          <div className="space-y-2.5">
+            <div className="rounded-xl bg-surface px-4 py-2.5 shadow-card flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-ink-secondary">
+                <span className="font-semibold text-ink">共振汇总概览</span>
+                {!overviewOpen && (
+                  <span className="font-mono tabular-nums text-[11px] text-ink-muted">
+                    {batch.strategies.length} 策略 · 去重 {batch.total_unique_count} 只 · 共振{' '}
+                    <span className="text-emerald font-semibold">{batch.resonance_count}</span> 只 ·
+                    耗时 {batch.duration_sec > 0 ? `${batch.duration_sec.toFixed(1)}s` : '已缓存'}
+                  </span>
+                )}
               </div>
-              <div className="mt-1 text-2xl font-bold font-mono tabular-nums text-ink tracking-tight">
-                {batch.strategies.length}
-              </div>
-              <div className="mt-1 text-[11px] text-ink-muted truncate">
-                {batch.strategies.map((sid) => getStrategyShortName(sid, strategies)).join(' · ')}
-              </div>
+              <button
+                type="button"
+                onClick={() => setOverviewOpen((v) => !v)}
+                aria-expanded={overviewOpen}
+                className="inline-flex items-center gap-1 text-[11px] font-medium text-ink-muted hover:text-ink transition-colors cursor-pointer shrink-0"
+              >
+                {overviewOpen ? (
+                  <>
+                    收起概览 <ChevronUp className="w-3.5 h-3.5" />
+                  </>
+                ) : (
+                  <>
+                    展开概览 <ChevronDown className="w-3.5 h-3.5" />
+                  </>
+                )}
+              </button>
             </div>
 
-            <div className="rounded-xl bg-surface px-4 py-3.5 shadow-card">
-              <div className="flex items-start justify-between gap-2">
-                <span className="text-xs font-medium text-ink-secondary">去重命中总数</span>
-                <span className="w-7 h-7 rounded-full bg-subtle text-ink-muted flex items-center justify-center shrink-0">
-                  <BarChart3 className="w-3.5 h-3.5" />
-                </span>
-              </div>
-              <div className="mt-1 text-2xl font-bold font-mono tabular-nums text-ink tracking-tight">
-                {batch.total_unique_count}
-              </div>
-              <div className="mt-1 text-[11px] text-ink-muted truncate">
-                数据源：{batch.data_source || '未知'}
-              </div>
-            </div>
-
-            <div className="rounded-xl bg-surface px-4 py-3.5 shadow-card">
-              <div className="flex items-start justify-between gap-2">
-                <span className="text-xs font-medium text-ink-secondary">多策略共振标的</span>
-                <span className="w-7 h-7 rounded-full bg-emerald-bg text-emerald flex items-center justify-center shrink-0">
-                  <Sparkles className="w-3.5 h-3.5" />
-                </span>
-              </div>
-              <div className="mt-1 text-2xl font-bold font-mono tabular-nums text-emerald tracking-tight">
-                {batch.resonance_count}
-              </div>
-              <div className="mt-1 text-[11px] text-ink-muted tabular-nums">
-                同时命中 &ge; 2 个策略的强信号
-              </div>
-            </div>
-
-            <div className="rounded-xl bg-surface px-4 py-3.5 shadow-card">
-              <div className="flex items-start justify-between gap-2">
-                <span className="text-xs font-medium text-ink-secondary">批量总耗时</span>
-                <span className="w-7 h-7 rounded-full bg-subtle text-ink-muted flex items-center justify-center shrink-0">
-                  <Timer className="w-3.5 h-3.5" />
-                </span>
-              </div>
-              <div className="mt-1 text-2xl font-bold font-mono tabular-nums text-ink tracking-tight">
-                {batch.duration_sec > 0 ? `${batch.duration_sec.toFixed(1)}s` : '已缓存'}
-              </div>
-              <div className="mt-1 text-[11px] font-mono tabular-nums text-ink-muted truncate">
-                {batch.created_at.slice(0, 19).replace('T', ' ')}
-              </div>
-            </div>
-          </div>
-
-          {/* Per-Strategy Hit Overview Strip */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-            {batch.run_details.map((childRun) => {
-              const ratio = Math.round((childRun.result_count / maxStrategyResultCount) * 100);
-              return (
-                <button
-                  key={childRun.id}
-                  type="button"
-                  onClick={() => onActiveTabChange(childRun.id)}
-                  className="text-left rounded-xl bg-surface px-3.5 py-3 shadow-card hover:bg-row-hover transition-colors cursor-pointer group"
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-semibold text-ink truncate group-hover:text-brand">
-                      {getStrategyName(childRun.strategy, strategies)}
-                    </span>
-                    <span className="text-xs font-mono font-bold tabular-nums text-ink shrink-0">
-                      {childRun.result_count} 只
-                    </span>
+            {overviewOpen && (
+              <div className="space-y-3.5">
+                {/* 4 KPI Cards */}
+                <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+                  <div className="rounded-xl bg-surface px-4 py-3.5 shadow-card">
+                    <div className="flex items-start justify-between gap-2">
+                      <span className="text-xs font-medium text-ink-secondary">联合运行策略</span>
+                      <span className="w-7 h-7 rounded-full bg-subtle text-ink-muted flex items-center justify-center shrink-0">
+                        <Layers className="w-3.5 h-3.5" />
+                      </span>
+                    </div>
+                    <div className="mt-1 text-2xl font-bold font-mono tabular-nums text-ink tracking-tight">
+                      {batch.strategies.length}
+                    </div>
+                    <div className="mt-1 text-[11px] text-ink-muted truncate">
+                      {batch.strategies.map((sid) => getStrategyShortName(sid, strategies)).join(' · ')}
+                    </div>
                   </div>
-                  <div className="mt-2 h-1.5 w-full rounded-full bg-subtle overflow-hidden">
-                    <div
-                      className="h-full rounded-full bg-brand/80 transition-all"
-                      style={{ width: `${Math.max(4, ratio)}%` }}
-                    />
+
+                  <div className="rounded-xl bg-surface px-4 py-3.5 shadow-card">
+                    <div className="flex items-start justify-between gap-2">
+                      <span className="text-xs font-medium text-ink-secondary">去重命中总数</span>
+                      <span className="w-7 h-7 rounded-full bg-subtle text-ink-muted flex items-center justify-center shrink-0">
+                        <BarChart3 className="w-3.5 h-3.5" />
+                      </span>
+                    </div>
+                    <div className="mt-1 text-2xl font-bold font-mono tabular-nums text-ink tracking-tight">
+                      {batch.total_unique_count}
+                    </div>
+                    <div className="mt-1 text-[11px] text-ink-muted truncate">
+                      数据源：{batch.data_source || '未知'}
+                    </div>
                   </div>
-                  <div className="mt-1.5 text-[11px] text-ink-muted flex items-center justify-between">
-                    <span>点击查看独立漏斗与明细</span>
-                    <span className="font-mono">#{childRun.id}</span>
+
+                  <div className="rounded-xl bg-surface px-4 py-3.5 shadow-card">
+                    <div className="flex items-start justify-between gap-2">
+                      <span className="text-xs font-medium text-ink-secondary">多策略共振标的</span>
+                      <span className="w-7 h-7 rounded-full bg-emerald-bg text-emerald flex items-center justify-center shrink-0">
+                        <Sparkles className="w-3.5 h-3.5" />
+                      </span>
+                    </div>
+                    <div className="mt-1 text-2xl font-bold font-mono tabular-nums text-emerald tracking-tight">
+                      {batch.resonance_count}
+                    </div>
+                    <div className="mt-1 text-[11px] text-ink-muted tabular-nums">
+                      同时命中 &ge; 2 个策略的强信号
+                    </div>
                   </div>
-                </button>
-              );
-            })}
+
+                  <div className="rounded-xl bg-surface px-4 py-3.5 shadow-card">
+                    <div className="flex items-start justify-between gap-2">
+                      <span className="text-xs font-medium text-ink-secondary">批量总耗时</span>
+                      <span className="w-7 h-7 rounded-full bg-subtle text-ink-muted flex items-center justify-center shrink-0">
+                        <Timer className="w-3.5 h-3.5" />
+                      </span>
+                    </div>
+                    <div className="mt-1 text-2xl font-bold font-mono tabular-nums text-ink tracking-tight">
+                      {batch.duration_sec > 0 ? `${batch.duration_sec.toFixed(1)}s` : '已缓存'}
+                    </div>
+                    <div className="mt-1 text-[11px] font-mono tabular-nums text-ink-muted truncate">
+                      {batch.created_at.slice(0, 19).replace('T', ' ')}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Per-Strategy Hit Overview Strip */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                  {batch.run_details.map((childRun) => {
+                    const ratio = Math.round((childRun.result_count / maxStrategyResultCount) * 100);
+                    return (
+                      <button
+                        key={childRun.id}
+                        type="button"
+                        onClick={() => onActiveTabChange(childRun.id)}
+                        className="text-left rounded-xl bg-surface px-3.5 py-3 shadow-card hover:bg-row-hover transition-colors cursor-pointer group"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs font-semibold text-ink truncate group-hover:text-brand">
+                            {getStrategyName(childRun.strategy, strategies)}
+                          </span>
+                          <span className="text-xs font-mono font-bold tabular-nums text-ink shrink-0">
+                            {childRun.result_count} 只
+                          </span>
+                        </div>
+                        <div className="mt-2 h-1.5 w-full rounded-full bg-subtle overflow-hidden">
+                          <div
+                            className="h-full rounded-full bg-brand/80 transition-all"
+                            style={{ width: `${Math.max(4, ratio)}%` }}
+                          />
+                        </div>
+                        <div className="mt-1.5 text-[11px] text-ink-muted flex items-center justify-between">
+                          <span>点击查看独立漏斗与明细</span>
+                          <span className="font-mono">#{childRun.id}</span>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
           </div>
 
           {/* Resonance Summary Table */}

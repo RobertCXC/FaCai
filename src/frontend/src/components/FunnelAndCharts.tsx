@@ -24,7 +24,7 @@ export const FunnelAndCharts: React.FC<FunnelAndChartsProps> = ({
   run,
   strategies = FALLBACK_STRATEGIES,
 }) => {
-  const [chartsOpen, setChartsOpen] = useState(true);
+  const [overviewOpen, setOverviewOpen] = useState(false);
   const funnelRef = useRef<HTMLDivElement | null>(null);
   const patternRef = useRef<HTMLDivElement | null>(null);
 
@@ -43,7 +43,7 @@ export const FunnelAndCharts: React.FC<FunnelAndChartsProps> = ({
   const singlePattern = run.pattern_counts.length === 1 ? run.pattern_counts[0] : null;
 
   useEffect(() => {
-    if (!chartsOpen || !funnelRef.current) return;
+    if (!overviewOpen || !funnelRef.current) return;
     const chart = echarts.init(funnelRef.current);
 
     const steps =
@@ -144,10 +144,10 @@ export const FunnelAndCharts: React.FC<FunnelAndChartsProps> = ({
       window.removeEventListener('resize', handleResize);
       chart.dispose();
     };
-  }, [run, chartsOpen]);
+  }, [run, overviewOpen]);
 
   useEffect(() => {
-    if (!chartsOpen || !hasMultiPatterns || !patternRef.current) return;
+    if (!overviewOpen || !hasMultiPatterns || !patternRef.current) return;
     const chart = echarts.init(patternRef.current);
 
     const data = run.pattern_counts.map((p, idx) => ({
@@ -208,104 +208,106 @@ export const FunnelAndCharts: React.FC<FunnelAndChartsProps> = ({
       window.removeEventListener('resize', handleResize);
       chart.dispose();
     };
-  }, [run, chartsOpen, hasMultiPatterns]);
+  }, [run, overviewOpen, hasMultiPatterns]);
 
   return (
-    <div className="space-y-3.5">
-      {/* 4 Independent KPI Cards (neutral light-grey icons, clean white surfaces) */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-        <div className="rounded-xl bg-surface px-4 py-3.5 shadow-card">
-          <div className="flex items-start justify-between gap-2">
-            <span className="text-xs font-medium text-ink-secondary">初筛扫描总量</span>
-            <span className="w-7 h-7 rounded-full bg-subtle text-ink-muted flex items-center justify-center shrink-0">
-              <Filter className="w-3.5 h-3.5" />
+    <div className="space-y-2.5">
+      {/* Collapsible Header Summary Bar (default collapsed so results table sits up top) */}
+      <div className="rounded-xl bg-surface px-4 py-2.5 shadow-card flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-ink-secondary">
+          <span className="font-semibold text-ink">漏斗与形态概览</span>
+          {!overviewOpen && (
+            <span className="font-mono tabular-nums text-[11px] text-ink-muted">
+              初筛 {initialCount} → 命中 {run.result_count} 只（{hitRate}%） · 最高 RS{' '}
+              {topRs !== null ? topRs.toFixed(1) : '—'} · 耗时{' '}
+              {run.duration_sec > 0 ? `${run.duration_sec.toFixed(1)}s` : '已缓存'}
+              {singlePattern ? ` · ${singlePattern.tag}` : ''}
             </span>
-          </div>
-          <div className="mt-1 text-2xl font-bold font-mono tabular-nums text-ink tracking-tight">
-            {initialCount}
-          </div>
-          <div className="mt-1 text-[11px] text-ink-muted truncate">
-            数据源：{run.data_source || '未知'}
-          </div>
+          )}
         </div>
-
-        <div className="rounded-xl bg-surface px-4 py-3.5 shadow-card">
-          <div className="flex items-start justify-between gap-2">
-            <span className="text-xs font-medium text-ink-secondary">最终命中标的</span>
-            <span className="w-7 h-7 rounded-full bg-subtle text-ink-muted flex items-center justify-center shrink-0">
-              <Layers className="w-3.5 h-3.5" />
-            </span>
-          </div>
-          <div className="mt-1 text-2xl font-bold font-mono tabular-nums text-ink tracking-tight">
-            {run.result_count}
-          </div>
-          <div className="mt-1 text-[11px] text-ink-muted tabular-nums">
-            命中率：<span className="font-mono font-medium text-ink-secondary">{hitRate}%</span>
-          </div>
-        </div>
-
-        <div className="rounded-xl bg-surface px-4 py-3.5 shadow-card">
-          <div className="flex items-start justify-between gap-2">
-            <span className="text-xs font-medium text-ink-secondary">最高 RS 强弱评分</span>
-            <span className="w-7 h-7 rounded-full bg-subtle text-ink-muted flex items-center justify-center shrink-0">
-              <Award className="w-3.5 h-3.5" />
-            </span>
-          </div>
-          <div className="mt-1 text-2xl font-bold font-mono tabular-nums text-ink tracking-tight">
-            {topRs !== null ? topRs.toFixed(1) : '—'}
-          </div>
-          <div className="mt-1 text-[11px] text-ink-muted truncate">
-            策略：{getStrategyName(run.strategy, strategies)}
-          </div>
-        </div>
-
-        <div className="rounded-xl bg-surface px-4 py-3.5 shadow-card">
-          <div className="flex items-start justify-between gap-2">
-            <span className="text-xs font-medium text-ink-secondary">筛选总耗时</span>
-            <span className="w-7 h-7 rounded-full bg-subtle text-ink-muted flex items-center justify-center shrink-0">
-              <Timer className="w-3.5 h-3.5" />
-            </span>
-          </div>
-          <div className="mt-1 text-2xl font-bold font-mono tabular-nums text-ink tracking-tight">
-            {run.duration_sec > 0 ? `${run.duration_sec.toFixed(1)}s` : '已缓存'}
-          </div>
-          <div className="mt-1 text-[11px] font-mono tabular-nums text-ink-muted truncate">
-            {run.created_at.slice(0, 19).replace('T', ' ')}
-          </div>
-        </div>
+        <button
+          type="button"
+          onClick={() => setOverviewOpen((v) => !v)}
+          aria-expanded={overviewOpen}
+          className="inline-flex items-center gap-1 text-[11px] font-medium text-ink-muted hover:text-ink transition-colors cursor-pointer shrink-0"
+        >
+          {overviewOpen ? (
+            <>
+              收起概览 <ChevronUp className="w-3.5 h-3.5" />
+            </>
+          ) : (
+            <>
+              展开概览 <ChevronDown className="w-3.5 h-3.5" />
+            </>
+          )}
+        </button>
       </div>
 
-      {/* Collapsible Compact Charts Panel */}
-      <div className="space-y-2.5">
-        <div className="flex items-center justify-between px-0.5">
-          <div className="flex items-center gap-2 text-xs text-ink-secondary">
-            <span className="font-semibold text-ink">漏斗与形态概览</span>
-            {!chartsOpen && (
-              <span className="font-mono tabular-nums text-[11px] text-ink-muted">
-                初筛 {initialCount} → 命中 {run.result_count} 只
-                {singlePattern ? ` · ${singlePattern.tag}` : ''}
-              </span>
-            )}
-          </div>
-          <button
-            type="button"
-            onClick={() => setChartsOpen((v) => !v)}
-            aria-expanded={chartsOpen}
-            className="inline-flex items-center gap-1 text-[11px] font-medium text-ink-muted hover:text-ink transition-colors cursor-pointer"
-          >
-            {chartsOpen ? (
-              <>
-                收起图表 <ChevronUp className="w-3.5 h-3.5" />
-              </>
-            ) : (
-              <>
-                展开图表 <ChevronDown className="w-3.5 h-3.5" />
-              </>
-            )}
-          </button>
-        </div>
+      {overviewOpen && (
+        <div className="space-y-3.5">
+          {/* 4 Independent KPI Cards (neutral light-grey icons, clean white surfaces) */}
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+            <div className="rounded-xl bg-surface px-4 py-3.5 shadow-card">
+              <div className="flex items-start justify-between gap-2">
+                <span className="text-xs font-medium text-ink-secondary">初筛扫描总量</span>
+                <span className="w-7 h-7 rounded-full bg-subtle text-ink-muted flex items-center justify-center shrink-0">
+                  <Filter className="w-3.5 h-3.5" />
+                </span>
+              </div>
+              <div className="mt-1 text-2xl font-bold font-mono tabular-nums text-ink tracking-tight">
+                {initialCount}
+              </div>
+              <div className="mt-1 text-[11px] text-ink-muted truncate">
+                数据源：{run.data_source || '未知'}
+              </div>
+            </div>
 
-        {chartsOpen && (
+            <div className="rounded-xl bg-surface px-4 py-3.5 shadow-card">
+              <div className="flex items-start justify-between gap-2">
+                <span className="text-xs font-medium text-ink-secondary">最终命中标的</span>
+                <span className="w-7 h-7 rounded-full bg-subtle text-ink-muted flex items-center justify-center shrink-0">
+                  <Layers className="w-3.5 h-3.5" />
+                </span>
+              </div>
+              <div className="mt-1 text-2xl font-bold font-mono tabular-nums text-ink tracking-tight">
+                {run.result_count}
+              </div>
+              <div className="mt-1 text-[11px] text-ink-muted tabular-nums">
+                命中率：<span className="font-mono font-medium text-ink-secondary">{hitRate}%</span>
+              </div>
+            </div>
+
+            <div className="rounded-xl bg-surface px-4 py-3.5 shadow-card">
+              <div className="flex items-start justify-between gap-2">
+                <span className="text-xs font-medium text-ink-secondary">最高 RS 强弱评分</span>
+                <span className="w-7 h-7 rounded-full bg-subtle text-ink-muted flex items-center justify-center shrink-0">
+                  <Award className="w-3.5 h-3.5" />
+                </span>
+              </div>
+              <div className="mt-1 text-2xl font-bold font-mono tabular-nums text-ink tracking-tight">
+                {topRs !== null ? topRs.toFixed(1) : '—'}
+              </div>
+              <div className="mt-1 text-[11px] text-ink-muted truncate">
+                策略：{getStrategyName(run.strategy, strategies)}
+              </div>
+            </div>
+
+            <div className="rounded-xl bg-surface px-4 py-3.5 shadow-card">
+              <div className="flex items-start justify-between gap-2">
+                <span className="text-xs font-medium text-ink-secondary">筛选总耗时</span>
+                <span className="w-7 h-7 rounded-full bg-subtle text-ink-muted flex items-center justify-center shrink-0">
+                  <Timer className="w-3.5 h-3.5" />
+                </span>
+              </div>
+              <div className="mt-1 text-2xl font-bold font-mono tabular-nums text-ink tracking-tight">
+                {run.duration_sec > 0 ? `${run.duration_sec.toFixed(1)}s` : '已缓存'}
+              </div>
+              <div className="mt-1 text-[11px] font-mono tabular-nums text-ink-muted truncate">
+                {run.created_at.slice(0, 19).replace('T', ' ')}
+              </div>
+            </div>
+          </div>
+
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
             <div className="lg:col-span-7 rounded-xl bg-surface px-4 py-3 shadow-card">
               <h3 className="text-xs font-semibold text-ink mb-1.5">多因子风控筛选漏斗</h3>
@@ -356,8 +358,8 @@ export const FunnelAndCharts: React.FC<FunnelAndChartsProps> = ({
               )}
             </div>
           </div>
-        )}
-      </div>
+        </div>
+      )}
     </div>
   );
 };

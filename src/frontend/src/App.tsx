@@ -190,6 +190,26 @@ export const App: React.FC = () => {
     [],
   );
 
+  const dismissFinishedTask = useCallback(() => {
+    setActiveTask((prev) => (prev && prev.status !== 'running' ? null : prev));
+  }, []);
+
+  const handleSelectRun = useCallback(
+    async (runId: number) => {
+      dismissFinishedTask();
+      await loadRunDetail(runId);
+    },
+    [dismissFinishedTask, loadRunDetail],
+  );
+
+  const handleSelectBatch = useCallback(
+    async (batchId: number, initialTab: 'resonance' | number = 'resonance') => {
+      dismissFinishedTask();
+      await loadBatchDetail(batchId, initialTab);
+    },
+    [dismissFinishedTask, loadBatchDetail],
+  );
+
   const refreshHistory = useCallback(
     async (selectFirstIfEmpty = false) => {
       try {
@@ -589,8 +609,8 @@ export const App: React.FC = () => {
             standaloneRuns={standaloneRuns}
             strategies={strategies}
             selection={selection}
-            onSelectBatch={loadBatchDetail}
-            onSelectRun={loadRunDetail}
+            onSelectBatch={handleSelectBatch}
+            onSelectRun={handleSelectRun}
             onDeleteBatch={handleDeleteBatch}
             onDeleteRun={handleDeleteRun}
           />
