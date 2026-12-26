@@ -506,11 +506,11 @@ func TestRunWednesdayTwoPhasePruningAndHistoryDays(t *testing.T) {
 	dailyMap := make(map[string][]Bar, total)
 	for i := range total {
 		code := fmt.Sprintf("60%04d", i)
-		// Top 1400 have Wed turnover=10B and Mon turnover=5B (so Top1000 floor = 5B, cutoff = 4.9B).
-		// Bottom 199 have tiny Wed turnover (0.1B -> pruned).
+		// Top 1000 have Wed turnover=10B and Mon turnover=5B (so Top1000 floor = 5B, cutoff = 4.9B).
+		// Bottom 599 have tiny Wed turnover (0.1B -> pruned).
 		// Rescue stock (i=1599) has Wed=6B (in Phase 2 because < 10B, rescued because > 4.9B) and Mon=5.5B.
 		var monAmt, tueAmt, wedAmt float64
-		if i < 1400 {
+		if i < 1000 {
 			monAmt = 5e9
 			tueAmt = 5.5e9
 			wedAmt = 10e9
@@ -556,22 +556,18 @@ func TestRunWednesdayTwoPhasePruningAndHistoryDays(t *testing.T) {
 	}
 	pruned, _ := out.Stats["pruned_count"].(int)
 	fetched, _ := out.Stats["kline_fetched"].(int)
-	if pruned != 199 || fetched != 1401 {
-		t.Fatalf("expected pruned=199 fetched=1401, got pruned=%d fetched=%d", pruned, fetched)
+	if pruned != 600 || fetched != 1000 {
+		t.Fatalf("expected pruned=600 fetched=1000, got pruned=%d fetched=%d", pruned, fetched)
 	}
-	// Verify Phase 2 rescued 601599 (monAmt=5e9 > top1000 floor) into overlap_pool.
-	foundRescued := false
+	// Verify snapshot Top 1000 cap skips lower-turnover stocks including 601599.
 	for _, r := range out.WednesdayPool {
 		if r["code"] == "601599" {
-			foundRescued = true
-			break
+			t.Fatal("did not expect code 601599 outside snapshot Top 1000 in wednesday_pool")
 		}
 	}
-	if !foundRescued {
-		t.Fatal("expected Phase 2 rescued code 601599 in wednesday_pool")
-	}
 
-	// Historical week (index extends past Wednesday to Friday 2026-12-25) must use 20 days and skip pruning.
+	// Historical week / non-Wednesday (index extends past Wednesday to Friday 2026-12-25)
+	// still caps to snapshot Top 1000 while fetching 20 days.
 	idxHist := append(append([]Bar{}, idxCurrent...), Bar{Date: "2026-12-25", Open: 3030, High: 3050, Low: 3020, Close: 3040, Volume: 1e6, Amount: 1e11})
 	histLimits := map[int]int{}
 	histProvider := &fakeWednesdayProvider{
@@ -589,10 +585,10 @@ func TestRunWednesdayTwoPhasePruningAndHistoryDays(t *testing.T) {
 	if err != nil {
 		t.Fatalf("historical RunWednesdayScreening failed: %v", err)
 	}
-	if histLimits[WednesdayKlineDays] != total {
-		t.Fatalf("expected historical week to fetch all %d stocks with %d days, got %v", total, WednesdayKlineDays, histLimits)
+	if histLimits[WednesdayKlineDays] != WednesdayTopN {
+		t.Fatalf("expected non-Wednesday week to fetch Top %d stocks with %d days, got %v", WednesdayTopN, WednesdayKlineDays, histLimits)
 	}
-	if histOut.Stats["pruned_count"] != 0 {
-		t.Fatalf("expected historical pruned_count=0, got %v", histOut.Stats["pruned_count"])
+	if histOut.Stats["pruned_count"] != total-WednesdayTopN {
+		t.Fatalf("expected non-Wednesday pruned_count=%d, got %v", total-WednesdayTopN, histOut.Stats["pruned_count"])
 	}
 }

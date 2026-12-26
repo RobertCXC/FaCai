@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   Check,
   ChevronDown,
   ChevronUp,
@@ -192,6 +193,18 @@ export const ParameterPanel: React.FC<ParameterPanelProps> = ({
           )}
         </div>
       </div>
+
+      {market === 'us' && (
+        <div className="flex items-start gap-2 rounded-lg border border-ochre-border bg-ochre-bg px-3 py-2 text-xs text-ochre">
+          <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+          <span>
+            美股筛选需先开启翻墙/代理环境（程序默认读取{' '}
+            <code className="font-mono text-[11px]">HTTP_PROXY</code> /{' '}
+            <code className="font-mono text-[11px]">HTTPS_PROXY</code>{' '}
+            环境变量），否则可能无法连接 TradingView 与 Yahoo Finance 行情接口。
+          </span>
+        </div>
+      )}
 
       {/* Row 2: Extensible Multi-Select Strategy Pills */}
       <div

@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   Calendar,
   Download,
   FileText,
@@ -8,6 +9,7 @@ import {
   RefreshCw,
   Search,
   Sparkles,
+  X,
 } from 'lucide-react';
 import { api, downloadExportFile } from '../api/client';
 import { fetchLiveQuotes, type LiveQuote } from '../utils/liveQuotes';
@@ -46,6 +48,27 @@ type SortKey =
   | 'tue_vs_mon_ratio'
   | 'wed_vs_mon_ratio'
   | 'mcap_yi';
+
+const CN_WEEKDAY_LABELS: Record<string, string> = {
+  Sun: '周日',
+  Mon: '周一',
+  Tue: '周二',
+  Wed: '周三',
+  Thu: '周四',
+  Fri: '周五',
+  Sat: '周六',
+};
+
+function getChinaWeekdayInfo(now: Date = new Date()): { isWednesday: boolean; label: string } {
+  const short = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'Asia/Shanghai',
+    weekday: 'short',
+  }).format(now);
+  return {
+    isWednesday: short === 'Wed',
+    label: CN_WEEKDAY_LABELS[short] ?? short,
+  };
+}
 
 function formatAmountYuan(amountYuan: number | null | undefined): string {
   if (amountYuan == null || Number.isNaN(amountYuan)) return '-';
@@ -581,8 +604,8 @@ export const WednesdayWorkspace: React.FC<WednesdayWorkspaceProps> = ({
   onDismissTask,
   onOpenKline,
 }) => {
-  const [useProxy, setUseProxy] = useState(false);
   const [selectedWeekMonday, setSelectedWeekMonday] = useState<string>('');
+  const [nonWednesdayWarn, setNonWednesdayWarn] = useState<{ weekdayLabel: string } | null>(null);
 
   const [liveQuotes, setLiveQuotes] = useState<Record<string, LiveQuote>>({});
   const [liveLoading, setLiveLoading] = useState(false);
@@ -632,6 +655,35 @@ export const WednesdayWorkspace: React.FC<WednesdayWorkspaceProps> = ({
     }, refreshIntervalSec * 1000);
     return () => window.clearInterval(timer);
   }, [refreshIntervalSec, detail, handleRefreshLive]);
+
+  useEffect(() => {
+    if (!nonWednesdayWarn) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setNonWednesdayWarn(null);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [nonWednesdayWarn]);
+
+  const handleStartClick = () => {
+    const { isWednesday, label } = getChinaWeekdayInfo();
+    if (!isWednesday) {
+      setNonWednesdayWarn({ weekdayLabel: label });
+      return;
+    }
+    onStartRun?.({
+      use_proxy: false,
+      week_monday: selectedWeekMonday || undefined,
+    });
+  };
+
+  const handleConfirmNonWednesdayRun = () => {
+    setNonWednesdayWarn(null);
+    onStartRun?.({
+      use_proxy: false,
+      week_monday: selectedWeekMonday || undefined,
+    });
+  };
 
   const isRunning = activeTask?.status === 'running';
   const isWednesdayTask = activeTask?.strategy === 'wednesday_see';
@@ -686,17 +738,6 @@ export const WednesdayWorkspace: React.FC<WednesdayWorkspaceProps> = ({
                   </label>
                 )}
 
-                <label className="inline-flex items-center gap-1.5 text-xs text-ink-secondary cursor-pointer select-none">
-                  <input
-                    type="checkbox"
-                    checked={useProxy}
-                    onChange={(e) => setUseProxy(e.target.checked)}
-                    disabled={isRunning}
-                    className="rounded border-control text-brand focus:ring-brand"
-                  />
-                  <span>使用系统代理</span>
-                </label>
-
                 {isWednesdayTaskRunning ? (
                   <button
                     type="button"
@@ -709,12 +750,7 @@ export const WednesdayWorkspace: React.FC<WednesdayWorkspaceProps> = ({
                   <button
                     type="button"
                     disabled={isRunning}
-                    onClick={() =>
-                      onStartRun?.({
-                        use_proxy: useProxy,
-                        week_monday: selectedWeekMonday || undefined,
-                      })
-                    }
+                    onClick={handleStartClick}
                     className="inline-flex items-center gap-1.5 h-8 px-4 rounded-lg bg-brand hover:bg-brand/90 disabled:opacity-50 text-white text-xs font-medium transition-colors cursor-pointer"
                   >
                     <Play className="w-3.5 h-3.5" />
@@ -833,6 +869,79 @@ export const WednesdayWorkspace: React.FC<WednesdayWorkspaceProps> = ({
           </>
         )}
       </div>
+
+      {nonWednesdayWarn && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="non-wednesday-warn-title"
+          onClick={() => setNonWednesdayWarn(null)}
+        >
+          <div
+            className="w-full max-w-md rounded-xl bg-surface shadow-modal border border-hairline overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-5 py-3.5 border-b border-hairline flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <AlertTriangle className="w-4 h-4 text-ochre" />
+                <h2
+                  id="non-wednesday-warn-title"
+                  className="text-sm font-semibold text-ink"
+                >
+                  非周三全量扫描提醒
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setNonWednesdayWarn(null)}
+                aria-label="关闭弹窗"
+                className="p-1.5 rounded-lg text-ink-muted hover:text-ink hover:bg-subtle transition-colors cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-3 text-xs text-ink-secondary leading-relaxed">
+              <div className="flex items-start gap-2.5 rounded-lg border border-ochre-border bg-ochre-bg px-3.5 py-3 text-ink">
+                <AlertTriangle className="w-4 h-4 text-ochre shrink-0 mt-0.5" />
+                <div className="space-y-1.5">
+                  <p>
+                    今天是 <strong className="text-ink">{nonWednesdayWarn.weekdayLabel}</strong>
+                    （北京时间），不是礼拜三。
+                  </p>
+                  <p>
+                    非周三运行「周三见」需要走<strong className="text-ink">全量扫描</strong>，会比较慢一点，
+                    <strong className="text-ochre">大约需要 20 多秒</strong>。
+                  </p>
+                  <p>
+                    如果在<strong className="text-ink">周三当天收盘后</strong>运行，速度会快很多。
+                  </p>
+                </div>
+              </div>
+              <p className="text-ink-muted">是否仍要现在继续执行全量扫描？</p>
+            </div>
+
+            <div className="px-5 py-3 border-t border-hairline bg-canvas/50 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setNonWednesdayWarn(null)}
+                className="h-8 px-3.5 rounded-lg border border-control bg-surface hover:bg-row-hover text-xs font-medium text-ink-secondary hover:text-ink transition-colors cursor-pointer"
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmNonWednesdayRun}
+                className="inline-flex items-center gap-1.5 h-8 px-3.5 rounded-lg bg-brand hover:bg-brand/90 text-white text-xs font-medium transition-colors cursor-pointer"
+              >
+                <Play className="w-3.5 h-3.5" />
+                继续全量扫描
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </main>
   );
 };

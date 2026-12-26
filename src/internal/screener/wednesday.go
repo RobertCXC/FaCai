@@ -15,7 +15,7 @@ const (
 	WednesdayIndexDays           = 40
 	WednesdayKlineDays           = 20
 	WednesdayCurrentKlineDays    = 12
-	WednesdayPrunePhase1Size     = 1400
+	WednesdayPrunePhase1Size     = 1000
 	WednesdayPruneMinUniverse    = 1500
 	WednesdayTopN                = 1000
 	WednesdayDefaultWorkers      = 24
@@ -741,7 +741,7 @@ func RunWednesdayScreening(
 			snapAmtCount++
 		}
 	}
-	canTwoPhasePrune := isCurrentWednesday && snapAmtCount >= max(1, int(float64(totalUniverse)*0.5)) && totalUniverse > WednesdayPruneMinUniverse
+	shouldCapBySnapshot := snapAmtCount >= max(1, int(float64(totalUniverse)*0.5)) && totalUniverse > WednesdayTopN
 
 	type extractedEntry struct {
 		item AShareCandidate
@@ -750,7 +750,7 @@ func RunWednesdayScreening(
 		wed  *wednesdayDayMetrics
 	}
 
-	extracted := make([]extractedEntry, 0, totalUniverse)
+	extracted := make([]extractedEntry, 0, min(totalUniverse, WednesdayTopN))
 	klineOK := 0
 	klineFail := 0
 	doneCount := 0
@@ -848,7 +848,7 @@ func RunWednesdayScreening(
 		return nil
 	}
 
-	if canTwoPhasePrune {
+	if shouldCapBySnapshot {
 		sortedUniverse := make([]AShareCandidate, len(universe))
 		copy(sortedUniverse, universe)
 		sort.SliceStable(sortedUniverse, func(i, j int) bool {
@@ -859,45 +859,14 @@ func RunWednesdayScreening(
 			}
 			return sortedUniverse[i].Code < sortedUniverse[j].Code
 		})
-		phase1 := sortedUniverse[:WednesdayPrunePhase1Size]
-		rest := sortedUniverse[WednesdayPrunePhase1Size:]
+		target := sortedUniverse[:WednesdayTopN]
+		prunedCount = totalUniverse - len(target)
 
-		safeEmit(emit, "并发拉取周内日线", 15.0, 0, totalUniverse, 0,
-			fmt.Sprintf("全 A 股有效池共 %d 只（数据源：%s），当周模式启用成交额两段剪枝：先拉取周三成交额前 %d 只（近 %d 日，并发=%d）...",
-				totalUniverse, snapshotSource, len(phase1), klineDays, workers))
-		if err := fetchBatch(phase1, totalUniverse, doneCount); err != nil {
+		safeEmit(emit, "并发拉取周内日线", 15.0, 0, len(target), 0,
+			fmt.Sprintf("全 A 股有效池共 %d 只（数据源：%s），直接取最新成交额 Top %d 开始筛选（跳过 %d 只，近 %d 日，并发=%d）...",
+				totalUniverse, snapshotSource, len(target), prunedCount, klineDays, workers))
+		if err := fetchBatch(target, len(target), doneCount); err != nil {
 			return nil, err
-		}
-
-		var phase2 []AShareCandidate
-		if len(extracted) >= WednesdayTopN {
-			monAmounts := make([]float64, len(extracted))
-			for i, e := range extracted {
-				monAmounts[i] = e.mon.amount
-			}
-			sort.Slice(monAmounts, func(i, j int) bool { return monAmounts[i] > monAmounts[j] })
-			monFloor := monAmounts[WednesdayTopN-1]
-			pruneCutoff := monFloor * 0.98
-			phase2 = make([]AShareCandidate, 0, len(rest)/4)
-			for _, item := range rest {
-				if derefFloat(item.AmountYuan, 0) > pruneCutoff {
-					phase2 = append(phase2, item)
-				}
-			}
-			prunedCount = len(rest) - len(phase2)
-			safeEmit(emit, "并发拉取周内日线",
-				RoundHalfEven(15.0+78.0*float64(doneCount)/float64(max(1, totalUniverse)), 1),
-				doneCount, len(phase1)+len(phase2), len(extracted),
-				fmt.Sprintf("剪枝生效：周一 Top1000 样本下限 %.2f 亿，跳过 %d 只低成交额标的，仅补拉 %d 只...",
-					monFloor/1e8, prunedCount, len(phase2)))
-		} else {
-			phase2 = rest
-		}
-
-		if len(phase2) > 0 {
-			if err := fetchBatch(phase2, len(phase1)+len(phase2), doneCount); err != nil {
-				return nil, err
-			}
 		}
 	} else if totalUniverse > 0 {
 		safeEmit(emit, "并发拉取周内日线", 15.0, 0, totalUniverse, 0,
