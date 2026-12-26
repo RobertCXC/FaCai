@@ -113,6 +113,8 @@ export const PagesApp: React.FC = () => {
     market: MarketType;
     stock: StockRow;
     asOf: string;
+    list?: StockRow[];
+    index?: number;
   } | null>(null);
   const klineCacheRef = useRef<Record<string, StaticKlineFile>>({});
 
@@ -278,12 +280,14 @@ export const PagesApp: React.FC = () => {
   };
 
   const handleOpenKline = useCallback(
-    (stock: StockRow) => {
+    (stock: StockRow, list?: StockRow[], index?: number) => {
       if (!activeBatch) return;
       setKlineTarget({
         market,
         stock,
         asOf: activeBatch.trade_date,
+        list,
+        index,
       });
     },
     [activeBatch, market],
@@ -291,11 +295,12 @@ export const PagesApp: React.FC = () => {
 
   const staticKlineLoader = useMemo(() => {
     if (!klineTarget) return undefined;
-    const { market: targetMarket, stock } = klineTarget;
-    const rawSym = String(stock.code || stock.symbol || '').trim();
-    const normSym = normalizeSymbolForMarket(rawSym, targetMarket);
-    const cacheKey = `${targetMarket}:${normSym}`;
-    return async (interval: KlineIntervalType) => {
+    const { market: targetMarket, stock: defaultStock } = klineTarget;
+    return async (interval: KlineIntervalType, overrideStock?: StockRow) => {
+      const stock = overrideStock ?? defaultStock;
+      const rawSym = String(stock.code || stock.symbol || '').trim();
+      const normSym = normalizeSymbolForMarket(rawSym, targetMarket);
+      const cacheKey = `${targetMarket}:${normSym}`;
       let cached = klineCacheRef.current[cacheKey];
       if (!cached) {
         try {
@@ -311,7 +316,7 @@ export const PagesApp: React.FC = () => {
       }
       return buildKlineResponseFromStatic(cached, interval);
     };
-  }, [klineTarget]);
+  }, [klineTarget?.market, klineTarget?.stock]);
 
   const handleInspectAppearance = useCallback(
     (stock: StockRow) => {
@@ -521,11 +526,13 @@ export const PagesApp: React.FC = () => {
               detail={activeWednesdayDetail}
               colorScheme={colorScheme}
               isStatic
-              onOpenKline={(stock) =>
+              onOpenKline={(stock, list, index) =>
                 setKlineTarget({
                   market: 'ashare',
                   stock,
                   asOf: activeWednesdayDetail?.wed_date || '',
+                  list,
+                  index,
                 })
               }
             />
@@ -740,6 +747,14 @@ export const PagesApp: React.FC = () => {
         <KlineModal
           market={klineTarget.market}
           stock={klineTarget.stock}
+          stocks={klineTarget.list}
+          currentIndex={klineTarget.index}
+          onNavigate={(nextIndex) => {
+            setKlineTarget((prev) => {
+              if (!prev || !prev.list || !prev.list[nextIndex]) return prev;
+              return { ...prev, stock: prev.list[nextIndex], index: nextIndex };
+            });
+          }}
           asOf={klineTarget.asOf}
           colorScheme={colorScheme}
           hideAppearanceFetch

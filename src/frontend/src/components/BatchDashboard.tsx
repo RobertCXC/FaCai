@@ -40,7 +40,7 @@ interface BatchDashboardProps {
   staticMode?: boolean;
   activeTab: 'resonance' | number;
   onActiveTabChange: (tab: 'resonance' | number) => void;
-  onSelectStock: (stock: StockRow) => void;
+  onSelectStock: (stock: StockRow, list?: StockRow[], index?: number) => void;
   onInspectAppearance?: (stock: StockRow, asOf?: string) => void;
   onOpenLongbridgeSyncForRun?: (run: RunDetail) => void;
   onOpenLongbridgeSyncForBatch?: (minHits: number) => void;
@@ -774,7 +774,7 @@ export const BatchDashboard: React.FC<BatchDashboardProps> = ({
                       return (
                         <tr
                           key={`${code}-${idx}`}
-                          onClick={() => onSelectStock(row)}
+                          onClick={() => onSelectStock(row, filteredRows, idx)}
                           className={`cursor-pointer transition-colors ${
                             checked ? 'bg-brand-tint/50 hover:bg-brand-tint/70' : 'hover:bg-row-hover'
                           }`}
@@ -908,7 +908,7 @@ export const BatchDashboard: React.FC<BatchDashboardProps> = ({
                                 type="button"
                                 onClick={(e) => {
                                   e.stopPropagation();
-                                  onSelectStock(row);
+                                  onSelectStock(row, filteredRows, idx);
                                 }}
                                 className="p-1.5 rounded-lg bg-surface hover:bg-brand-tint text-ink-secondary hover:text-brand border border-control hover:border-brand-border transition-colors cursor-pointer"
                                 title="查看交互式 K 线与多均线"

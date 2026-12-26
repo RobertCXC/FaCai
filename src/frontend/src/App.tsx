@@ -91,6 +91,8 @@ export const App: React.FC = () => {
     market: MarketType;
     stock: StockRow;
     asOf?: string;
+    list?: StockRow[];
+    index?: number;
   } | null>(null);
   const [appearanceTarget, setAppearanceTarget] = useState<{
     market: MarketType | ThemeMarketType;
@@ -489,6 +491,9 @@ export const App: React.FC = () => {
               name: target.name,
             })
           }
+          onOpenKline={(stock, targetMarket, list, index) =>
+            setKlineTarget({ market: targetMarket, stock, list, index })
+          }
         />
       ) : activeTab === 'wednesday' ? (
         <>
@@ -513,7 +518,9 @@ export const App: React.FC = () => {
             onStartRun={handleStartWednesdayRun}
             onCancelTask={handleCancelRun}
             onDismissTask={() => setActiveTask(null)}
-            onOpenKline={(stock) => setKlineTarget({ market: 'ashare', stock })}
+            onOpenKline={(stock, list, index) =>
+              setKlineTarget({ market: 'ashare', stock, list, index })
+            }
           />
         </>
       ) : (
@@ -578,11 +585,13 @@ export const App: React.FC = () => {
                   colorScheme={colorScheme}
                   activeTab={batchActiveTab}
                   onActiveTabChange={setBatchActiveTab}
-                  onSelectStock={(stock) =>
+                  onSelectStock={(stock, list, index) =>
                     setKlineTarget({
                       market: batchDetail.market,
                       stock,
                       asOf: batchDetail.created_at,
+                      list,
+                      index,
                     })
                   }
                   onInspectAppearance={(stock, asOf) =>
@@ -629,11 +638,13 @@ export const App: React.FC = () => {
                     run={runDetail}
                     strategies={strategies}
                     colorScheme={colorScheme}
-                    onSelectStock={(stock) =>
+                    onSelectStock={(stock, list, index) =>
                       setKlineTarget({
                         market: runDetail.market,
                         stock,
                         asOf: runDetail.created_at,
+                        list,
+                        index,
                       })
                     }
                     onInspectAppearance={(stock) =>
@@ -675,6 +686,14 @@ export const App: React.FC = () => {
         <KlineModal
           market={klineTarget.market}
           stock={klineTarget.stock}
+          stocks={klineTarget.list}
+          currentIndex={klineTarget.index}
+          onNavigate={(nextIndex) => {
+            setKlineTarget((prev) => {
+              if (!prev || !prev.list || !prev.list[nextIndex]) return prev;
+              return { ...prev, stock: prev.list[nextIndex], index: nextIndex };
+            });
+          }}
           asOf={klineTarget.asOf}
           colorScheme={colorScheme}
           onClose={() => setKlineTarget(null)}

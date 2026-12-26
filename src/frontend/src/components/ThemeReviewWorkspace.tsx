@@ -3,6 +3,7 @@ import {
   AlertCircle,
   Archive,
   ArchiveRestore,
+  CandlestickChart,
   CheckCircle2,
   ExternalLink,
   FolderPlus,
@@ -35,6 +36,7 @@ import {
   type RecognitionType,
   type RelevanceType,
   type StockLookupResponse,
+  type StockRow,
   type Theme,
   type ThemeMarketType,
   type ThemePushLongbridgeResponse,
@@ -49,6 +51,12 @@ interface ThemeReviewWorkspaceProps {
     symbol: string;
     name: string;
   }) => void;
+  onOpenKline?: (
+    stock: StockRow,
+    market: ThemeMarketType,
+    list: StockRow[],
+    index: number,
+  ) => void;
 }
 
 function formatDateTime(iso: string): string {
@@ -89,6 +97,7 @@ export const ThemeReviewWorkspace: React.FC<ThemeReviewWorkspaceProps> = ({
   initialTarget,
   onConsumeInitialTarget,
   onInspectAppearance,
+  onOpenKline,
 }) => {
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [market, setMarket] = useState<ThemeMarketType>(initialTarget?.market ?? 'ashare');
@@ -1233,12 +1242,32 @@ export const ThemeReviewWorkspace: React.FC<ThemeReviewWorkspaceProps> = ({
                               </td>
 
                               <td className="py-3 px-3.5">
-                                <div className="font-mono font-semibold text-ink leading-tight">
-                                  {row.symbol}
-                                </div>
-                                <div className="text-[11px] text-ink-secondary mt-0.5 leading-tight">
-                                  {row.name}
-                                </div>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    if (!onOpenKline) return;
+                                    const list: StockRow[] = stocks.map((s) => ({
+                                      code: s.symbol,
+                                      symbol: s.symbol,
+                                      name: s.name,
+                                      close: Number.NaN,
+                                      change_pct: Number.NaN,
+                                      stop_loss_7pct: Number.NaN,
+                                      pattern_tag: '',
+                                      appearance_30d: s.appearance_30d,
+                                    }));
+                                    onOpenKline(list[idx], row.market, list, idx);
+                                  }}
+                                  className={`text-left group ${onOpenKline ? 'cursor-pointer' : 'cursor-default'}`}
+                                  title={onOpenKline ? '查看 K 线（支持键盘上下/左右键连续切换）' : undefined}
+                                >
+                                  <div className={`font-mono font-semibold text-ink leading-tight ${onOpenKline ? 'group-hover:text-brand' : ''}`}>
+                                    {row.symbol}
+                                  </div>
+                                  <div className="text-[11px] text-ink-secondary mt-0.5 leading-tight">
+                                    {row.name}
+                                  </div>
+                                </button>
                                 {row.other_themes.length > 0 && (
                                   <div className="flex flex-wrap gap-1 mt-1">
                                     {row.other_themes.map((ot) => (
@@ -1471,6 +1500,29 @@ export const ThemeReviewWorkspace: React.FC<ThemeReviewWorkspaceProps> = ({
 
                               <td className="py-3 px-3.5 text-right whitespace-nowrap">
                                 <div className="inline-flex items-center gap-1.5">
+                                  {onOpenKline && (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        const list: StockRow[] = stocks.map((s) => ({
+                                          code: s.symbol,
+                                          symbol: s.symbol,
+                                          name: s.name,
+                                          close: Number.NaN,
+                                          change_pct: Number.NaN,
+                                          stop_loss_7pct: Number.NaN,
+                                          pattern_tag: '',
+                                          appearance_30d: s.appearance_30d,
+                                        }));
+                                        onOpenKline(list[idx], row.market, list, idx);
+                                      }}
+                                      title="查看交互式 K 线"
+                                      aria-label={`查看 ${row.symbol} K线`}
+                                      className="p-1.5 rounded-lg bg-surface hover:bg-brand-tint text-ink-secondary hover:text-brand border border-control hover:border-brand-border transition-colors cursor-pointer"
+                                    >
+                                      <CandlestickChart className="w-3.5 h-3.5" />
+                                    </button>
+                                  )}
                                   {selectedTheme.market === 'ashare' && row.eastmoney_url && (
                                     <a
                                       href={row.eastmoney_url}

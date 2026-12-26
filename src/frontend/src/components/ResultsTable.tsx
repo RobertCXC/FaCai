@@ -29,7 +29,7 @@ interface ResultsTableProps {
   strategies?: StrategyInfo[];
   colorScheme: ColorScheme;
   staticMode?: boolean;
-  onSelectStock: (stock: StockRow) => void;
+  onSelectStock: (stock: StockRow, list?: StockRow[], index?: number) => void;
   onInspectAppearance?: (stock: StockRow) => void;
   onOpenLongbridgeSync?: () => void;
   onAddStocksToTheme?: (stocks: { symbol: string; name: string }[]) => void;
@@ -548,7 +548,7 @@ export const ResultsTable: React.FC<ResultsTableProps> = ({
                 return (
                   <tr
                     key={`${code}-${idx}`}
-                    onClick={() => onSelectStock(row)}
+                    onClick={() => onSelectStock(row, filteredRows, idx)}
                     className={`cursor-pointer transition-colors ${
                       checked ? 'bg-brand-tint/50 hover:bg-brand-tint/70' : 'hover:bg-row-hover'
                     }`}
@@ -707,7 +707,7 @@ export const ResultsTable: React.FC<ResultsTableProps> = ({
                           type="button"
                           onClick={(e) => {
                             e.stopPropagation();
-                            onSelectStock(row);
+                            onSelectStock(row, filteredRows, idx);
                           }}
                           className="p-1.5 rounded-lg bg-surface hover:bg-brand-tint text-ink-secondary hover:text-brand border border-control hover:border-brand-border transition-colors cursor-pointer"
                           title="查看交互式 K 线与多均线"

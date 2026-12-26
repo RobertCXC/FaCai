@@ -30,7 +30,7 @@ interface WednesdayWorkspaceProps {
   onStartRun?: (opts: { use_proxy: boolean; week_monday?: string }) => void;
   onCancelTask?: () => void;
   onDismissTask?: () => void;
-  onOpenKline: (stock: StockRow) => void;
+  onOpenKline: (stock: StockRow, list?: StockRow[], index?: number) => void;
 }
 
 type SortKey =
@@ -123,7 +123,7 @@ interface PoolTableProps {
   liveControls?: React.ReactNode;
   colorScheme: ColorScheme;
   defaultSortKey: SortKey;
-  onOpenKline: (stock: StockRow) => void;
+  onOpenKline: (stock: StockRow, list?: StockRow[], index?: number) => void;
 }
 
 function downloadStaticWednesdayExport(
@@ -470,7 +470,7 @@ const WednesdayPoolTable: React.FC<PoolTableProps> = ({
               </tr>
             </thead>
             <tbody className="divide-y divide-hairline">
-              {filteredAndSorted.map((row) => {
+              {filteredAndSorted.map((row, rowIdx) => {
                 const lq = liveQuotes?.[row.code];
                 const liveRatio =
                   lq && row.mon_amount && row.mon_amount > 0
@@ -481,7 +481,10 @@ const WednesdayPoolTable: React.FC<PoolTableProps> = ({
                 return (
                 <tr
                   key={row.code}
-                  onClick={() => onOpenKline(toStockRow(row))}
+                  onClick={() => {
+                    const list = filteredAndSorted.map(toStockRow);
+                    onOpenKline(list[rowIdx], list, rowIdx);
+                  }}
                   className="hover:bg-row-hover transition-colors cursor-pointer"
                 >
                   <td className="py-2 px-3">
@@ -575,7 +578,8 @@ const WednesdayPoolTable: React.FC<PoolTableProps> = ({
                       type="button"
                       onClick={(e) => {
                         e.stopPropagation();
-                        onOpenKline(toStockRow(row));
+                        const list = filteredAndSorted.map(toStockRow);
+                        onOpenKline(list[rowIdx], list, rowIdx);
                       }}
                       title="查看 K 线"
                       className="inline-flex items-center justify-center w-7 h-7 rounded-md hover:bg-brand/10 text-ink-muted hover:text-brand transition-colors cursor-pointer"
