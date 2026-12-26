@@ -284,4 +284,39 @@ func TestWednesdaySaveGetAndSanitization(t *testing.T) {
 	if emptyCodes := FormatWednesdayCodes(run1.OverlapPool); len(emptyCodes) != 0 {
 		t.Fatalf("expected empty codes for empty pool, got %q", string(emptyCodes))
 	}
+
+	// ListWednesdayRuns returns summaries ordered by id DESC with accurate JSON counts.
+	list, err := d.ListWednesdayRuns(ctx, 10)
+	if err != nil {
+		t.Fatalf("ListWednesdayRuns failed: %v", err)
+	}
+	if len(list) != 3 {
+		t.Fatalf("ListWednesdayRuns len=%d want 3", len(list))
+	}
+	if list[0].ID != id3 || list[1].ID != id2 || list[2].ID != id1 {
+		t.Fatalf("unexpected order: %+v", list)
+	}
+	if list[1].OverlapCount != 2 || list[1].TuesdayCount != 1 || list[1].WednesdayCount != 2 {
+		t.Fatalf("unexpected counts for run2: %+v", list[1])
+	}
+
+	// Limit parameter works.
+	limited, err := d.ListWednesdayRuns(ctx, 2)
+	if err != nil || len(limited) != 2 {
+		t.Fatalf("ListWednesdayRuns(2) got len=%d err=%v", len(limited), err)
+	}
+
+	// DeleteWednesdayRun deletes existing row and returns false for missing id.
+	deleted, err := d.DeleteWednesdayRun(ctx, id2)
+	if err != nil || !deleted {
+		t.Fatalf("DeleteWednesdayRun(%d) deleted=%v err=%v", id2, deleted, err)
+	}
+	deletedAgain, err := d.DeleteWednesdayRun(ctx, id2)
+	if err != nil || deletedAgain {
+		t.Fatalf("DeleteWednesdayRun(%d) second deleted=%v err=%v", id2, deletedAgain, err)
+	}
+	afterDelete, err := d.ListWednesdayRuns(ctx, 10)
+	if err != nil || len(afterDelete) != 2 {
+		t.Fatalf("expected 2 runs after delete, got len=%d err=%v", len(afterDelete), err)
+	}
 }

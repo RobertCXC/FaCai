@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/go-chi/chi/v5"
@@ -21,7 +22,9 @@ func (s *Server) mountP2Routes(r chi.Router) {
 	// Wednesday ("周三见") weekly amount breakout endpoints.
 	r.Post("/wednesday/run", s.handleCreateWednesdayRun)
 	r.Get("/wednesday/latest", s.handleGetLatestWednesday)
+	r.Get("/wednesday/runs", s.handleListWednesdayRuns)
 	r.Get("/wednesday/{run_id}", s.handleGetWednesdayRun)
+	r.Delete("/wednesday/{run_id}", s.handleDeleteWednesdayRun)
 	r.Get("/wednesday/{run_id}/export", s.handleExportWednesdayRun)
 
 	// Longbridge OpenAPI watchlist sync endpoints.
@@ -131,6 +134,28 @@ func (s *Server) handleGetLatestWednesday(w http.ResponseWriter, r *http.Request
 	writeJSON(w, http.StatusOK, detail)
 }
 
+func (s *Server) handleListWednesdayRuns(w http.ResponseWriter, r *http.Request) {
+	if s.opts.DB == nil {
+		writeJSON(w, http.StatusOK, []db.WednesdayRunSummary{})
+		return
+	}
+	limit := 50
+	if raw := strings.TrimSpace(r.URL.Query().Get("limit")); raw != "" {
+		parsed, err := strconv.Atoi(raw)
+		if err != nil || parsed <= 0 {
+			writeError(w, http.StatusBadRequest, "无效的 limit 参数")
+			return
+		}
+		limit = parsed
+	}
+	items, err := s.opts.DB.ListWednesdayRuns(r.Context(), limit)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, items)
+}
+
 func (s *Server) handleGetWednesdayRun(w http.ResponseWriter, r *http.Request) {
 	runID, err := parsePositiveID(chi.URLParam(r, "run_id"))
 	if err != nil {
@@ -147,6 +172,27 @@ func (s *Server) handleGetWednesdayRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, detail)
+}
+
+func (s *Server) handleDeleteWednesdayRun(w http.ResponseWriter, r *http.Request) {
+	runID, err := parsePositiveID(chi.URLParam(r, "run_id"))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "无效的 run_id")
+		return
+	}
+	deleted, err := s.opts.DB.DeleteWednesdayRun(r.Context(), runID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if !deleted {
+		writeError(w, http.StatusNotFound, "周三见记录不存在")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"deleted": true,
+		"id":      runID,
+	})
 }
 
 func (s *Server) handleExportWednesdayRun(w http.ResponseWriter, r *http.Request) {

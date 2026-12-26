@@ -26,6 +26,7 @@ import type {
   ThemeStockItem,
   USRunParams,
   WednesdayRunDetail,
+  WednesdayRunSummary,
 } from '../types/screener';
 
 export interface APIInfo {
@@ -504,8 +505,16 @@ export const api = {
 
   getLatestWednesdayRun: () => apiFetch<WednesdayRunDetail | null>('/api/wednesday/latest'),
 
+  listWednesdayRuns: (limit = 50) =>
+    apiFetch<WednesdayRunSummary[]>(`/api/wednesday/runs?limit=${limit}`),
+
   getWednesdayRunDetail: (runId: number) =>
     apiFetch<WednesdayRunDetail>(`/api/wednesday/${runId}`),
+
+  deleteWednesdayRun: (runId: number) =>
+    apiFetch<{ deleted: boolean; id: number }>(`/api/wednesday/${runId}`, {
+      method: 'DELETE',
+    }),
 
   getWednesdayExportUrl: (
     runId: number,

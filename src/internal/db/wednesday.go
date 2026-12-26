@@ -42,6 +42,22 @@ type WednesdayRunDetail struct {
 	CreatedAt      string           `json:"created_at"`
 }
 
+// WednesdayRunSummary represents a lightweight history row from wednesday_runs.
+type WednesdayRunSummary struct {
+	ID              int64   `json:"id"`
+	WeekMonday      string  `json:"week_monday"`
+	MonDate         string  `json:"mon_date"`
+	TueDate         string  `json:"tue_date"`
+	WedDate         string  `json:"wed_date"`
+	DataSource      *string `json:"data_source"`
+	DurationSec     float64 `json:"duration_sec"`
+	MondayPoolCount int     `json:"monday_pool_count"`
+	TuesdayCount    int     `json:"tuesday_count"`
+	WednesdayCount  int     `json:"wednesday_count"`
+	OverlapCount    int     `json:"overlap_count"`
+	CreatedAt       string  `json:"created_at"`
+}
+
 const wednesdaySelectCols = `id, week_monday, mon_date, tue_date, wed_date, data_source, duration_sec, stats_json, available_weeks_json, overlap_json, tuesday_json, wednesday_json, created_at`
 
 func marshalCleanMapSlice(items []map[string]any) (string, error) {
@@ -224,4 +240,77 @@ func (d *DB) GetWednesdayRun(ctx context.Context, runID int64) (*WednesdayRunDet
 		return nil, fmt.Errorf("get wednesday_run %d: %w", runID, err)
 	}
 	return detail, nil
+}
+
+// ListWednesdayRuns returns lightweight history summaries ordered by id DESC.
+func (d *DB) ListWednesdayRuns(ctx context.Context, limit int) ([]WednesdayRunSummary, error) {
+	if limit <= 0 || limit > 200 {
+		limit = 50
+	}
+	rows, err := d.Read.QueryContext(
+		ctx,
+		`SELECT
+			id, week_monday, mon_date, tue_date, wed_date,
+			data_source, duration_sec,
+			COALESCE(
+				CAST(json_extract(stats_json, '$.monday_pool_count') AS INTEGER),
+				CAST(json_extract(stats_json, '$.monday_top_count') AS INTEGER),
+				0
+			) AS monday_pool_count,
+			COALESCE(json_array_length(tuesday_json), 0) AS tuesday_count,
+			COALESCE(json_array_length(wednesday_json), 0) AS wednesday_count,
+			COALESCE(json_array_length(overlap_json), 0) AS overlap_count,
+			created_at
+		FROM wednesday_runs
+		ORDER BY id DESC
+		LIMIT ?`,
+		limit,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("list wednesday_runs: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	out := []WednesdayRunSummary{}
+	for rows.Next() {
+		var (
+			item       WednesdayRunSummary
+			dataSource sql.NullString
+		)
+		if err := rows.Scan(
+			&item.ID,
+			&item.WeekMonday,
+			&item.MonDate,
+			&item.TueDate,
+			&item.WedDate,
+			&dataSource,
+			&item.DurationSec,
+			&item.MondayPoolCount,
+			&item.TuesdayCount,
+			&item.WednesdayCount,
+			&item.OverlapCount,
+			&item.CreatedAt,
+		); err != nil {
+			return nil, fmt.Errorf("scan wednesday_run summary: %w", err)
+		}
+		item.DataSource = nullStringPtr(dataSource)
+		out = append(out, item)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate wednesday_runs: %w", err)
+	}
+	return out, nil
+}
+
+// DeleteWednesdayRun deletes a wednesday_runs row by id and reports whether a row was removed.
+func (d *DB) DeleteWednesdayRun(ctx context.Context, runID int64) (bool, error) {
+	res, err := d.Write.ExecContext(ctx, `DELETE FROM wednesday_runs WHERE id = ?`, runID)
+	if err != nil {
+		return false, fmt.Errorf("delete wednesday_run %d: %w", runID, err)
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("wednesday_run delete rows affected: %w", err)
+	}
+	return affected > 0, nil
 }

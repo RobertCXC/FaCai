@@ -605,6 +605,21 @@ export interface WednesdayStockRow {
   core_themes?: string[];
 }
 
+export interface WednesdayRunSummary {
+  id: number;
+  week_monday: string;
+  mon_date: string;
+  tue_date: string;
+  wed_date: string;
+  data_source: string | null;
+  duration_sec: number;
+  monday_pool_count: number;
+  tuesday_count: number;
+  wednesday_count: number;
+  overlap_count: number;
+  created_at: string;
+}
+
 export interface WednesdayRunDetail {
   id: number;
   week_monday: string;

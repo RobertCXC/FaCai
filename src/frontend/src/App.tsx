@@ -12,6 +12,7 @@ import { ParameterPanel } from './components/ParameterPanel';
 import { ResultsTable } from './components/ResultsTable';
 import { TaskProgressBar } from './components/TaskProgressBar';
 import { ThemeReviewWorkspace } from './components/ThemeReviewWorkspace';
+import { WednesdayHistorySidebar } from './components/WednesdayHistorySidebar';
 import { WednesdayWorkspace } from './components/WednesdayWorkspace';
 import {
   DEFAULT_ASHARE_PARAMS,
@@ -31,6 +32,7 @@ import {
   type ThemeMarketType,
   type USRunParams,
   type WednesdayRunDetail,
+  type WednesdayRunSummary,
 } from './types/screener';
 
 type WorkspaceTab = 'screener' | 'wednesday' | 'themes';
@@ -108,6 +110,7 @@ export const App: React.FC = () => {
   >(null);
 
   const [activeTab, setActiveTab] = useState<WorkspaceTab>('screener');
+  const [wednesdayRuns, setWednesdayRuns] = useState<WednesdayRunSummary[]>([]);
   const [wednesdayDetail, setWednesdayDetail] = useState<WednesdayRunDetail | null>(null);
   const [pendingThemeStocks, setPendingThemeStocks] = useState<{
     market: ThemeMarketType;
@@ -232,6 +235,45 @@ export const App: React.FC = () => {
     }
   }, []);
 
+  const refreshWednesdayHistory = useCallback(
+    async (selectFirstIfEmpty = false) => {
+      try {
+        const list = await api.listWednesdayRuns();
+        setWednesdayRuns(list);
+        if (selectFirstIfEmpty) {
+          if (list.length > 0) {
+            await loadWednesdayRunDetail(list[0].id);
+          } else {
+            setWednesdayDetail(null);
+          }
+        }
+      } catch (err: unknown) {
+        setErrorBanner(err instanceof Error ? err.message : '加载「周三见」历史列表失败');
+      }
+    },
+    [loadWednesdayRunDetail],
+  );
+
+  const handleDeleteWednesdayRun = useCallback(
+    async (runId: number) => {
+      try {
+        await api.deleteWednesdayRun(runId);
+        const remaining = wednesdayRuns.filter((r) => r.id !== runId);
+        setWednesdayRuns(remaining);
+        if (wednesdayDetail?.id === runId) {
+          if (remaining.length > 0) {
+            await loadWednesdayRunDetail(remaining[0].id);
+          } else {
+            setWednesdayDetail(null);
+          }
+        }
+      } catch (err: unknown) {
+        setErrorBanner(err instanceof Error ? err.message : '删除「周三见」历史记录失败');
+      }
+    },
+    [loadWednesdayRunDetail, wednesdayDetail?.id, wednesdayRuns],
+  );
+
   const attachTaskStream = useCallback(
     (taskId: string) => {
       sseCleanupRef.current?.();
@@ -239,11 +281,13 @@ export const App: React.FC = () => {
         setActiveTask(status);
         if (status.status === 'completed') {
           if (status.strategy === 'wednesday_see') {
-            if (status.run_id) {
-              void loadWednesdayRunDetail(status.run_id);
-            } else {
-              void loadLatestWednesday();
-            }
+            void refreshWednesdayHistory(false).then(() => {
+              if (status.run_id) {
+                void loadWednesdayRunDetail(status.run_id);
+              } else {
+                void loadLatestWednesday();
+              }
+            });
             return;
           }
           if (status.batch_id) {
@@ -262,12 +306,19 @@ export const App: React.FC = () => {
         }
       });
     },
-    [loadBatchDetail, loadLatestWednesday, loadRunDetail, loadWednesdayRunDetail, refreshHistory],
+    [
+      loadBatchDetail,
+      loadLatestWednesday,
+      loadRunDetail,
+      loadWednesdayRunDetail,
+      refreshHistory,
+      refreshWednesdayHistory,
+    ],
   );
 
   useEffect(() => {
     refreshHistory(true);
-    void loadLatestWednesday();
+    void refreshWednesdayHistory(true);
     api
       .getActiveTask()
       .then((task) => {
@@ -283,7 +334,7 @@ export const App: React.FC = () => {
     return () => {
       sseCleanupRef.current?.();
     };
-  }, [attachTaskStream, loadLatestWednesday, refreshHistory]);
+  }, [attachTaskStream, refreshHistory, refreshWednesdayHistory]);
 
   const currentSelectedStrategies = selectedStrategiesByMarket[market];
 
@@ -496,33 +547,41 @@ export const App: React.FC = () => {
           }
         />
       ) : activeTab === 'wednesday' ? (
-        <>
-          {errorBanner && (
-            <div className="max-w-[1480px] w-full mx-auto px-4 pt-3">
-              <div className="rounded-xl bg-crimson-bg px-4 py-3 text-xs text-crimson shadow-card flex items-center justify-between">
-                <span>{errorBanner}</span>
-                <button
-                  type="button"
-                  onClick={() => setErrorBanner(null)}
-                  className="text-crimson hover:underline ml-4 font-medium cursor-pointer"
-                >
-                  关闭
-                </button>
-              </div>
-            </div>
-          )}
-          <WednesdayWorkspace
-            detail={wednesdayDetail}
-            activeTask={activeTask}
-            colorScheme={colorScheme}
-            onStartRun={handleStartWednesdayRun}
-            onCancelTask={handleCancelRun}
-            onDismissTask={() => setActiveTask(null)}
-            onOpenKline={(stock, list, index) =>
-              setKlineTarget({ market: 'ashare', stock, list, index })
-            }
+        <div className="flex-1 flex overflow-hidden">
+          <WednesdayHistorySidebar
+            runs={wednesdayRuns}
+            selectedId={wednesdayDetail?.id ?? null}
+            onSelectRun={(runId) => void loadWednesdayRunDetail(runId)}
+            onDeleteRun={(runId) => void handleDeleteWednesdayRun(runId)}
           />
-        </>
+          <div className="flex-1 flex flex-col min-w-0 overflow-hidden">
+            {errorBanner && (
+              <div className="max-w-[1480px] w-full mx-auto px-4 pt-3 shrink-0">
+                <div className="rounded-xl bg-crimson-bg px-4 py-3 text-xs text-crimson shadow-card flex items-center justify-between">
+                  <span>{errorBanner}</span>
+                  <button
+                    type="button"
+                    onClick={() => setErrorBanner(null)}
+                    className="text-crimson hover:underline ml-4 font-medium cursor-pointer"
+                  >
+                    关闭
+                  </button>
+                </div>
+              </div>
+            )}
+            <WednesdayWorkspace
+              detail={wednesdayDetail}
+              activeTask={activeTask}
+              colorScheme={colorScheme}
+              onStartRun={handleStartWednesdayRun}
+              onCancelTask={handleCancelRun}
+              onDismissTask={() => setActiveTask(null)}
+              onOpenKline={(stock, list, index) =>
+                setKlineTarget({ market: 'ashare', stock, list, index })
+              }
+            />
+          </div>
+        </div>
       ) : (
         <div className="flex-1 flex overflow-hidden">
           <HistorySidebar
