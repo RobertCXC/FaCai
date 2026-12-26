@@ -257,11 +257,14 @@ type ClientOptions struct {
 }
 
 type cachedBars struct {
+	days   int
 	bars   []Bar
 	source string
 }
 
 type cachedUSHistory struct {
+	rng       string
+	rank      int
 	bars      []Bar
 	shortName string
 	source    string

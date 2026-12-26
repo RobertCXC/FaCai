@@ -135,7 +135,7 @@ func BuildTradingViewPayload(strategy string, limit int) (map[string]any, error)
 			map[string]any{"left": "market_cap_basic", "operation": "greater", "right": 2_000_000_000},
 			map[string]any{"left": "close", "operation": "greater", "right": "SMA50"},
 			map[string]any{"left": "close", "operation": "greater", "right": "SMA200"},
-			map[string]any{"left": "change", "operation": "greater", "right": 0.5},
+			map[string]any{"left": "change", "operation": "in_range", "right": []float64{1.0, 15.0}},
 			map[string]any{"left": "relative_volume_10d_calc", "operation": "greater", "right": 0.8},
 		)
 		sortBy = "relative_volume_10d_calc"
@@ -145,6 +145,7 @@ func BuildTradingViewPayload(strategy string, limit int) (map[string]any, error)
 			map[string]any{"left": "close", "operation": "greater", "right": "SMA50"},
 			map[string]any{"left": "SMA50", "operation": "greater", "right": "SMA200"},
 			map[string]any{"left": "Perf.1M", "operation": "greater", "right": 2},
+			map[string]any{"left": "change", "operation": "in_range", "right": []float64{-3.0, 9.0}},
 		)
 		sortBy = "Perf.1M"
 	case "ep_htf_fresh":
@@ -160,6 +161,7 @@ func BuildTradingViewPayload(strategy string, limit int) (map[string]any, error)
 			map[string]any{"left": "market_cap_basic", "operation": "greater", "right": 1_000_000_000},
 			map[string]any{"left": "close", "operation": "greater", "right": "SMA50"},
 			map[string]any{"left": "Perf.1M", "operation": "greater", "right": 8},
+			map[string]any{"left": "change", "operation": "greater", "right": -3.5},
 		)
 		sortBy = "Perf.1M"
 	case "weekly_breakout":
@@ -280,8 +282,10 @@ func (c *Client) postTradingViewScan(ctx context.Context, payload map[string]any
 	return out, nil
 }
 
-// FetchUSSnapshots queries TradingView America Scanner for the given strategy,
-// filters out BLACKLIST_SYMBOLS, and optionally caps results to top (when top > 0).
+// FetchUSSnapshots queries TradingView America Scanner for the given strategy
+// and filters out BLACKLIST_SYMBOLS. The top parameter is only used as a floor
+// to expand the scan pool when larger than the strategy default; it does NOT
+// truncate the raw candidate pool before downstream pattern/K-line verification.
 func (c *Client) FetchUSSnapshots(ctx context.Context, strategy string, top int) ([]USSnapshot, string, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, "", err
@@ -290,18 +294,14 @@ func (c *Client) FetchUSSnapshots(ctx context.Context, strategy string, top int)
 	var rows []USSnapshot
 	if strategy == "ep_htf" {
 		freshLimit := 120
-		if top > 0 && top < freshLimit {
+		if top > freshLimit {
 			freshLimit = top
 		}
 		htfLimit := 200
-		if top > 0 && top < htfLimit {
+		if top > htfLimit {
 			htfLimit = top
 		}
 		freshPayload, err := BuildTradingViewPayload("ep_htf_fresh", freshLimit)
-		if err != nil {
-			return nil, "", err
-		}
-		freshRows, err := c.postTradingViewScan(ctx, freshPayload)
 		if err != nil {
 			return nil, "", err
 		}
@@ -309,9 +309,25 @@ func (c *Client) FetchUSSnapshots(ctx context.Context, strategy string, top int)
 		if err != nil {
 			return nil, "", err
 		}
-		htfRows, err := c.postTradingViewScan(ctx, htfPayload)
-		if err != nil {
-			return nil, "", err
+		var (
+			freshRows []USSnapshot
+			htfRows   []USSnapshot
+			freshErr  error
+			htfErr    error
+			wg        sync.WaitGroup
+		)
+		wg.Go(func() {
+			freshRows, freshErr = c.postTradingViewScan(ctx, freshPayload)
+		})
+		wg.Go(func() {
+			htfRows, htfErr = c.postTradingViewScan(ctx, htfPayload)
+		})
+		wg.Wait()
+		if freshErr != nil {
+			return nil, "", freshErr
+		}
+		if htfErr != nil {
+			return nil, "", htfErr
 		}
 		seen := make(map[string]struct{}, len(freshRows)+len(htfRows))
 		rows = make([]USSnapshot, 0, len(freshRows)+len(htfRows))
@@ -347,9 +363,6 @@ func (c *Client) FetchUSSnapshots(ctx context.Context, strategy string, top int)
 			continue
 		}
 		filtered = append(filtered, r)
-		if top > 0 && len(filtered) >= top {
-			break
-		}
 	}
 	return filtered, "TradingView", nil
 }
@@ -494,7 +507,24 @@ func isInvalidFloat(v float64) bool {
 	return math.IsNaN(v) || math.IsInf(v, 0)
 }
 
+var usRangeBars = map[string]int{
+	"6mo":  135,
+	"1y":   260,
+	"15mo": 330,
+	"18mo": 395,
+	"2y":   520,
+	"5y":   1300,
+}
+
+func usRangeRank(rng string) int {
+	if n, ok := usRangeBars[strings.TrimSpace(rng)]; ok {
+		return n
+	}
+	return 395
+}
+
 // FetchUSDaily fetches auto-adjusted daily US bars via Yahoo v8 chart API (with 30m TTL cache).
+// Longer cached ranges are sliced downward to satisfy shorter range requests without refetching.
 // If Yahoo fails or returns empty bars and HistoryFallback is configured, it invokes the fallback.
 // Returns (bars, shortName, source, err).
 func (c *Client) FetchUSDaily(ctx context.Context, symbol, rng string) ([]Bar, string, string, error) {
@@ -505,13 +535,32 @@ func (c *Client) FetchUSDaily(ctx context.Context, symbol, rng string) ([]Bar, s
 	if err != nil {
 		return nil, "", "", err
 	}
-	if strings.TrimSpace(rng) == "" {
+	rng = strings.TrimSpace(rng)
+	if rng == "" {
 		rng = DefaultUSDailyRange
 	}
+	reqRank := usRangeRank(rng)
 
-	cacheKey := yfSymbol + "|" + rng
-	if cached, ok := c.usDailyCache.Get(cacheKey); ok && len(cached.bars) > 0 {
-		return cloneBars(cached.bars), cached.shortName, cached.source, nil
+	if cached, ok := c.usDailyCache.Get(yfSymbol); ok && len(cached.bars) > 0 && cached.rank >= reqRank {
+		bars := cached.bars
+		if cached.rng != rng && len(bars) > reqRank {
+			bars = bars[len(bars)-reqRank:]
+		}
+		return cloneBars(bars), cached.shortName, cached.source, nil
+	}
+
+	setCache := func(bars []Bar, shortName, source string) {
+		cloned := cloneBars(bars)
+		if prev, ok := c.usDailyCache.Get(yfSymbol); ok && prev.rank > reqRank && len(prev.bars) >= len(cloned) {
+			return
+		}
+		c.usDailyCache.Set(yfSymbol, cachedUSHistory{
+			rng:       rng,
+			rank:      reqRank,
+			bars:      cloned,
+			shortName: shortName,
+			source:    source,
+		})
 	}
 
 	bars, shortName, _, _, yErr := c.fetchYahooChart(ctx, yfSymbol, rng)
@@ -519,11 +568,7 @@ func (c *Client) FetchUSDaily(ctx context.Context, symbol, rng string) ([]Bar, s
 		if shortName == "" {
 			shortName = tvTicker
 		}
-		c.usDailyCache.Set(cacheKey, cachedUSHistory{
-			bars:      cloneBars(bars),
-			shortName: shortName,
-			source:    "yahoo_v8",
-		})
+		setCache(bars, shortName, "yahoo_v8")
 		return cloneBars(bars), shortName, "yahoo_v8", nil
 	}
 	if ctx.Err() != nil {
@@ -533,11 +578,7 @@ func (c *Client) FetchUSDaily(ctx context.Context, symbol, rng string) ([]Bar, s
 	if c.usFallback != nil {
 		fbBars, fbErr := c.usFallback.FetchUSHistory(ctx, yfSymbol, rng)
 		if fbErr == nil && len(fbBars) > 0 {
-			c.usDailyCache.Set(cacheKey, cachedUSHistory{
-				bars:      cloneBars(fbBars),
-				shortName: tvTicker,
-				source:    "fallback",
-			})
+			setCache(fbBars, tvTicker, "fallback")
 			return cloneBars(fbBars), tvTicker, "fallback", nil
 		}
 		if ctx.Err() != nil {

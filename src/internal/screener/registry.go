@@ -132,7 +132,7 @@ func cloneStrategyInfo(info StrategyInfo) StrategyInfo {
 func init() {
 	RegisterStrategy(StrategySpec{
 		StrategyInfo:    cloneStrategyInfo(catalogSpecs[0]), // stage2
-		AShareKlineDays: DefaultAShareKlineLen,
+		AShareKlineDays: MidAShareKlineLen,
 		USRange:         DefaultUSRange,
 		AShareEvaluate: func(item AShareCandidate, bars []Bar, params AShareParams) (map[string]any, string) {
 			// Match Python registry.py / CLI: clean_chart_filter only gates pattern strategies.
@@ -142,7 +142,7 @@ func init() {
 	})
 	RegisterStrategy(StrategySpec{
 		StrategyInfo:    cloneStrategyInfo(catalogSpecs[1]), // livermore
-		AShareKlineDays: DefaultAShareKlineLen,
+		AShareKlineDays: ShortAShareKlineLen,
 		USRange:         DefaultUSRange,
 		AShareEvaluate: func(item AShareCandidate, bars []Bar, params AShareParams) (map[string]any, string) {
 			// Match Python registry.py / CLI: clean_chart_filter only gates pattern strategies.
@@ -152,7 +152,7 @@ func init() {
 	})
 	RegisterStrategy(StrategySpec{
 		StrategyInfo:    cloneStrategyInfo(catalogSpecs[2]), // vcp
-		AShareKlineDays: DefaultAShareKlineLen,
+		AShareKlineDays: MidAShareKlineLen,
 		USRange:         DefaultUSRange,
 		AShareEvaluate: func(item AShareCandidate, bars []Bar, params AShareParams) (map[string]any, string) {
 			return EvaluateAShareChartPattern(item, bars, "vcp", params.MinAvgAmount, params.CleanChartFilter)
@@ -161,7 +161,7 @@ func init() {
 	})
 	RegisterStrategy(StrategySpec{
 		StrategyInfo:    cloneStrategyInfo(catalogSpecs[3]), // pocket_pivot
-		AShareKlineDays: DefaultAShareKlineLen,
+		AShareKlineDays: MidAShareKlineLen,
 		USRange:         DefaultUSRange,
 		AShareEvaluate: func(item AShareCandidate, bars []Bar, params AShareParams) (map[string]any, string) {
 			return EvaluateAShareChartPattern(item, bars, "pocket_pivot", params.MinAvgAmount, params.CleanChartFilter)
@@ -170,7 +170,7 @@ func init() {
 	})
 	RegisterStrategy(StrategySpec{
 		StrategyInfo:    cloneStrategyInfo(catalogSpecs[4]), // n_pullback
-		AShareKlineDays: DefaultAShareKlineLen,
+		AShareKlineDays: ShortAShareKlineLen,
 		USRange:         DefaultUSRange,
 		AShareEvaluate: func(item AShareCandidate, bars []Bar, params AShareParams) (map[string]any, string) {
 			return EvaluateAShareChartPattern(item, bars, "n_pullback", params.MinAvgAmount, params.CleanChartFilter)
@@ -179,7 +179,7 @@ func init() {
 	})
 	RegisterStrategy(StrategySpec{
 		StrategyInfo:    cloneStrategyInfo(catalogSpecs[5]), // ep_htf
-		AShareKlineDays: DefaultAShareKlineLen,
+		AShareKlineDays: ShortAShareKlineLen,
 		USRange:         DefaultUSRange,
 		AShareEvaluate: func(item AShareCandidate, bars []Bar, params AShareParams) (map[string]any, string) {
 			return EvaluateAShareChartPattern(item, bars, "ep_htf", params.MinAvgAmount, params.CleanChartFilter)

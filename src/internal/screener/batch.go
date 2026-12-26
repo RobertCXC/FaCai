@@ -153,6 +153,7 @@ func RunAShareBatch(
 	unionItems := make(map[string]AShareCandidate)
 	unionOrder := make([]string, 0)
 	codeToSpecs := make(map[string][]StrategySpec)
+	codeToKlineDays := make(map[string]int)
 	totalPreCandidates := 0
 	today := shanghaiToday()
 
@@ -165,10 +166,17 @@ func RunAShareBatch(
 		cands, preStats := PrefilterAShare(rawRows, perParams, today)
 		preStatsMap[spec.ID] = preStats
 		totalPreCandidates += len(cands)
+		specDays := spec.AShareKlineDays
+		if specDays < 120 {
+			specDays = DefaultAShareKlineLen
+		}
 		for _, item := range cands {
 			if _, exists := unionItems[item.Code]; !exists {
 				unionItems[item.Code] = item
 				unionOrder = append(unionOrder, item.Code)
+				codeToKlineDays[item.Code] = specDays
+			} else if specDays > codeToKlineDays[item.Code] {
+				codeToKlineDays[item.Code] = specDays
 			}
 			codeToSpecs[item.Code] = append(codeToSpecs[item.Code], spec)
 		}
@@ -200,17 +208,6 @@ func RunAShareBatch(
 	uniqueKeptCodes := make(map[string]struct{})
 
 	if totalUnion > 0 {
-		klineDays := DefaultAShareKlineLen
-		for _, spec := range specs {
-			if spec.ID == "weekly_breakout" {
-				klineDays = WeeklyAShareKlineLen
-				break
-			}
-			if spec.AShareKlineDays > klineDays {
-				klineDays = spec.AShareKlineDays
-			}
-		}
-
 		tK := time.Now()
 		type fetchResult struct {
 			item   AShareCandidate
@@ -237,7 +234,11 @@ func RunAShareBatch(
 					if workerCtx.Err() != nil {
 						return
 					}
-					bars, src, fetchErr := provider.FetchAShareDaily(workerCtx, item.Code, klineDays, params.UseProxy)
+					reqDays := codeToKlineDays[item.Code]
+					if reqDays <= 0 {
+						reqDays = DefaultAShareKlineLen
+					}
+					bars, src, fetchErr := provider.FetchAShareDaily(workerCtx, item.Code, reqDays, params.UseProxy)
 					if workerCtx.Err() != nil {
 						return
 					}
@@ -402,10 +403,30 @@ type usStrategyPrep struct {
 	stats      map[string]int
 }
 
+func usRangeRankScreener(rng string) int {
+	switch strings.TrimSpace(rng) {
+	case "6mo":
+		return 135
+	case "1y":
+		return 260
+	case "15mo":
+		return 330
+	case "18mo":
+		return 395
+	case "2y":
+		return 520
+	case "5y":
+		return 1300
+	default:
+		return 395
+	}
+}
+
 // RunUSBatch executes one or more US strategies in a single pass:
-// TradingView snapshots are scanned per strategy, yfinance/Yahoo ticker lists ('.' -> '-')
-// are unioned and deduplicated, and FetchUSDailyBatch is invoked at most ONCE
-// ("2y" if weekly_breakout is included, else "18mo").
+// TradingView snapshots are scanned concurrently per strategy (up to 4 in parallel),
+// yfinance/Yahoo ticker lists ('.' -> '-') are unioned and deduplicated, and
+// FetchUSDailyBatch is invoked grouped by required range (longest first so shorter
+// groups can slice downward from cache).
 func RunUSBatch(
 	ctx context.Context,
 	provider MarketProvider,
@@ -444,18 +465,9 @@ func RunUSBatch(
 		fmt.Sprintf("正在请求 TradingView 美股扫描接口（策略：%s）...", strings.Join(shortNames, " / ")),
 		initStrategyCounts(specs))
 
-	prepMap := make(map[string]*usStrategyPrep, len(specs))
-	unionYFTickers := make([]string, 0)
-	seenYF := make(map[string]bool)
-	totalYFRequests := 0
-	needsChartYF := false
-
-	for idx, spec := range specs {
-		if ctx.Err() != nil {
-			return nil, ErrCancelled
-		}
-		rawRows, scanSource, fetchErr := provider.FetchUSSnapshots(ctx, spec.ID, params.Top)
-		if ctx.Err() != nil {
+	prepareSpec := func(specCtx context.Context, spec StrategySpec) (*usStrategyPrep, error) {
+		rawRows, scanSource, fetchErr := provider.FetchUSSnapshots(specCtx, spec.ID, params.Top)
+		if specCtx.Err() != nil {
 			return nil, ErrCancelled
 		}
 		if fetchErr != nil {
@@ -477,11 +489,10 @@ func RunUSBatch(
 			prep.preList = preList
 			prep.stats = stats
 			if params.UseYFinance && len(preList) > 0 {
-				topBase := params.Top
-				if topBase <= 0 {
-					topBase = DefaultUSTop
+				poolLimit := 250
+				if params.Top > 0 {
+					poolLimit = max(params.Top*5, 140)
 				}
-				poolLimit := max(topBase*8, 250)
 				if len(preList) < poolLimit {
 					poolLimit = len(preList)
 				}
@@ -499,7 +510,6 @@ func RunUSBatch(
 			prep.stats = stats
 
 		case IsChartStrategy(spec.ID):
-			needsChartYF = true
 			pool, stats := PreFilterUSChartPattern(spec.ID, rawRows, params.Top)
 			prep.candidates = pool
 			prep.stats = stats
@@ -512,21 +522,106 @@ func RunUSBatch(
 		default:
 			return nil, fmt.Errorf("策略「%s」暂不支持 %s 市场。", spec.Name, MarketUS)
 		}
+		return prep, nil
+	}
 
+	prepMap := make(map[string]*usStrategyPrep, len(specs))
+	if len(specs) > 1 {
+		type tvResult struct {
+			spec StrategySpec
+			prep *usStrategyPrep
+			err  error
+		}
+		tvCtx, cancelTV := context.WithCancel(ctx)
+		defer cancelTV()
+
+		sem := make(chan struct{}, min(4, len(specs)))
+		resultsCh := make(chan tvResult, len(specs))
+		var wg sync.WaitGroup
+		for _, spec := range specs {
+			wg.Go(func() {
+				select {
+				case sem <- struct{}{}:
+				case <-tvCtx.Done():
+					resultsCh <- tvResult{spec: spec, err: ErrCancelled}
+					return
+				}
+				defer func() { <-sem }()
+				prep, pErr := prepareSpec(tvCtx, spec)
+				resultsCh <- tvResult{spec: spec, prep: prep, err: pErr}
+			})
+		}
+		go func() {
+			wg.Wait()
+			close(resultsCh)
+		}()
+
+		var firstErr error
+		doneTV := 0
+		for res := range resultsCh {
+			if res.err != nil {
+				if firstErr == nil {
+					firstErr = res.err
+					cancelTV()
+				}
+				continue
+			}
+			prepMap[res.spec.ID] = res.prep
+			doneTV++
+			safeBatchEmit(emit, "扫描 TradingView 美股",
+				RoundHalfEven(10.0+30.0*float64(doneTV)/float64(len(specs)), 1),
+				doneTV, len(specs), 0,
+				fmt.Sprintf("策略「%s」TradingView 命中 %d，拉取头部 %d 只。", res.spec.ShortName, res.prep.totalCount, res.prep.rawCount),
+				nil)
+		}
+		wg.Wait()
+		if ctx.Err() != nil {
+			return nil, ErrCancelled
+		}
+		if firstErr != nil {
+			return nil, firstErr
+		}
+	} else {
+		spec := specs[0]
+		prep, pErr := prepareSpec(ctx, spec)
+		if pErr != nil {
+			return nil, pErr
+		}
+		prepMap[spec.ID] = prep
+		safeBatchEmit(emit, "扫描 TradingView 美股", 40.0, 1, 1, 0,
+			fmt.Sprintf("策略「%s」TradingView 命中 %d，拉取头部 %d 只。", spec.ShortName, prep.totalCount, prep.rawCount),
+			nil)
+	}
+
+	unionYFTickers := make([]string, 0)
+	seenYF := make(map[string]bool)
+	tickerRange := make(map[string]string)
+	totalYFRequests := 0
+	needsChartYF := false
+
+	for _, spec := range specs {
+		if IsChartStrategy(spec.ID) {
+			needsChartYF = true
+		}
+		prep := prepMap[spec.ID]
+		specRange := spec.USRange
+		if specRange == "" {
+			specRange = DefaultUSRange
+		}
 		totalYFRequests += len(prep.yfTickers)
 		for _, tk := range prep.yfTickers {
-			if tk != "" && !seenYF[tk] {
+			if tk == "" {
+				continue
+			}
+			if !seenYF[tk] {
 				seenYF[tk] = true
 				unionYFTickers = append(unionYFTickers, tk)
 			}
+			prevRng, ok := tickerRange[tk]
+			if !ok || usRangeRankScreener(specRange) > usRangeRankScreener(prevRng) {
+				tickerRange[tk] = specRange
+			}
 		}
-		prepMap[spec.ID] = prep
-
-		safeBatchEmit(emit, "扫描 TradingView 美股",
-			RoundHalfEven(10.0+30.0*float64(idx+1)/float64(len(specs)), 1),
-			idx+1, len(specs), 0,
-			fmt.Sprintf("策略「%s」TradingView 命中 %d，拉取头部 %d 只。", spec.ShortName, prep.totalCount, prep.rawCount),
-			nil)
 	}
 
 	savedRequests := max(0, totalYFRequests-len(unionYFTickers))
@@ -539,34 +634,48 @@ func RunUSBatch(
 		if ctx.Err() != nil {
 			return nil, ErrCancelled
 		}
-		yfRange := DefaultUSRange
-		for _, spec := range specs {
-			if spec.ID == "weekly_breakout" {
-				yfRange = WeeklyUSRange
-				break
+		tickersByRange := make(map[string][]string)
+		for _, tk := range unionYFTickers {
+			rng := tickerRange[tk]
+			if rng == "" {
+				rng = DefaultUSRange
 			}
-			if spec.USRange == WeeklyUSRange {
-				yfRange = WeeklyUSRange
-			}
+			tickersByRange[rng] = append(tickersByRange[rng], tk)
+		}
+		ranges := make([]string, 0, len(tickersByRange))
+		for rng := range tickersByRange {
+			ranges = append(ranges, rng)
+		}
+		sort.Slice(ranges, func(i, j int) bool {
+			return usRangeRankScreener(ranges[i]) > usRangeRankScreener(ranges[j])
+		})
+		rangeParts := make([]string, len(ranges))
+		for i, rng := range ranges {
+			rangeParts[i] = fmt.Sprintf("%s:%d只", rng, len(tickersByRange[rng]))
 		}
 		savedNote := ""
 		if savedRequests > 0 {
 			savedNote = fmt.Sprintf("（多策略去重节省 %d 次下载）", savedRequests)
 		}
 		safeBatchEmit(emit, "yfinance 历史 K 线校验", 55.0, 0, len(unionYFTickers), 0,
-			fmt.Sprintf("正在统一拉取 %d 只美股近 %s 复权日线%s...", len(unionYFTickers), yfRange, savedNote),
+			fmt.Sprintf("正在按需拉取 %d 只美股复权日线（%s）%s...", len(unionYFTickers), strings.Join(rangeParts, " / "), savedNote),
 			nil)
 
-		var fetchErr error
-		sharedOHLCV, dailySource, fetchErr = provider.FetchUSDailyBatch(ctx, unionYFTickers, yfRange, DefaultWorkers)
-		if ctx.Err() != nil {
-			return nil, ErrCancelled
-		}
-		if fetchErr != nil {
-			return nil, fmt.Errorf("fetch US daily batch: %w", fetchErr)
-		}
-		if sharedOHLCV == nil {
-			sharedOHLCV = map[string][]Bar{}
+		sharedOHLCV = make(map[string][]Bar, len(unionYFTickers))
+		for _, rng := range ranges {
+			part, src, fetchErr := provider.FetchUSDailyBatch(ctx, tickersByRange[rng], rng, DefaultWorkers)
+			if ctx.Err() != nil {
+				return nil, ErrCancelled
+			}
+			if fetchErr != nil {
+				return nil, fmt.Errorf("fetch US daily batch (%s): %w", rng, fetchErr)
+			}
+			for sym, bars := range part {
+				sharedOHLCV[sym] = bars
+			}
+			if src != "" && dailySource == "" {
+				dailySource = src
+			}
 		}
 		if dailySource == "" {
 			dailySource = "yfinance"

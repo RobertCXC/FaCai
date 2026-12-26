@@ -8,6 +8,7 @@ import (
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -267,8 +268,8 @@ func TestAShareSnapshotsFallbackAndEarlyStop(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if txPages.Load() != 2 || len(rows) != tencentRankPageSize+1 {
-		t.Fatalf("expected 2 pages (full scan), got len=%d pages=%d", len(rows), txPages.Load())
+	if txPages.Load() < 2 || txPages.Load() > 7 || len(rows) != tencentRankPageSize+1 {
+		t.Fatalf("expected wave scan including page 2 (201 rows), got len=%d pages=%d", len(rows), txPages.Load())
 	}
 	if !rows[len(rows)-1].IsST {
 		t.Errorf("expected *ST stock to have IsST=true")
@@ -950,13 +951,13 @@ func TestFetchAShareIndexDaily(t *testing.T) {
 		t.Fatalf("unexpected tx index result: src=%s len=%d param=%s", src, len(bars), lastTxParam)
 	}
 
-	// Suffix form 000001.SH also maps to sh000001.
+	// Suffix form 000001.SH also maps to sh000001 and reuses the 40-day cache entry for 20 days.
 	bars, src, err = c.FetchAShareIndexDaily(ctx, "000001.SH", 20, false)
 	if err != nil {
 		t.Fatalf("FetchAShareIndexDaily(000001.SH) failed: %v", err)
 	}
-	if src != "tx" || len(bars) != 2 || !strings.HasPrefix(lastTxParam, "sh000001,") {
-		t.Fatalf("unexpected suffix index result: src=%s len=%d param=%s", src, len(bars), lastTxParam)
+	if src != "cache" || len(bars) != 2 || !strings.HasPrefix(lastTxParam, "sh000001,") {
+		t.Fatalf("unexpected suffix index cache result: src=%s len=%d param=%s", src, len(bars), lastTxParam)
 	}
 
 	// SZ index works too.
@@ -990,5 +991,261 @@ func TestFetchAShareIndexDaily(t *testing.T) {
 		if _, _, err := c.FetchAShareIndexDaily(ctx, bad, 40, false); err == nil {
 			t.Fatalf("expected error for invalid index code %q", bad)
 		}
+	}
+}
+
+func TestFetchUSSnapshotsDoesNotTruncateToTop(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 4, 20, 16, 0, 0, 0, shanghaiLoc)
+
+	var (
+		mu         sync.Mutex
+		seenRanges [][]int
+	)
+	tvSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var payload struct {
+			Range []int `json:"range"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		mu.Lock()
+		seenRanges = append(seenRanges, payload.Range)
+		mu.Unlock()
+		data := make([]map[string]any, 0, 5)
+		for i := range 5 {
+			sym := fmt.Sprintf("STK%d", i+1)
+			row := make([]any, len(tvColumns))
+			row[0] = sym
+			row[1] = sym + " Inc."
+			row[2] = "NASDAQ"
+			row[3] = 50.0
+			row[4] = 1.0
+			data = append(data, map[string]any{"s": "NASDAQ:" + sym, "d": row})
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"totalCount": 100, "data": data})
+	}))
+	defer tvSrv.Close()
+
+	c := newTestClient(Endpoints{TradingViewScanURL: tvSrv.URL}, now, nil)
+
+	// top=2 must NOT truncate the raw candidate pool before downstream strategy filtering.
+	snaps, _, err := c.FetchUSSnapshots(ctx, "vcp", 2)
+	if err != nil {
+		t.Fatalf("FetchUSSnapshots(vcp, 2) failed: %v", err)
+	}
+	if len(snaps) != 5 {
+		t.Fatalf("expected all 5 raw candidates preserved (not truncated to top=2), got %d", len(snaps))
+	}
+	if len(seenRanges) != 1 || seenRanges[0][1] != 300 {
+		t.Fatalf("expected TradingView range [0, 300] for vcp with top=2, got %v", seenRanges)
+	}
+
+	// ep_htf runs concurrently and must keep full 120 / 200 scan limits even when top=30.
+	mu.Lock()
+	seenRanges = nil
+	mu.Unlock()
+	snaps, _, err = c.FetchUSSnapshots(ctx, "ep_htf", 30)
+	if err != nil {
+		t.Fatalf("FetchUSSnapshots(ep_htf, 30) failed: %v", err)
+	}
+	if len(snaps) != 5 {
+		t.Fatalf("expected 5 deduplicated candidates for ep_htf, got %d", len(snaps))
+	}
+	gotLimits := []int{seenRanges[0][1], seenRanges[1][1]}
+	if gotLimits[0] > gotLimits[1] {
+		gotLimits[0], gotLimits[1] = gotLimits[1], gotLimits[0]
+	}
+	if len(seenRanges) != 2 || gotLimits[0] != 120 || gotLimits[1] != 200 {
+		t.Fatalf("expected ep_htf ranges [0,120] and [0,200] with top=30, got %v", seenRanges)
+	}
+}
+
+func TestAShareDailyCacheDownwardSlice(t *testing.T) {
+	ctx := context.Background()
+	afterClose := time.Date(2026, 4, 20, 16, 0, 0, 0, shanghaiLoc)
+
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		rows := make([][]any, 0, 420)
+		base := time.Date(2025, 1, 1, 0, 0, 0, 0, shanghaiLoc)
+		for i := range 420 {
+			d := base.AddDate(0, 0, i).Format("2006-01-02")
+			rows = append(rows, []any{d, "10.0", "10.5", "11.0", "9.8", "1000", map[string]any{}, "1.0", "105.0"})
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"code": 0,
+			"data": map[string]any{
+				"sh600519": map[string]any{"qfqday": rows},
+			},
+		})
+	}))
+	defer srv.Close()
+
+	c := newTestClient(Endpoints{TencentKlineURL: srv.URL}, afterClose, nil)
+
+	b420, src, err := c.FetchAShareDaily(ctx, "600519", 420, false)
+	if err != nil || src != "tx" || len(b420) != 420 {
+		t.Fatalf("initial 420 fetch failed: len=%d src=%q err=%v", len(b420), src, err)
+	}
+	b280, src, err := c.FetchAShareDaily(ctx, "600519", 280, false)
+	if err != nil || src != "cache" || len(b280) != 280 {
+		t.Fatalf("expected 280 served from cache: len=%d src=%q err=%v", len(b280), src, err)
+	}
+	if b280[len(b280)-1].Date != b420[len(b420)-1].Date {
+		t.Fatalf("sliced tail date mismatch: %s vs %s", b280[len(b280)-1].Date, b420[len(b420)-1].Date)
+	}
+	b12, src, err := c.FetchAShareDaily(ctx, "600519", 12, false)
+	if err != nil || src != "cache" || len(b12) != 12 {
+		t.Fatalf("expected 12 served from cache: len=%d src=%q err=%v", len(b12), src, err)
+	}
+	if hits.Load() != 1 {
+		t.Fatalf("expected only 1 HTTP call, got %d", hits.Load())
+	}
+}
+
+func TestUSDailyCacheDownwardSlice(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 4, 20, 16, 0, 0, 0, newYorkLoc)
+
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		n := 500
+		ts := make([]int64, n)
+		o := make([]float64, n)
+		h := make([]float64, n)
+		l := make([]float64, n)
+		cl := make([]float64, n)
+		v := make([]float64, n)
+		base := time.Date(2024, 6, 1, 16, 0, 0, 0, newYorkLoc)
+		for i := range n {
+			ts[i] = base.AddDate(0, 0, i).Unix()
+			o[i], h[i], l[i], cl[i], v[i] = 100, 102, 99, 101, 1000000
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"chart": map[string]any{
+				"result": []map[string]any{{
+					"meta": map[string]any{
+						"symbol":               "CRWD",
+						"shortName":            "CrowdStrike",
+						"exchangeTimezoneName": "America/New_York",
+					},
+					"timestamp": ts,
+					"indicators": map[string]any{
+						"quote": []map[string]any{{
+							"open": o, "high": h, "low": l, "close": cl, "volume": v,
+						}},
+					},
+				}},
+			},
+		})
+	}))
+	defer srv.Close()
+
+	c := newTestClient(Endpoints{YahooChartBaseURL: srv.URL}, now, nil)
+
+	b2y, _, src, err := c.FetchUSDaily(ctx, "CRWD", "2y")
+	if err != nil || src != "yahoo_v8" || len(b2y) != 500 {
+		t.Fatalf("initial 2y fetch failed: len=%d src=%q err=%v", len(b2y), src, err)
+	}
+	b18m, _, src, err := c.FetchUSDaily(ctx, "CRWD", "18mo")
+	if err != nil || src != "yahoo_v8" || len(b18m) != 395 {
+		t.Fatalf("expected 18mo sliced to 395 from cache: len=%d src=%q err=%v", len(b18m), src, err)
+	}
+	if b18m[len(b18m)-1].Date != b2y[len(b2y)-1].Date {
+		t.Fatalf("US sliced tail mismatch: %s vs %s", b18m[len(b18m)-1].Date, b2y[len(b2y)-1].Date)
+	}
+	if hits.Load() != 1 {
+		t.Fatalf("expected only 1 Yahoo HTTP call, got %d", hits.Load())
+	}
+}
+
+func TestBuildTradingViewPayloadPushedFilters(t *testing.T) {
+	hasFilter := func(payload map[string]any, left, op string) (any, bool) {
+		filters, _ := payload["filter"].([]map[string]any)
+		for _, f := range filters {
+			if f["left"] == left && f["operation"] == op {
+				return f["right"], true
+			}
+		}
+		return nil, false
+	}
+
+	pp, err := BuildTradingViewPayload("pocket_pivot", 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	val, ok := hasFilter(pp, "change", "in_range")
+	rng, isSlice := val.([]float64)
+	if !ok || !isSlice || len(rng) != 2 || rng[0] != 1.0 || rng[1] != 15.0 {
+		t.Fatalf("pocket_pivot change filter unexpected: %#v (ok=%v)", val, ok)
+	}
+
+	np, err := BuildTradingViewPayload("n_pullback", 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	val, ok = hasFilter(np, "change", "in_range")
+	rng, isSlice = val.([]float64)
+	if !ok || !isSlice || len(rng) != 2 || rng[0] != -3.0 || rng[1] != 9.0 {
+		t.Fatalf("n_pullback change filter unexpected: %#v (ok=%v)", val, ok)
+	}
+
+	ep, err := BuildTradingViewPayload("ep_htf", 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	val, ok = hasFilter(ep, "change", "greater")
+	if !ok || val != -3.5 {
+		t.Fatalf("ep_htf change filter unexpected: %#v (ok=%v)", val, ok)
+	}
+}
+
+func TestFetchTencentSnapshotsWaveConcurrency(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 4, 20, 16, 0, 0, 0, shanghaiLoc)
+
+	var (
+		mu          sync.Mutex
+		seenOffsets []string
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		offStr := r.URL.Query().Get("offset")
+		off, _ := strconv.Atoi(offStr)
+		mu.Lock()
+		seenOffsets = append(seenOffsets, offStr)
+		mu.Unlock()
+
+		var items []map[string]any
+		switch off {
+		case 0:
+			for i := range 200 {
+				items = append(items, map[string]any{"code": fmt.Sprintf("sh60%04d", i), "name": "股票", "zxj": "10.0", "turnover": "50000"})
+			}
+		case 200:
+			for i := range 200 {
+				items = append(items, map[string]any{"code": fmt.Sprintf("sz00%04d", i), "name": "股票", "zxj": "10.0", "turnover": "40000"})
+			}
+		case 400:
+			// Short page terminates wave iteration.
+			items = append(items, map[string]any{"code": "sz300001", "name": "尾页", "zxj": "10.0", "turnover": "30000"})
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": map[string]any{"rank_list": items}})
+	}))
+	defer srv.Close()
+
+	c := newTestClient(Endpoints{TencentRankURL: srv.URL}, now, nil)
+	snaps, err := c.fetchTencentSnapshots(ctx, 0, false)
+	if err != nil {
+		t.Fatalf("fetchTencentSnapshots failed: %v", err)
+	}
+	if len(snaps) != 401 {
+		t.Fatalf("expected 401 rows across 3 pages, got %d", len(snaps))
+	}
+	if snaps[0].Code != "600000" || snaps[200].Code != "000000" || snaps[400].Code != "300001" {
+		t.Fatalf("expected offset-ordered results, got first=%s mid=%s last=%s", snaps[0].Code, snaps[200].Code, snaps[400].Code)
 	}
 }

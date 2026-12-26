@@ -1,0 +1,101 @@
+[CmdletBinding()]
+param(
+    [switch]$SkipTest,
+    [switch]$SkipServer,
+    [switch]$SkipDesktop,
+    [switch]$Clean
+)
+
+$ErrorActionPreference = "Stop"
+
+$RepoRoot = $PSScriptRoot
+$SrcDir = Join-Path $RepoRoot "src"
+$DesktopDir = Join-Path $SrcDir "cmd\desktop"
+$DesktopExe = Join-Path $DesktopDir "build\bin\GiveMeMoney.exe"
+$ServerBinDir = Join-Path $SrcDir "bin"
+$ServerExe = Join-Path $ServerBinDir "server.exe"
+
+function Assert-Tool {
+    param([string]$Name, [string]$Hint)
+    if (-not (Get-Command $Name -ErrorAction SilentlyContinue)) {
+        throw "Required tool '$Name' not found in PATH. $Hint"
+    }
+}
+
+$sw = [System.Diagnostics.Stopwatch]::StartNew()
+$prevCgo = $env:CGO_ENABLED
+$env:CGO_ENABLED = "0"
+
+try {
+    Assert-Tool -Name "go" -Hint "Install Go 1.26+."
+    if (-not $SkipDesktop) {
+        Assert-Tool -Name "wails" -Hint "Install Wails v2 CLI: go install github.com/wailsapp/wails/v2/cmd/wails@latest"
+    }
+
+    if (-not $SkipTest) {
+        Write-Host "`n==> [1/3] Running Go tests (CGO_ENABLED=0)..." -ForegroundColor Cyan
+        Push-Location $SrcDir
+        try {
+            go test -count=1 ./...
+            if ($LASTEXITCODE -ne 0) {
+                throw "go test failed with exit code $LASTEXITCODE"
+            }
+        } finally {
+            Pop-Location
+        }
+    } else {
+        Write-Host "`n==> [1/3] Skipping Go tests (-SkipTest)." -ForegroundColor Yellow
+    }
+
+    if (-not $SkipDesktop) {
+        Write-Host "`n==> [2/3] Building frontend & Wails desktop app..." -ForegroundColor Cyan
+        Push-Location $DesktopDir
+        try {
+            $wailsArgs = @("build")
+            if ($Clean) {
+                $wailsArgs += "-clean"
+            }
+            & wails @wailsArgs
+            if ($LASTEXITCODE -ne 0) {
+                throw "wails build failed with exit code $LASTEXITCODE"
+            }
+        } finally {
+            Pop-Location
+        }
+    } else {
+        Write-Host "`n==> [2/3] Skipping Wails desktop build (-SkipDesktop)." -ForegroundColor Yellow
+    }
+
+    if (-not $SkipServer) {
+        Write-Host "`n==> [3/3] Building Web server binary (CGO_ENABLED=0)..." -ForegroundColor Cyan
+        if (-not (Test-Path $ServerBinDir)) {
+            New-Item -ItemType Directory -Path $ServerBinDir -Force | Out-Null
+        }
+        Push-Location $SrcDir
+        try {
+            go build -o $ServerExe ./cmd/server
+            if ($LASTEXITCODE -ne 0) {
+                throw "go build ./cmd/server failed with exit code $LASTEXITCODE"
+            }
+        } finally {
+            Pop-Location
+        }
+    } else {
+        Write-Host "`n==> [3/3] Skipping Web server build (-SkipServer)." -ForegroundColor Yellow
+    }
+
+    $sw.Stop()
+    Write-Host "`nBuild succeeded in $([math]::Round($sw.Elapsed.TotalSeconds, 1))s." -ForegroundColor Green
+    if (-not $SkipDesktop -and (Test-Path $DesktopExe)) {
+        Write-Host "  Desktop: $DesktopExe" -ForegroundColor Green
+    }
+    if (-not $SkipServer -and (Test-Path $ServerExe)) {
+        Write-Host "  Server : $ServerExe" -ForegroundColor Green
+    }
+} finally {
+    if ($null -eq $prevCgo) {
+        Remove-Item Env:CGO_ENABLED -ErrorAction SilentlyContinue
+    } else {
+        $env:CGO_ENABLED = $prevCgo
+    }
+}

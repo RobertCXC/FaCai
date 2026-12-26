@@ -13,10 +13,12 @@ const (
 	DefaultMinPrice       = 5.0
 	DefaultAlignDays      = 7
 	DefaultScanLimit      = 800
-	DefaultWorkers        = 8
-	MaxWorkers            = 16
+	DefaultWorkers        = 12
+	MaxWorkers            = 24
 	DefaultUSTop          = 30
 	DefaultAShareKlineLen = 320
+	MidAShareKlineLen     = 280
+	ShortAShareKlineLen   = 260
 	WeeklyAShareKlineLen  = 420
 	DefaultUSRange        = "18mo"
 	WeeklyUSRange         = "2y"

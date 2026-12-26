@@ -496,3 +496,103 @@ func TestWednesdayEdgeCasesAndWorkerClamping(t *testing.T) {
 		t.Fatal("expected default noise keywords when NoiseKeywords is empty")
 	}
 }
+
+func TestRunWednesdayTwoPhasePruningAndHistoryDays(t *testing.T) {
+	// Index ends on Wednesday 2026-12-16 (current Wednesday mode).
+	idxCurrent := makeWedBars(1e11, 1e11, 1e11, 1e6, 1e6, 1e6, 3000, 3010, 3020, 3030)
+
+	const total = 1600
+	snaps := make([]AShareCandidate, 0, total)
+	dailyMap := make(map[string][]Bar, total)
+	for i := range total {
+		code := fmt.Sprintf("60%04d", i)
+		// Top 1400 have Wed turnover=10B and Mon turnover=5B (so Top1000 floor = 5B, cutoff = 4.9B).
+		// Bottom 199 have tiny Wed turnover (0.1B -> pruned).
+		// Rescue stock (i=1599) has Wed=6B (in Phase 2 because < 10B, rescued because > 4.9B) and Mon=5.5B.
+		var monAmt, tueAmt, wedAmt float64
+		if i < 1400 {
+			monAmt = 5e9
+			tueAmt = 5.5e9
+			wedAmt = 10e9
+		} else if i == 1599 {
+			monAmt = 5.5e9
+			tueAmt = 6e9
+			wedAmt = 6e9
+		} else {
+			monAmt = 2e9
+			tueAmt = 2e9
+			wedAmt = 1e8
+		}
+		snaps = append(snaps, AShareCandidate{
+			Code:       code,
+			TXSymbol:   "sh" + code,
+			Name:       "剪枝测试",
+			Board:      "沪主板",
+			AmountYuan: ptrFloat(wedAmt),
+		})
+		dailyMap[code] = makeWedBars(monAmt, tueAmt, wedAmt, 1e6, 1e6, 1e6, 10, 11, 11.5, 12)
+	}
+
+	var mu sync.Mutex
+	seenLimits := map[int]int{}
+	provider := &fakeWednesdayProvider{
+		indexBars:   idxCurrent,
+		snapshots:   snaps,
+		snapshotSrc: "腾讯财经",
+		dailyFn: func(ctx context.Context, code string, limit int, useProxy bool) ([]Bar, string, error) {
+			mu.Lock()
+			seenLimits[limit]++
+			mu.Unlock()
+			return dailyMap[code], "tx", nil
+		},
+	}
+
+	out, err := RunWednesdayScreening(context.Background(), provider, WednesdayParams{Workers: 8}, nil)
+	if err != nil {
+		t.Fatalf("RunWednesdayScreening failed: %v", err)
+	}
+	if seenLimits[WednesdayCurrentKlineDays] == 0 || seenLimits[WednesdayKlineDays] != 0 {
+		t.Fatalf("expected current Wednesday to request %d days, got %v", WednesdayCurrentKlineDays, seenLimits)
+	}
+	pruned, _ := out.Stats["pruned_count"].(int)
+	fetched, _ := out.Stats["kline_fetched"].(int)
+	if pruned != 199 || fetched != 1401 {
+		t.Fatalf("expected pruned=199 fetched=1401, got pruned=%d fetched=%d", pruned, fetched)
+	}
+	// Verify Phase 2 rescued 601599 (monAmt=5e9 > top1000 floor) into overlap_pool.
+	foundRescued := false
+	for _, r := range out.WednesdayPool {
+		if r["code"] == "601599" {
+			foundRescued = true
+			break
+		}
+	}
+	if !foundRescued {
+		t.Fatal("expected Phase 2 rescued code 601599 in wednesday_pool")
+	}
+
+	// Historical week (index extends past Wednesday to Friday 2026-12-25) must use 20 days and skip pruning.
+	idxHist := append(append([]Bar{}, idxCurrent...), Bar{Date: "2026-12-25", Open: 3030, High: 3050, Low: 3020, Close: 3040, Volume: 1e6, Amount: 1e11})
+	histLimits := map[int]int{}
+	histProvider := &fakeWednesdayProvider{
+		indexBars:   idxHist,
+		snapshots:   snaps,
+		snapshotSrc: "腾讯财经",
+		dailyFn: func(ctx context.Context, code string, limit int, useProxy bool) ([]Bar, string, error) {
+			mu.Lock()
+			histLimits[limit]++
+			mu.Unlock()
+			return dailyMap[code], "tx", nil
+		},
+	}
+	histOut, err := RunWednesdayScreening(context.Background(), histProvider, WednesdayParams{Workers: 8, WeekMonday: "2026-12-21"}, nil)
+	if err != nil {
+		t.Fatalf("historical RunWednesdayScreening failed: %v", err)
+	}
+	if histLimits[WednesdayKlineDays] != total {
+		t.Fatalf("expected historical week to fetch all %d stocks with %d days, got %v", total, WednesdayKlineDays, histLimits)
+	}
+	if histOut.Stats["pruned_count"] != 0 {
+		t.Fatalf("expected historical pruned_count=0, got %v", histOut.Stats["pruned_count"])
+	}
+}

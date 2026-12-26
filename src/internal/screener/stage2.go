@@ -127,13 +127,13 @@ func PrefilterAShare(rows []AShareCandidate, params AShareParams, today time.Tim
 		crashLimit := -2.0
 		switch strategy {
 		case "n_pullback":
-			crashLimit = -5.5
-		case "vcp", "ep_htf":
+			crashLimit = -3.0
+		case "vcp":
 			crashLimit = -4.5
-		case "weekly_breakout":
+		case "ep_htf", "weekly_breakout":
 			crashLimit = -3.5
 		case "pocket_pivot":
-			crashLimit = 0.2
+			crashLimit = 1.0
 		case "stage2":
 			crashLimit = -3.0
 		}
@@ -154,7 +154,8 @@ func PrefilterAShare(rows []AShareCandidate, params AShareParams, today time.Tim
 				continue
 			}
 		case "livermore":
-			if validPtrFloat(row.VolRatio) && *row.VolRatio < 1.5 {
+			if (validPtrFloat(row.VolRatio) && *row.VolRatio < 1.5) ||
+				(validPtrFloat(row.Perf60D) && *row.Perf60D < -15.0) {
 				stats["drop_momentum"]++
 				continue
 			}
@@ -165,7 +166,10 @@ func PrefilterAShare(rows []AShareCandidate, params AShareParams, today time.Tim
 				continue
 			}
 		case "pocket_pivot":
-			if chgF > 13.0 || (validPtrFloat(row.VolRatio) && *row.VolRatio < 0.75) {
+			if chgF > 12.0 ||
+				(validPtrFloat(row.VolRatio) && *row.VolRatio < 0.75) ||
+				(validPtrFloat(row.Perf60D) && *row.Perf60D < -20.0) ||
+				(validPtrFloat(row.Perf52W) && *row.Perf52W < -25.0) {
 				stats["drop_momentum"]++
 				continue
 			}
@@ -175,7 +179,11 @@ func PrefilterAShare(rows []AShareCandidate, params AShareParams, today time.Tim
 				continue
 			}
 		case "ep_htf":
-			if chgF < 4.0 && validPtrFloat(row.Perf60D) && *row.Perf60D < 5.0 {
+			if chgF < 6.5 && validPtrFloat(row.Perf60D) && *row.Perf60D < 5.0 {
+				stats["drop_momentum"]++
+				continue
+			}
+			if chgF >= 6.5 && validPtrFloat(row.VolRatio) && *row.VolRatio < 1.2 {
 				stats["drop_momentum"]++
 				continue
 			}

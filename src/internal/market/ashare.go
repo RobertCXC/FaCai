@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -204,76 +205,70 @@ type tencentRankItem struct {
 	State    string    `json:"state"`
 }
 
+const (
+	tencentKlineTimeout    = 5 * time.Second
+	tencentKlineMaxRetries = 2
+	tencentKlineBackoff    = 150 * time.Millisecond
+)
+
+func (c *Client) fetchTencentRankPage(ctx context.Context, httpClient *http.Client, offset int) ([]tencentRankItem, error) {
+	q := url.Values{}
+	q.Set("_appver", "11.17.0")
+	q.Set("board_code", "aStock")
+	q.Set("sort_type", "turnover")
+	q.Set("direct", "down")
+	q.Set("offset", strconv.Itoa(offset))
+	q.Set("count", strconv.Itoa(tencentRankPageSize))
+	reqURL := c.endpoints.TencentRankURL + "?" + q.Encode()
+
+	var lastErr error
+	for attempt := 0; attempt < 3; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, reqURL, nil)
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("User-Agent", DefaultUserAgent)
+		req.Header.Set("Referer", tencentSnapshotReferer)
+
+		resp, err := httpClient.Do(req)
+		if err != nil {
+			lastErr = err
+		} else if resp.StatusCode == http.StatusOK {
+			var payload tencentRankResp
+			decErr := json.NewDecoder(resp.Body).Decode(&payload)
+			_ = resp.Body.Close()
+			if decErr == nil && payload.Code.Valid && payload.Code.Val == 0 {
+				return payload.Data.RankList, nil
+			}
+			if decErr != nil {
+				lastErr = decErr
+			} else {
+				lastErr = fmt.Errorf("tencent rank code=%d", payload.Code.Val)
+			}
+		} else {
+			_ = resp.Body.Close()
+			lastErr = fmt.Errorf("tencent rank HTTP %d", resp.StatusCode)
+		}
+
+		if attempt < 2 {
+			if err := c.sleepFn(ctx, time.Duration(200*(attempt+1))*time.Millisecond); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return nil, fmt.Errorf("腾讯行情排行接口不可用（offset=%d）: %w", offset, lastErr)
+}
+
 func (c *Client) fetchTencentSnapshots(ctx context.Context, minDayAmountYuan float64, useProxy bool) ([]AShareSnapshot, error) {
 	httpClient := c.ashareHTTP(useProxy)
 	rows := make([]AShareSnapshot, 0)
 	seen := make(map[string]struct{})
 	minTurnoverWan := minDayAmountYuan / 1e4
 
-	for offset := 0; offset < tencentRankMaxOffset; offset += tencentRankPageSize {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		q := url.Values{}
-		q.Set("_appver", "11.17.0")
-		q.Set("board_code", "aStock")
-		q.Set("sort_type", "turnover")
-		q.Set("direct", "down")
-		q.Set("offset", strconv.Itoa(offset))
-		q.Set("count", strconv.Itoa(tencentRankPageSize))
-		reqURL := c.endpoints.TencentRankURL + "?" + q.Encode()
-
-		var rankList []tencentRankItem
-		var gotPage bool
-		var lastErr error
-		for attempt := 0; attempt < 3; attempt++ {
-			req, err := http.NewRequestWithContext(ctx, http.MethodGet, reqURL, nil)
-			if err != nil {
-				return nil, err
-			}
-			req.Header.Set("User-Agent", DefaultUserAgent)
-			req.Header.Set("Referer", tencentSnapshotReferer)
-
-			resp, err := httpClient.Do(req)
-			if err != nil {
-				lastErr = err
-			} else {
-				if resp.StatusCode == http.StatusOK {
-					var payload tencentRankResp
-					decErr := json.NewDecoder(resp.Body).Decode(&payload)
-					_ = resp.Body.Close()
-					if decErr == nil && payload.Code.Valid && payload.Code.Val == 0 {
-						rankList = payload.Data.RankList
-						gotPage = true
-						break
-					}
-					if decErr != nil {
-						lastErr = decErr
-					} else {
-						lastErr = fmt.Errorf("tencent rank code=%d", payload.Code.Val)
-					}
-				} else {
-					_ = resp.Body.Close()
-					lastErr = fmt.Errorf("tencent rank HTTP %d", resp.StatusCode)
-				}
-			}
-			if attempt < 2 {
-				if err := c.sleepFn(ctx, time.Duration(250*(attempt+1))*time.Millisecond); err != nil {
-					return nil, err
-				}
-			}
-		}
-
-		if !gotPage {
-			if offset == 0 {
-				return nil, fmt.Errorf("腾讯行情排行接口不可用: %w", lastErr)
-			}
-			break
-		}
-		if len(rankList) == 0 {
-			break
-		}
-
+	appendPage := func(rankList []tencentRankItem) bool {
 		for _, item := range rankList {
 			rawCode := strings.ToLower(strings.TrimSpace(item.Code))
 			if len(rawCode) != 8 || (!strings.HasPrefix(rawCode, "sh") && !strings.HasPrefix(rawCode, "sz")) {
@@ -319,16 +314,63 @@ func (c *Client) fetchTencentSnapshots(ctx context.Context, minDayAmountYuan flo
 				IsST:         IsSTAShareName(name),
 			})
 		}
-
-		last := rankList[len(rankList)-1]
-		if minTurnoverWan > 0 && last.Turnover.Valid && last.Turnover.Val < minTurnoverWan {
-			break
-		}
 		if len(rankList) < tencentRankPageSize {
-			break
+			return true
 		}
-		if err := c.sleepFn(ctx, 50*time.Millisecond); err != nil {
+		if minTurnoverWan > 0 {
+			last := rankList[len(rankList)-1]
+			if last.Turnover.Valid && last.Turnover.Val < minTurnoverWan {
+				return true
+			}
+		}
+		return false
+	}
+
+	firstPage, err := c.fetchTencentRankPage(ctx, httpClient, 0)
+	if err != nil {
+		return nil, err
+	}
+	if len(firstPage) == 0 || appendPage(firstPage) {
+		return rows, nil
+	}
+
+	waveSize := 6
+	if minTurnoverWan > 0 {
+		waveSize = 4
+	}
+	type pageResult struct {
+		items []tencentRankItem
+		err   error
+	}
+	for startOffset := tencentRankPageSize; startOffset < tencentRankMaxOffset; startOffset += waveSize * tencentRankPageSize {
+		if err := ctx.Err(); err != nil {
 			return nil, err
+		}
+		batchOffsets := make([]int, 0, waveSize)
+		for off := startOffset; off < tencentRankMaxOffset && len(batchOffsets) < waveSize; off += tencentRankPageSize {
+			batchOffsets = append(batchOffsets, off)
+		}
+		results := make([]pageResult, len(batchOffsets))
+		var wg sync.WaitGroup
+		for i, off := range batchOffsets {
+			wg.Go(func() {
+				items, pageErr := c.fetchTencentRankPage(ctx, httpClient, off)
+				results[i] = pageResult{items: items, err: pageErr}
+			})
+		}
+		wg.Wait()
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		shouldStop := false
+		for _, res := range results {
+			if res.err != nil || len(res.items) == 0 || appendPage(res.items) {
+				shouldStop = true
+				break
+			}
+		}
+		if shouldStop {
+			break
 		}
 	}
 	return rows, nil
@@ -672,15 +714,26 @@ func (c *Client) fetchAShareDailyBySymbol(ctx context.Context, txSymbol, emSecID
 	if limit <= 0 {
 		limit = DefaultAShareKlineDays
 	}
-	cacheKey := fmt.Sprintf("%s:%d", txSymbol, limit)
 	now := c.now()
-	if cached, ok := c.ashareDailyCache.Get(cacheKey, now); ok && len(cached.bars) > 0 {
-		return cloneBars(cached.bars), "cache", nil
+	if cached, ok := c.ashareDailyCache.Get(txSymbol, now); ok && len(cached.bars) > 0 && cached.days >= limit {
+		bars := cached.bars
+		if len(bars) > limit {
+			bars = bars[len(bars)-limit:]
+		}
+		return cloneBars(bars), "cache", nil
+	}
+
+	setCache := func(bars []Bar, source string) {
+		cloned := cloneBars(bars)
+		if prev, ok := c.ashareDailyCache.Get(txSymbol, now); ok && prev.days > limit && len(prev.bars) >= len(cloned) {
+			return
+		}
+		c.ashareDailyCache.Set(txSymbol, cachedBars{days: limit, bars: cloned, source: source}, now)
 	}
 
 	bars, txErr := c.fetchAShareDailyTencent(ctx, txSymbol, limit, useProxy)
 	if txErr == nil && len(bars) > 0 {
-		c.ashareDailyCache.Set(cacheKey, cachedBars{bars: cloneBars(bars), source: "tx"}, now)
+		setCache(bars, "tx")
 		return cloneBars(bars), "tx", nil
 	}
 	if ctx.Err() != nil {
@@ -689,7 +742,7 @@ func (c *Client) fetchAShareDailyBySymbol(ctx context.Context, txSymbol, emSecID
 
 	bars, emErr := c.fetchAShareDailyEastmoney(ctx, emSecID, limit, useProxy)
 	if emErr == nil && len(bars) > 0 {
-		c.ashareDailyCache.Set(cacheKey, cachedBars{bars: cloneBars(bars), source: "em"}, now)
+		setCache(bars, "em")
 		return cloneBars(bars), "em", nil
 	}
 	if ctx.Err() != nil {
@@ -718,12 +771,14 @@ func (c *Client) fetchAShareDailyTencent(ctx context.Context, txSymbol string, d
 	reqURL := c.endpoints.TencentKlineURL + "?" + q.Encode()
 
 	var lastErr error
-	for attempt := 0; attempt < 3; attempt++ {
+	for attempt := 0; attempt < tencentKlineMaxRetries; attempt++ {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, reqURL, nil)
+		reqCtx, cancel := context.WithTimeout(ctx, tencentKlineTimeout)
+		req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, reqURL, nil)
 		if err != nil {
+			cancel()
 			return nil, err
 		}
 		req.Header.Set("User-Agent", DefaultUserAgent)
@@ -731,12 +786,14 @@ func (c *Client) fetchAShareDailyTencent(ctx context.Context, txSymbol string, d
 
 		resp, err := httpClient.Do(req)
 		if err != nil {
+			cancel()
 			lastErr = err
 		} else {
 			if resp.StatusCode == http.StatusOK {
 				var body tencentKlineResp
 				decErr := json.NewDecoder(resp.Body).Decode(&body)
 				_ = resp.Body.Close()
+				cancel()
 				if decErr != nil {
 					lastErr = decErr
 				} else if !body.Code.Valid || body.Code.Val != 0 {
@@ -761,12 +818,13 @@ func (c *Client) fetchAShareDailyTencent(ctx context.Context, txSymbol string, d
 				}
 			} else {
 				_ = resp.Body.Close()
+				cancel()
 				lastErr = fmt.Errorf("tencent kline HTTP %d", resp.StatusCode)
 			}
 		}
 
-		if attempt < 2 {
-			if err := c.sleepFn(ctx, time.Duration(300*(attempt+1))*time.Millisecond); err != nil {
+		if attempt < tencentKlineMaxRetries-1 {
+			if err := c.sleepFn(ctx, time.Duration(attempt+1)*tencentKlineBackoff); err != nil {
 				return nil, err
 			}
 		}

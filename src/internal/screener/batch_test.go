@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -14,10 +15,11 @@ import (
 type spyBatchProvider struct {
 	mu sync.Mutex
 
-	ashareSnapCalls  int
-	ashareDailyCalls map[string]int
-	ashareDailyLimit []int
-	ashareSnaps      []AShareCandidate
+	ashareSnapCalls   int
+	ashareDailyCalls  map[string]int
+	ashareDailyLimit  []int
+	ashareLimitByCode map[string]int
+	ashareSnaps       []AShareCandidate
 	ashareDaily      map[string][]Bar
 	ashareDelay      time.Duration
 
@@ -55,8 +57,12 @@ func (s *spyBatchProvider) FetchAShareDaily(ctx context.Context, code string, li
 	if s.ashareDailyCalls == nil {
 		s.ashareDailyCalls = map[string]int{}
 	}
+	if s.ashareLimitByCode == nil {
+		s.ashareLimitByCode = map[string]int{}
+	}
 	s.ashareDailyCalls[code]++
 	s.ashareDailyLimit = append(s.ashareDailyLimit, limit)
+	s.ashareLimitByCode[code] = limit
 	s.mu.Unlock()
 
 	bars, ok := s.ashareDaily[code]
@@ -232,14 +238,14 @@ func TestRunAShareBatchDedupAllChartStrategiesAndWeeklyLen(t *testing.T) {
 		}
 	}
 
-	// Verify 320 bars when weekly_breakout is NOT included
-	spy320 := &spyBatchProvider{ashareSnaps: snaps, ashareDaily: klineMap}
-	if _, err := RunAShareBatch(context.Background(), spy320, []string{"vcp", "pocket_pivot"}, params, nil); err != nil {
+	// Verify MidAShareKlineLen (280) bars when weekly_breakout is NOT included
+	spy280 := &spyBatchProvider{ashareSnaps: snaps, ashareDaily: klineMap}
+	if _, err := RunAShareBatch(context.Background(), spy280, []string{"vcp", "pocket_pivot"}, params, nil); err != nil {
 		t.Fatalf("RunAShareBatch(vcp,pocket_pivot) failed: %v", err)
 	}
-	for _, lim := range spy320.ashareDailyLimit {
-		if lim != DefaultAShareKlineLen {
-			t.Errorf("expected kline limit %d without weekly_breakout, got %d", DefaultAShareKlineLen, lim)
+	for _, lim := range spy280.ashareDailyLimit {
+		if lim != MidAShareKlineLen {
+			t.Errorf("expected kline limit %d without weekly_breakout, got %d", MidAShareKlineLen, lim)
 		}
 	}
 
@@ -374,4 +380,132 @@ func TestBatchCancellation(t *testing.T) {
 	if _, err := RunUSBatch(usCtx, usSpy, []string{"vcp"}, DefaultUSParams(), nil); !errors.Is(err, ErrCancelled) {
 		t.Fatalf("expected ErrCancelled for US batch cancel, got %v", err)
 	}
+}
+
+func TestRunAShareBatchPerStockKlineDays(t *testing.T) {
+	series := loadSeriesFromGolden(t, "chart_patterns_ashare.json")
+	barsNP := series["np_cn_limit_up"]
+	barsWK := series["wk_breakout_mid2"]
+
+	// 000010: passes n_pullback (-1.5%) and weekly_breakout -> max(260, 420) = 420
+	// 000011: passes n_pullback only (perf52w=105 > 95 rejected by weekly_breakout) -> 260
+	// 000012: passes weekly_breakout only (chg=-3.2% rejected by n_pullback -3.0%) -> 420
+	snapBoth := makeAShareSnapFromBars("000010", "共有股", barsWK, -1.5, 1.8, 12.0, 20.0)
+	snapNPOnly := makeAShareSnapFromBars("000011", "二波独享", barsNP, 1.0, 1.2, 12.0, 120.0)
+	snapWKOnly := makeAShareSnapFromBars("000012", "周线独享", barsWK, -3.2, 1.8, 12.0, 20.0)
+
+	spy := &spyBatchProvider{
+		ashareSnaps: []AShareCandidate{snapBoth, snapNPOnly, snapWKOnly},
+		ashareDaily: map[string][]Bar{"000010": barsWK, "000011": barsNP, "000012": barsWK},
+	}
+	params := DefaultAShareParams()
+	params.Workers = 2
+	if _, err := RunAShareBatch(context.Background(), spy, []string{"n_pullback", "weekly_breakout"}, params, nil); err != nil {
+		t.Fatalf("RunAShareBatch failed: %v", err)
+	}
+	if got := spy.ashareLimitByCode["000010"]; got != WeeklyAShareKlineLen {
+		t.Errorf("shared stock limit=%d, want %d", got, WeeklyAShareKlineLen)
+	}
+	if got := spy.ashareLimitByCode["000011"]; got != ShortAShareKlineLen {
+		t.Errorf("n_pullback-only stock limit=%d, want %d", got, ShortAShareKlineLen)
+	}
+	if got := spy.ashareLimitByCode["000012"]; got != WeeklyAShareKlineLen {
+		t.Errorf("weekly_breakout-only stock limit=%d, want %d", got, WeeklyAShareKlineLen)
+	}
+}
+
+func TestRunUSBatchGroupedRangesAndVCPPrefilter(t *testing.T) {
+	spy := &spyBatchProvider{
+		usSnaps: map[string][]USCandidate{
+			"vcp": {
+				{
+					Symbol: "GOODVCP", Name: "Good VCP", Exchange: "NASDAQ",
+					Close: ptrFloat(100), ChangePct: ptrFloat(1.5),
+					High52W: ptrFloat(105), Low52W: ptrFloat(60),
+					SMA50: ptrFloat(95), SMA150: ptrFloat(85), SMA200: ptrFloat(75),
+				},
+				{
+					// Should be dropped by SMA alignment check (SMA50 < SMA150).
+					Symbol: "BADVCP", Name: "Bad VCP", Exchange: "NASDAQ",
+					Close: ptrFloat(100), ChangePct: ptrFloat(1.5),
+					High52W: ptrFloat(105), Low52W: ptrFloat(60),
+					SMA50: ptrFloat(80), SMA150: ptrFloat(85), SMA200: ptrFloat(75),
+				},
+			},
+			"weekly_breakout": {
+				{
+					Symbol: "WKONLY", Name: "Weekly Only", Exchange: "NYSE",
+					Close: ptrFloat(50), ChangePct: ptrFloat(2.0),
+					High52W: ptrFloat(52), Low52W: ptrFloat(30),
+				},
+			},
+		},
+		usDaily: map[string][]Bar{},
+	}
+	params := DefaultUSParams()
+	params.Top = 30
+	if _, err := RunUSBatch(context.Background(), spy, []string{"vcp", "weekly_breakout"}, params, nil); err != nil {
+		t.Fatalf("RunUSBatch failed: %v", err)
+	}
+	if spy.usBatchCalls != 2 {
+		t.Fatalf("expected 2 grouped FetchUSDailyBatch calls (2y then 18mo), got %d (%v)", spy.usBatchCalls, spy.usBatchRange)
+	}
+	if spy.usBatchRange[0] != WeeklyUSRange || spy.usBatchRange[1] != DefaultUSRange {
+		t.Fatalf("expected ranges [2y 18mo], got %v", spy.usBatchRange)
+	}
+	pool, stats := PreFilterUSChartPattern("vcp", spy.usSnaps["vcp"], 30)
+	if len(pool) != 1 || pool[0]["symbol"] != "GOODVCP" || stats["drop_pre_filter"] != 1 {
+		t.Fatalf("expected BADVCP dropped by SMA prefilter: pool=%v stats=%v", pool, stats)
+	}
+}
+
+func TestPrefilterAShareTightenedThresholds(t *testing.T) {
+	today := time.Date(2026, 12, 26, 0, 0, 0, 0, time.UTC)
+	mk := func(code string, chg, vr, p60, p52 float64) AShareCandidate {
+		return AShareCandidate{
+			Code: code, Name: "测试股", Board: "沪主板",
+			Close: ptrFloat(20), ChangePct: ptrFloat(chg),
+			AmountYuan: ptrFloat(5e8), MCapYuan: ptrFloat(200e8),
+			VolumeHand: ptrFloat(1e5), VolRatio: ptrFloat(vr),
+			Perf60D: ptrFloat(p60), Perf52W: ptrFloat(p52),
+			ListDate: ptrInt(20160101),
+		}
+	}
+
+	rows := []AShareCandidate{
+		mk("600001", -3.2, 1.0, 10, 20),  // n_pullback drop (<-3.0)
+		mk("600002", -2.5, 1.0, 10, 20),  // n_pullback keep
+		mk("600003", 0.5, 2.0, 10, 20),   // pocket_pivot drop (<1.0)
+		mk("600004", 2.0, 1.0, -25, 20),  // pocket_pivot drop (perf60<-20)
+		mk("600005", 2.0, 1.0, 10, 20),   // pocket_pivot keep
+		mk("600006", 5.0, 2.0, 2.0, 20),  // ep_htf drop (chg<6.5 && perf60<5)
+		mk("600007", 7.0, 1.0, 20, 20),   // ep_htf drop (chg>=6.5 && vr<1.2)
+		mk("600008", 7.0, 1.5, 20, 20),   // ep_htf keep
+		mk("600009", 1.0, 2.0, -20, 10),  // livermore drop (perf60<-15)
+		mk("600010", 1.0, 2.0, 5.0, 10),  // livermore keep
+	}
+
+	check := func(strat string, wantCodes ...string) {
+		p := DefaultAShareParams()
+		p.Strategy = strat
+		cands, _ := PrefilterAShare(rows, p, today)
+		got := make(map[string]bool, len(cands))
+		for _, c := range cands {
+			got[c.Code] = true
+		}
+		for _, code := range wantCodes {
+			if strings.HasPrefix(code, "!") {
+				if got[code[1:]] {
+					t.Errorf("%s: expected %s filtered out", strat, code[1:])
+				}
+			} else if !got[code] {
+				t.Errorf("%s: expected %s kept", strat, code)
+			}
+		}
+	}
+
+	check("n_pullback", "!600001", "600002")
+	check("pocket_pivot", "!600003", "!600004", "600005")
+	check("ep_htf", "!600006", "!600007", "600008")
+	check("livermore", "!600009", "600010")
 }

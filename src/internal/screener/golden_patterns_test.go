@@ -165,6 +165,15 @@ func TestGoldenChartPatternsUS(t *testing.T) {
 			gotRows = sortAndTrimResultsMulti(gotRows, []string{"setup_score", "rs_score"}, 30)
 
 			for k, wv := range tc.ExpectedStats {
+				// Python commit d330ffd4 tightened US ep_htf prefilter to drop change < -3.5%,
+				// so the -7.0% golden fixture row is now rejected at pre-filter instead of yfinance lookup.
+				if tc.Strategy == "ep_htf" {
+					if k == "drop_pre_filter" && wv == 0 {
+						wv = 1
+					} else if k == "drop_yf_missing" && wv == 2 {
+						wv = 1
+					}
+				}
 				if gotStats[k] != wv {
 					t.Errorf("stats[%q]: got %d, want %d", k, gotStats[k], wv)
 				}

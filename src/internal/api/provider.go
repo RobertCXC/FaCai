@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"fmt"
+	"math"
 	"strings"
 
 	"github.com/RobertCXC/FaCai/src/internal/market"
@@ -23,8 +24,12 @@ func newMarketProvider(client *market.Client) screener.MarketProvider {
 }
 
 func (p *marketProvider) FetchAShareSnapshots(ctx context.Context, minAvgAmountYi float64, useProxy bool) ([]screener.AShareCandidate, string, error) {
+	// Relax snapshot early-stop to 30% of target 20d avg amount (min 0.2 yi = 2000 wan),
+	// matching screener.PrefilterAShare and ashare_screener.py so low-volume pullback/VCP/HTF
+	// consolidation days are not dropped before 20d avg amount verification.
+	earlyStopYi := math.Max(0.2, minAvgAmountYi*0.30)
 	rows, src, err := p.client.FetchAShareSnapshots(ctx, market.AShareSnapshotOptions{
-		EarlyStopMinAmountYi: minAvgAmountYi,
+		EarlyStopMinAmountYi: earlyStopYi,
 		UseProxy:             useProxy,
 	})
 	if err != nil {

@@ -1160,13 +1160,23 @@ func PreFilterUSChartPattern(strategy string, rows []USCandidate, top int) ([]ma
 				stats["drop_pre_filter"]++
 				continue
 			}
+			if validPtrFloat(r.SMA50) && validPtrFloat(r.SMA150) && validPtrFloat(r.SMA200) &&
+				!(closeF >= *r.SMA50*0.985 && *r.SMA50 > *r.SMA150 && *r.SMA150 > *r.SMA200) {
+				stats["drop_pre_filter"]++
+				continue
+			}
 		case "pocket_pivot":
-			if changeF < 0.8 || changeF > 16.0 {
+			if changeF < 1.0 || changeF > 15.0 {
 				stats["drop_pre_filter"]++
 				continue
 			}
 		case "n_pullback":
-			if changeF < -5.5 || changeF > 9.0 {
+			if changeF < -3.0 || changeF > 9.0 {
+				stats["drop_pre_filter"]++
+				continue
+			}
+		case "ep_htf":
+			if changeF < -3.5 {
 				stats["drop_pre_filter"]++
 				continue
 			}
@@ -1188,11 +1198,10 @@ func PreFilterUSChartPattern(strategy string, rows []USCandidate, top int) ([]ma
 		}))
 	}
 
-	topBase := top
-	if topBase <= 0 {
-		topBase = DefaultUSTop
+	poolLimit := 220
+	if top > 0 {
+		poolLimit = max(top*5, 120)
 	}
-	poolLimit := max(topBase*8, 220)
 	if len(preFiltered) > poolLimit {
 		preFiltered = preFiltered[:poolLimit]
 	}

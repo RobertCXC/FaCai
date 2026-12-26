@@ -11,14 +11,17 @@ import (
 
 // Wednesday ("周三见") A-share turnover amount breakout screening constants.
 const (
-	WednesdayIndexCode       = "sh000001"
-	WednesdayIndexDays       = 40
-	WednesdayKlineDays       = 20
-	WednesdayTopN            = 1000
-	WednesdayDefaultWorkers  = 24
-	WednesdayMaxWorkers      = 32
-	WednesdayMaxCoreThemes   = 2
-	WednesdayThemeMaxWorkers = 16
+	WednesdayIndexCode           = "sh000001"
+	WednesdayIndexDays           = 40
+	WednesdayKlineDays           = 20
+	WednesdayCurrentKlineDays    = 12
+	WednesdayPrunePhase1Size     = 1400
+	WednesdayPruneMinUniverse    = 1500
+	WednesdayTopN                = 1000
+	WednesdayDefaultWorkers      = 24
+	WednesdayMaxWorkers          = 32
+	WednesdayMaxCoreThemes       = 2
+	WednesdayThemeMaxWorkers     = 16
 )
 
 // DefaultWednesdayNoiseKeywords mirrors wednesday_service.py _THEME_NOISE_SUBSTRINGS.
@@ -231,13 +234,11 @@ type wednesdayWeekEntry struct {
 	wedDate string
 }
 
-// resolveWednesdayWeek anchors Mon/Tue/Wed trading dates on sh000001 index bars.
-// Only ISO calendar weeks that actually contain Monday, Tuesday, and Wednesday
-// trading sessions are retained so holiday weeks are skipped rather than mislabeling
-// Tuesday/Thursday sessions.
-func resolveWednesdayWeek(bars []Bar, requestedMonday string) (monDate, tueDate, wedDate string, availableWeeks []map[string]any, err error) {
+// resolveWednesdayWeekContext anchors Mon/Tue/Wed trading dates on sh000001 index bars
+// and also returns the latest trading date in the calendar.
+func resolveWednesdayWeekContext(bars []Bar, requestedMonday string) (monDate, tueDate, wedDate string, availableWeeks []map[string]any, latestMarketDate string, err error) {
 	if len(bars) == 0 {
-		return "", "", "", nil, fmt.Errorf("无法获取上证指数交易日历，请检查网络连接。")
+		return "", "", "", nil, "", fmt.Errorf("无法获取上证指数交易日历，请检查网络连接。")
 	}
 
 	seen := make(map[string]struct{}, len(bars))
@@ -258,6 +259,9 @@ func resolveWednesdayWeek(bars []Bar, requestedMonday string) (monDate, tueDate,
 		dates = append(dates, dStr)
 	}
 	sort.Strings(dates)
+	if len(dates) > 0 {
+		latestMarketDate = dates[len(dates)-1]
+	}
 
 	weeks := make(map[wednesdayWeekKey]*wednesdayWeekEntry)
 	for _, dStr := range dates {
@@ -296,7 +300,7 @@ func resolveWednesdayWeek(bars []Bar, requestedMonday string) (monDate, tueDate,
 	})
 
 	if len(complete) == 0 {
-		return "", "", "", nil, fmt.Errorf("近期交易日历中暂无包含完整周一至周三的交易周。")
+		return "", "", "", nil, "", fmt.Errorf("近期交易日历中暂无包含完整周一至周三的交易周。")
 	}
 
 	availableWeeks = make([]map[string]any, 0, len(complete))
@@ -322,11 +326,20 @@ func resolveWednesdayWeek(bars []Bar, requestedMonday string) (monDate, tueDate,
 			}
 		}
 		if !found {
-			return "", "", "", nil, fmt.Errorf("未找到基准日为 %s 的完整周（需包含周一至周三交易日）。", req)
+			return "", "", "", nil, "", fmt.Errorf("未找到基准日为 %s 的完整周（需包含周一至周三交易日）。", req)
 		}
 	}
 
-	return target.monDate, target.tueDate, target.wedDate, availableWeeks, nil
+	return target.monDate, target.tueDate, target.wedDate, availableWeeks, latestMarketDate, nil
+}
+
+// resolveWednesdayWeek anchors Mon/Tue/Wed trading dates on sh000001 index bars.
+// Only ISO calendar weeks that actually contain Monday, Tuesday, and Wednesday
+// trading sessions are retained so holiday weeks are skipped rather than mislabeling
+// Tuesday/Thursday sessions.
+func resolveWednesdayWeek(bars []Bar, requestedMonday string) (monDate, tueDate, wedDate string, availableWeeks []map[string]any, err error) {
+	monDate, tueDate, wedDate, availableWeeks, _, err = resolveWednesdayWeekContext(bars, requestedMonday)
+	return monDate, tueDate, wedDate, availableWeeks, err
 }
 
 func isAllowedWednesdayBoard(board string) bool {
@@ -695,7 +708,7 @@ func RunWednesdayScreening(
 		return nil, fmt.Errorf("获取上证指数交易日历失败: %w", err)
 	}
 
-	monDate, tueDate, wedDate, availableWeeks, err := resolveWednesdayWeek(idxBars, params.WeekMonday)
+	monDate, tueDate, wedDate, availableWeeks, latestMarketDate, err := resolveWednesdayWeekContext(idxBars, params.WeekMonday)
 	if err != nil {
 		return nil, err
 	}
@@ -716,10 +729,19 @@ func RunWednesdayScreening(
 
 	universe := filterWednesdayUniverse(rawRows)
 	totalUniverse := len(universe)
+	isCurrentWednesday := latestMarketDate != "" && wedDate == latestMarketDate
+	klineDays := WednesdayKlineDays
+	if isCurrentWednesday {
+		klineDays = WednesdayCurrentKlineDays
+	}
 
-	safeEmit(emit, "并发拉取周内日线", 15.0, 0, totalUniverse, 0,
-		fmt.Sprintf("全 A 股有效池共 %d 只（数据源：%s），开始并发拉取近 %d 日 K 线（并发=%d）...",
-			totalUniverse, snapshotSource, WednesdayKlineDays, workers))
+	snapAmtCount := 0
+	for _, r := range universe {
+		if validPtrFloat(r.AmountYuan) && *r.AmountYuan > 0 {
+			snapAmtCount++
+		}
+	}
+	canTwoPhasePrune := isCurrentWednesday && snapAmtCount >= max(1, int(float64(totalUniverse)*0.5)) && totalUniverse > WednesdayPruneMinUniverse
 
 	type extractedEntry struct {
 		item AShareCandidate
@@ -731,8 +753,13 @@ func RunWednesdayScreening(
 	extracted := make([]extractedEntry, 0, totalUniverse)
 	klineOK := 0
 	klineFail := 0
+	doneCount := 0
+	prunedCount := 0
 
-	if totalUniverse > 0 {
+	fetchBatch := func(batchItems []AShareCandidate, totalTarget, baseDone int) error {
+		if len(batchItems) == 0 {
+			return nil
+		}
 		type fetchResult struct {
 			item AShareCandidate
 			bars []Bar
@@ -742,14 +769,14 @@ func RunWednesdayScreening(
 		workerCtx, cancelWorkers := context.WithCancel(ctx)
 		defer cancelWorkers()
 
-		jobs := make(chan AShareCandidate, totalUniverse)
-		for _, item := range universe {
+		jobs := make(chan AShareCandidate, len(batchItems))
+		for _, item := range batchItems {
 			jobs <- item
 		}
 		close(jobs)
 
-		workerCount := min(workers, totalUniverse)
-		resultsCh := make(chan fetchResult, totalUniverse)
+		workerCount := min(workers, len(batchItems))
+		resultsCh := make(chan fetchResult, len(batchItems))
 		var wg sync.WaitGroup
 		for range workerCount {
 			wg.Go(func() {
@@ -757,7 +784,7 @@ func RunWednesdayScreening(
 					if workerCtx.Err() != nil {
 						return
 					}
-					bars, _, fetchErr := provider.FetchDaily(workerCtx, item.Code, WednesdayKlineDays, params.UseProxy)
+					bars, _, fetchErr := provider.FetchDaily(workerCtx, item.Code, klineDays, params.UseProxy)
 					if workerCtx.Err() != nil {
 						return
 					}
@@ -771,7 +798,7 @@ func RunWednesdayScreening(
 			close(resultsCh)
 		}()
 
-		doneCount := 0
+		localDone := 0
 		cancelled := false
 		for res := range resultsCh {
 			if ctx.Err() != nil {
@@ -779,7 +806,8 @@ func RunWednesdayScreening(
 				cancelled = true
 				continue
 			}
-			doneCount++
+			localDone++
+			curDone := baseDone + localDone
 			if res.err != nil || len(res.bars) == 0 {
 				klineFail++
 			} else {
@@ -802,19 +830,81 @@ func RunWednesdayScreening(
 				}
 			}
 
-			if doneCount%50 == 0 || doneCount == totalUniverse {
-				pct := RoundHalfEven(15.0+78.0*float64(doneCount)/float64(totalUniverse), 1)
+			if curDone%50 == 0 || localDone == len(batchItems) {
+				pct := RoundHalfEven(15.0+78.0*float64(curDone)/float64(max(1, totalTarget)), 1)
 				line := ""
-				if doneCount%250 == 0 || doneCount == totalUniverse {
-					line = fmt.Sprintf("日线进度 %d/%d（成功 %d，含周一有效成交额 %d）", doneCount, totalUniverse, klineOK, len(extracted))
+				if curDone%250 == 0 || localDone == len(batchItems) {
+					line = fmt.Sprintf("日线进度 %d/%d（成功 %d，含周一有效成交额 %d）", curDone, totalTarget, klineOK, len(extracted))
 				}
-				safeEmit(emit, "并发拉取周内日线", pct, doneCount, totalUniverse, len(extracted), line)
+				safeEmit(emit, "并发拉取周内日线", pct, curDone, totalTarget, len(extracted), line)
 			}
 		}
 
 		wg.Wait()
 		if cancelled || ctx.Err() != nil {
-			return nil, ErrCancelled
+			return ErrCancelled
+		}
+		doneCount += localDone
+		return nil
+	}
+
+	if canTwoPhasePrune {
+		sortedUniverse := make([]AShareCandidate, len(universe))
+		copy(sortedUniverse, universe)
+		sort.SliceStable(sortedUniverse, func(i, j int) bool {
+			ai := derefFloat(sortedUniverse[i].AmountYuan, 0)
+			aj := derefFloat(sortedUniverse[j].AmountYuan, 0)
+			if ai != aj {
+				return ai > aj
+			}
+			return sortedUniverse[i].Code < sortedUniverse[j].Code
+		})
+		phase1 := sortedUniverse[:WednesdayPrunePhase1Size]
+		rest := sortedUniverse[WednesdayPrunePhase1Size:]
+
+		safeEmit(emit, "并发拉取周内日线", 15.0, 0, totalUniverse, 0,
+			fmt.Sprintf("全 A 股有效池共 %d 只（数据源：%s），当周模式启用成交额两段剪枝：先拉取周三成交额前 %d 只（近 %d 日，并发=%d）...",
+				totalUniverse, snapshotSource, len(phase1), klineDays, workers))
+		if err := fetchBatch(phase1, totalUniverse, doneCount); err != nil {
+			return nil, err
+		}
+
+		var phase2 []AShareCandidate
+		if len(extracted) >= WednesdayTopN {
+			monAmounts := make([]float64, len(extracted))
+			for i, e := range extracted {
+				monAmounts[i] = e.mon.amount
+			}
+			sort.Slice(monAmounts, func(i, j int) bool { return monAmounts[i] > monAmounts[j] })
+			monFloor := monAmounts[WednesdayTopN-1]
+			pruneCutoff := monFloor * 0.98
+			phase2 = make([]AShareCandidate, 0, len(rest)/4)
+			for _, item := range rest {
+				if derefFloat(item.AmountYuan, 0) > pruneCutoff {
+					phase2 = append(phase2, item)
+				}
+			}
+			prunedCount = len(rest) - len(phase2)
+			safeEmit(emit, "并发拉取周内日线",
+				RoundHalfEven(15.0+78.0*float64(doneCount)/float64(max(1, totalUniverse)), 1),
+				doneCount, len(phase1)+len(phase2), len(extracted),
+				fmt.Sprintf("剪枝生效：周一 Top1000 样本下限 %.2f 亿，跳过 %d 只低成交额标的，仅补拉 %d 只...",
+					monFloor/1e8, prunedCount, len(phase2)))
+		} else {
+			phase2 = rest
+		}
+
+		if len(phase2) > 0 {
+			if err := fetchBatch(phase2, len(phase1)+len(phase2), doneCount); err != nil {
+				return nil, err
+			}
+		}
+	} else if totalUniverse > 0 {
+		safeEmit(emit, "并发拉取周内日线", 15.0, 0, totalUniverse, 0,
+			fmt.Sprintf("全 A 股有效池共 %d 只（数据源：%s），开始并发拉取近 %d 日 K 线（并发=%d）...",
+				totalUniverse, snapshotSource, klineDays, workers))
+		if err := fetchBatch(universe, totalUniverse, doneCount); err != nil {
+			return nil, err
 		}
 	}
 
@@ -822,7 +912,7 @@ func RunWednesdayScreening(
 		return nil, ErrCancelled
 	}
 
-	safeEmit(emit, "筛选周一池与最终结果", 95.0, totalUniverse, totalUniverse, 0,
+	safeEmit(emit, "筛选周一池与最终结果", 95.0, doneCount, max(1, doneCount), 0,
 		"正在按周一成交金额排序取 Top 1000，筛选周一最高价 > 上一交易日最高价，并匹配周二/周三放量结果...")
 
 	sort.SliceStable(extracted, func(i, j int) bool {
@@ -909,11 +999,13 @@ func RunWednesdayScreening(
 
 	duration := RoundHalfEven(time.Since(t0).Seconds(), 2)
 	safeEmit(emit, "完成", 100.0, totalUniverse, totalUniverse, len(overlapPool),
-		fmt.Sprintf("周三见筛选完成：周一 Top %d → 周一池 %d 只 → 最终入选 %d 只（耗时 %.2fs）。",
-			len(top1000), mondayPoolCount, len(overlapPool), duration))
+		fmt.Sprintf("周三见筛选完成：周一 Top %d → 周一池 %d 只 → 最终入选 %d 只（剪枝跳过 %d 只，耗时 %.2fs）。",
+			len(top1000), mondayPoolCount, len(overlapPool), prunedCount, duration))
 
 	stats := CleanMap(map[string]any{
 		"universe_count":       totalUniverse,
+		"kline_fetched":        doneCount,
+		"pruned_count":         prunedCount,
 		"kline_ok":             klineOK,
 		"kline_fail":           klineFail,
 		"monday_top_count":     len(top1000),

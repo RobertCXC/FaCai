@@ -104,7 +104,10 @@ givememoney/
 
 ## 4. 常用命令与约定
 
+- **一键测试与全端编译（任务完成后必跑）**：在仓库根目录执行 `./build.ps1`（PowerShell），默认在 `CGO_ENABLED=0` 下依次运行 `go test -count=1 ./...`、前端构建 + Wails 桌面端打包（输出 `src/cmd/desktop/build/bin/GiveMeMoney.exe`）与 Web 服务端编译（输出 `src/bin/server.exe`）。可选参数：`-SkipTest`、`-SkipDesktop`、`-SkipServer`、`-Clean`。
+  - **交付红线**：每次完成代码改动（尤其是涉及后端、前端或嵌入资源时）后，**必须**在根目录跑一遍 `./build.ps1` 确认测试与双端编译全部通过后再汇报完成。
 - Go 依赖管理与测试（在 `src/` 下执行）：`go mod tidy`、`go test ./...`
 - 服务端构建（在 `src/` 下执行）：`go build ./cmd/server`
 - 桌面端构建/开发（在 `src/cmd/desktop/` 下执行）：`wails dev` / `wails build`
 - 密钥与数据安全：严禁在代码、日志、测试报告或 Git 提交中输出真实 API Key / Secret / Token；严禁提交 `.env`、`*.db*`、编译产物与大型临时下载包。
+- Git 提交规范：每次代码提交的 Commit Message 必须使用**中文**，并且写得**详细**（包含清晰的标题和正文说明改动背景、主要变更点及验证情况）。
