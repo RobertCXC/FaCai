@@ -104,7 +104,7 @@ givememoney/
 
 ## 4. 常用命令与约定
 
-- **一键测试与全端编译（任务完成后必跑）**：在仓库根目录执行 `./build.ps1`（PowerShell），默认在 `CGO_ENABLED=0` 下依次运行 `go test -count=1 ./...`、前端构建 + Wails 桌面端打包（输出 `src/cmd/desktop/build/bin/GiveMeMoney.exe`）与 Web 服务端编译（输出 `src/bin/server.exe`）。可选参数：`-SkipTest`、`-SkipDesktop`、`-SkipServer`、`-Clean`。
+- **一键测试与全端编译（任务完成后必跑）**：在仓库根目录执行 `./build.ps1`（PowerShell），默认在 `CGO_ENABLED=0` 下依次运行 `go test -count=1 ./...`、前端构建 + Wails 桌面端打包与 Web 服务端编译，最终产物统一输出到仓库根目录 `output/` 下（`output/GiveMeMoney.exe` 与 `output/server.exe`）。可选参数：`-SkipTest`、`-SkipDesktop`、`-SkipServer`、`-Clean`。
   - **交付红线**：每次完成代码改动（尤其是涉及后端、前端或嵌入资源时）后，**必须**在根目录跑一遍 `./build.ps1` 确认测试与双端编译全部通过后再汇报完成。
 - Go 依赖管理与测试（在 `src/` 下执行）：`go mod tidy`、`go test ./...`
 - 服务端构建（在 `src/` 下执行）：`go build ./cmd/server`

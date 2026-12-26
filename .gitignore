@@ -12,6 +12,7 @@
 coverage.txt
 coverage.html
 /bin/
+/output/
 /src/bin/
 # Local workspace files
 go.work
