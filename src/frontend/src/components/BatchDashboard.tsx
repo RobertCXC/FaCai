@@ -21,6 +21,7 @@ import { api, downloadExportFile } from '../api/client';
 import { PATTERN_BADGE_CLASSES } from '../styles/tokens';
 import { downloadBatchCodes, downloadBatchCsv } from '../utils/staticExport';
 import { AppearanceBadge } from './AppearanceBadge';
+import { StockThemeCell, compareStockTaxonomy, matchesStockTaxonomy } from './StockThemeCell';
 import {
   FALLBACK_STRATEGIES,
   getStrategyName,
@@ -50,6 +51,7 @@ interface BatchDashboardProps {
 }
 
 type ResonanceSortKey =
+  | 'taxonomy'
   | 'match_count'
   | 'days_30d'
   | 'close'
@@ -180,7 +182,7 @@ export const BatchDashboard: React.FC<BatchDashboardProps> = ({
       if (kw) {
         const code = String(row.code || row.symbol || '').toLowerCase();
         const name = String(row.name || '').toLowerCase();
-        if (!code.includes(kw) && !name.includes(kw)) return false;
+        if (!code.includes(kw) && !name.includes(kw) && !matchesStockTaxonomy(row, kw)) return false;
       }
       return true;
     });
@@ -201,6 +203,13 @@ export const BatchDashboard: React.FC<BatchDashboardProps> = ({
     };
 
     return [...list].sort((a, b) => {
+      if (sortKey === 'taxonomy') {
+        const cmp = compareStockTaxonomy(a, b, sortAsc);
+        if (cmp !== 0) return cmp;
+        const hitDiff = b.match_count - a.match_count;
+        if (hitDiff !== 0) return hitDiff;
+        return Number(b.rs_score ?? -1e9) - Number(a.rs_score ?? -1e9);
+      }
       const diff = getVal(a, sortKey) - getVal(b, sortKey);
       if (diff !== 0) return sortAsc ? diff : -diff;
       // Tie-breaker: higher days_30d/streak then higher match_count then higher RS then higher rel_vol
@@ -277,7 +286,7 @@ export const BatchDashboard: React.FC<BatchDashboardProps> = ({
       setSortAsc((v) => !v);
     } else {
       setSortKey(key);
-      setSortAsc(false);
+      setSortAsc(key === 'taxonomy');
     }
   };
 
@@ -515,10 +524,10 @@ export const BatchDashboard: React.FC<BatchDashboardProps> = ({
                     <Search className="w-3.5 h-3.5 text-ink-muted absolute left-2.5 top-1/2 -translate-y-1/2" />
                     <input
                       type="text"
-                      placeholder="搜索代码或名称..."
+                      placeholder="搜索代码、名称或行业主题..."
                       value={search}
                       onChange={(e) => setSearch(e.target.value)}
-                      className="h-8 pl-8 pr-3 w-44 rounded-lg bg-surface border border-control text-xs text-ink placeholder:text-ink-muted focus:border-brand focus:outline-none"
+                      className="h-8 pl-8 pr-3 w-52 rounded-lg bg-surface border border-control text-xs text-ink placeholder:text-ink-muted focus:border-brand focus:outline-none"
                     />
                   </div>
 
@@ -732,6 +741,15 @@ export const BatchDashboard: React.FC<BatchDashboardProps> = ({
                     </th>
                     <th className="py-3 px-3.5">{isAshare ? '板块' : '交易所'}</th>
                     <th
+                      className="py-3 px-3.5 cursor-pointer hover:text-ink select-none"
+                      onClick={() => toggleSort('taxonomy')}
+                      title="按行业与主题中文拼音排序（无行业/主题排在最后）"
+                    >
+                      <span className="inline-flex items-center gap-1">
+                        行业 / 主题 {renderSortIcon('taxonomy')}
+                      </span>
+                    </th>
+                    <th
                       className="py-3 px-3.5 text-right cursor-pointer hover:text-ink select-none"
                       onClick={() => toggleSort('close')}
                     >
@@ -789,7 +807,7 @@ export const BatchDashboard: React.FC<BatchDashboardProps> = ({
                 <tbody className="divide-y divide-[#F1F3F5] text-xs bg-surface">
                   {filteredRows.length === 0 ? (
                     <tr>
-                      <td colSpan={15} className="py-12 text-center text-ink-muted">
+                      <td colSpan={16} className="py-12 text-center text-ink-muted">
                         {minHits >= 2
                           ? '本批次暂无同时命中多个策略的共振标的，可点击「全部去重」查看全部结果'
                           : '没有符合当前过滤条件的标的'}
@@ -873,6 +891,9 @@ export const BatchDashboard: React.FC<BatchDashboardProps> = ({
                           </td>
                           <td className="py-3 px-3.5 text-ink-secondary whitespace-nowrap">
                             {String((isAshare ? row.board : row.exchange) || '—')}
+                          </td>
+                          <td className="py-3 px-3.5">
+                            <StockThemeCell row={row} />
                           </td>
                           <td className="py-3 px-3.5 text-right font-mono font-semibold tabular-nums text-ink">
                             {typeof row.close === 'number' ? row.close.toFixed(2) : '—'}

@@ -165,6 +165,8 @@ type USCandidate struct {
 	TVSymbol          string   `json:"tv_symbol"`
 	Name              string   `json:"name"`
 	Exchange          string   `json:"exchange"`
+	Sector            string   `json:"sector,omitempty"`
+	Industry          string   `json:"industry,omitempty"`
 	Close             *float64 `json:"close"`
 	ChangePct         *float64 `json:"change_pct"`
 	Volume            *float64 `json:"volume"`
@@ -234,4 +236,10 @@ type MarketProvider interface {
 	FetchAShareDaily(ctx context.Context, code string, limit int, useProxy bool) ([]Bar, string, error)
 	FetchUSSnapshots(ctx context.Context, strategy string, top int) ([]USCandidate, string, error)
 	FetchUSDailyBatch(ctx context.Context, symbols []string, rng string, workers int) (map[string][]Bar, string, error)
+}
+
+// ConceptProvider is optionally implemented by MarketProvider to enrich final
+// A-share screening hits with Eastmoney F10 core concepts (matching 周三见).
+type ConceptProvider interface {
+	FetchCoreConcepts(ctx context.Context, code string, useProxy bool) ([]string, error)
 }

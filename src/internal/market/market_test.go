@@ -477,11 +477,11 @@ func TestUSSnapshotsYahooAdjustAndFallback(t *testing.T) {
 			"data": []map[string]any{
 				{
 					"s": "NASDAQ:AAPL",
-					"d": []any{"AAPL", "Apple Inc.", "NASDAQ", 200.0, 1.0, 1e7, 5e7, 1.2, 3e12, 195.0, 190.0, 180.0, 175.0, 210.0, 160.0, 3.0, 8.0, 15.0, 20.0},
+					"d": []any{"AAPL", "Apple Inc.", "NASDAQ", 200.0, 1.0, 1e7, 5e7, 1.2, 3e12, 195.0, 190.0, 180.0, 175.0, 210.0, 160.0, 3.0, 8.0, 15.0, 20.0, "Electronic Technology", "Computer Processing Hardware"},
 				},
 				{
 					"s": "NASDAQ:CRWD",
-					"d": []any{"CRWD", "CrowdStrike Holdings", "NASDAQ", 350.0, 2.5, 4e6, 3e6, 1.8, 8.5e10, 340.0, 320.0, 290.0, 270.0, 360.0, 210.0, 10.0, 25.0, 45.0, 60.0},
+					"d": []any{"CRWD", "CrowdStrike Holdings", "NASDAQ", 350.0, 2.5, 4e6, 3e6, 1.8, 8.5e10, 340.0, 320.0, 290.0, 270.0, 360.0, 210.0, 10.0, 25.0, 45.0, 60.0, "Technology Services", "Packaged Software"},
 				},
 			},
 		})

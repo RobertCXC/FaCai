@@ -141,6 +141,15 @@ func RunAShareBatch(
 		return nil, fmt.Errorf("fetch A-share snapshots: %w", err)
 	}
 
+	industryByCode := make(map[string]string, len(rawRows))
+	for _, r := range rawRows {
+		code := strings.TrimSpace(r.Code)
+		ind := strings.TrimSpace(r.Industry)
+		if code != "" && ind != "" {
+			industryByCode[code] = ind
+		}
+	}
+
 	safeBatchEmit(emit, "初筛过滤", 14.0, 0, len(rawRows), 0,
 		fmt.Sprintf("快照获取成功（数据源：%s，原始 %d 只），正在为 %d 个策略执行快速初筛...", snapshotSource, len(rawRows), len(specs)),
 		nil)
@@ -366,6 +375,14 @@ func RunAShareBatch(
 		})
 	}
 
+	if err := EnrichAShareRowThemes(ctx, provider, runs, industryByCode, params.Workers, params.UseProxy, emit); err != nil {
+		return nil, err
+	}
+	durationSec = RoundHalfEven(time.Since(t0).Seconds(), 2)
+	for i := range runs {
+		runs[i].DurationSec = durationSec
+	}
+
 	var doneMsg string
 	keptDone := finalCounts[specs[0].ID]
 	if len(specs) > 1 {
@@ -397,6 +414,7 @@ type usStrategyPrep struct {
 	totalCount int
 	scanSource string
 	rawCount   int
+	rawBySym   map[string]USCandidate
 	preList    []map[string]any
 	candidates []map[string]any
 	yfTickers  []string
@@ -477,10 +495,19 @@ func RunUSBatch(
 			scanSource = "TradingView"
 		}
 
+		rawBySym := make(map[string]USCandidate, len(rawRows))
+		for _, r := range rawRows {
+			sym := strings.ToUpper(strings.TrimSpace(r.Symbol))
+			if sym != "" {
+				rawBySym[sym] = r
+			}
+		}
+
 		prep := &usStrategyPrep{
 			totalCount: len(rawRows),
 			scanSource: scanSource,
 			rawCount:   len(rawRows),
+			rawBySym:   rawBySym,
 		}
 
 		switch {
@@ -789,6 +816,16 @@ func RunUSBatch(
 			fmt.Sprintf("策略「%s」完成，命中 %d 只。", spec.ShortName, len(finalResults)),
 			finalCounts)
 	}
+
+	usMetaBySym := make(map[string]USCandidate)
+	for _, prep := range prepMap {
+		for sym, cand := range prep.rawBySym {
+			if prev, exists := usMetaBySym[sym]; !exists || (prev.Industry == "" && cand.Industry != "") || (prev.Sector == "" && cand.Sector != "") {
+				usMetaBySym[sym] = cand
+			}
+		}
+	}
+	EnrichUSRowTaxonomy(runs, usMetaBySym)
 
 	durationSec := RoundHalfEven(time.Since(t0).Seconds(), 2)
 	for i := range runs {

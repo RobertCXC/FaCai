@@ -245,6 +245,9 @@ export interface StockRow {
   name: string;
   board?: string;
   exchange?: string;
+  industry?: string | null;
+  core_themes?: string[] | null;
+  user_themes?: string[] | null;
   trade_date?: string;
   close: number;
   change_pct: number;

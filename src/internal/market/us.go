@@ -59,6 +59,8 @@ var (
 		"Perf.3M",
 		"Perf.6M",
 		"Perf.Y",
+		"sector",
+		"industry",
 	}
 )
 
@@ -256,6 +258,7 @@ func (c *Client) postTradingViewScan(ctx context.Context, payload map[string]any
 			Name:              strings.TrimSpace(asString(raw["description"])),
 			Exchange:          strings.TrimSpace(asString(raw["exchange"])),
 			Sector:            strings.TrimSpace(asString(raw["sector"])),
+			Industry:          strings.TrimSpace(asString(raw["industry"])),
 			Close:             floatPtrOrNil(raw["close"]),
 			ChangePct:         floatPtrOrNil(raw["change"]),
 			Volume:            floatPtrOrNil(raw["volume"]),

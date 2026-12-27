@@ -152,6 +152,10 @@ func (s *Server) handleGetBatch(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	if err := s.opts.DB.EnrichBatchDetailThemes(r.Context(), detail); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
 	writeJSON(w, http.StatusOK, batchDetailResponse{
 		BatchDetail:    detail,
 		AppearanceMeta: meta,
@@ -205,6 +209,7 @@ func (s *Server) handleExportBatch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_, _ = s.opts.DB.EnrichBatchDetailAppearances(r.Context(), detail, s.tradingDaysProvider())
+	_ = s.opts.DB.EnrichBatchDetailThemes(r.Context(), detail)
 
 	suffix := ""
 	if minHits > 1 {

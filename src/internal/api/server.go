@@ -516,6 +516,10 @@ func (s *Server) handleGetRun(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	if err := s.opts.DB.EnrichRunDetailThemes(r.Context(), detail); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
 	writeJSON(w, http.StatusOK, runDetailResponse{
 		RunDetail:      detail,
 		AppearanceMeta: meta,
@@ -564,6 +568,7 @@ func (s *Server) handleExportRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_, _ = s.opts.DB.EnrichRunDetailAppearances(r.Context(), detail, s.tradingDaysProvider())
+	_ = s.opts.DB.EnrichRunDetailThemes(r.Context(), detail)
 	if format == "codes" {
 		content := db.FormatCodesText(detail.Results)
 		filename := fmt.Sprintf("%s_%s_run%d_codes.txt", detail.Market, detail.Strategy, runID)

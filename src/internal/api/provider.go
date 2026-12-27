@@ -72,6 +72,10 @@ func (p *marketProvider) FetchAShareDaily(ctx context.Context, code string, limi
 	return toScreenerBars(bars), src, nil
 }
 
+func (p *marketProvider) FetchCoreConcepts(ctx context.Context, code string, useProxy bool) ([]string, error) {
+	return p.client.FetchCoreConcepts(ctx, code, useProxy)
+}
+
 func (p *marketProvider) FetchUSSnapshots(ctx context.Context, strategy string, top int) ([]screener.USCandidate, string, error) {
 	rows, src, err := p.client.FetchUSSnapshots(ctx, strategy, top)
 	if err != nil {
@@ -89,6 +93,8 @@ func (p *marketProvider) FetchUSSnapshots(ctx context.Context, strategy string, 
 			TVSymbol:          r.TVSymbol,
 			Name:              r.Name,
 			Exchange:          r.Exchange,
+			Sector:            market.TranslateUSSector(r.Sector),
+			Industry:          market.TranslateUSIndustry(r.Industry),
 			Close:             r.Close,
 			ChangePct:         r.ChangePct,
 			Volume:            r.Volume,

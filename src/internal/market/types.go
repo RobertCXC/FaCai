@@ -116,6 +116,7 @@ type USSnapshot struct {
 	Name              string         `json:"name"`
 	Exchange          string         `json:"exchange"`
 	Sector            string         `json:"sector"`
+	Industry          string         `json:"industry"`
 	Close             *float64       `json:"close"`
 	ChangePct         *float64       `json:"change_pct"`
 	Volume            *float64       `json:"volume"`

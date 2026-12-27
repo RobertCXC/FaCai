@@ -150,7 +150,8 @@ func formatResultsCSV(rows []map[string]any, omit map[string]struct{}, joinSlice
 	for _, row := range rows {
 		flat := make(map[string]string, len(row)+len(appearanceCSVFields))
 		for _, k := range orderedRowKeys(row, omit) {
-			flat[k] = formatCSVCell(row[k], joinSlices)
+			joinCol := joinSlices || k == "core_themes" || k == "user_themes"
+			flat[k] = formatCSVCell(row[k], joinCol)
 			if _, ok := seen[k]; !ok {
 				seen[k] = struct{}{}
 				fieldOrder = append(fieldOrder, k)

@@ -15,6 +15,7 @@ import { api, downloadExportFile } from '../api/client';
 import { PATTERN_BADGE_CLASSES } from '../styles/tokens';
 import { downloadRunCodes, downloadRunCsv } from '../utils/staticExport';
 import { AppearanceBadge } from './AppearanceBadge';
+import { StockThemeCell, compareStockTaxonomy, matchesStockTaxonomy } from './StockThemeCell';
 import {
   FALLBACK_STRATEGIES,
   findStrategyInfo,
@@ -36,6 +37,7 @@ interface ResultsTableProps {
 }
 
 type SortKey =
+  | 'taxonomy'
   | 'days_30d'
   | 'close'
   | 'change_pct'
@@ -146,7 +148,7 @@ export const ResultsTable: React.FC<ResultsTableProps> = ({
       if (kw) {
         const code = String(row.code || row.symbol || '').toLowerCase();
         const name = String(row.name || '').toLowerCase();
-        if (!code.includes(kw) && !name.includes(kw)) return false;
+        if (!code.includes(kw) && !name.includes(kw) && !matchesStockTaxonomy(row, kw)) return false;
       }
       return true;
     });
@@ -164,6 +166,11 @@ export const ResultsTable: React.FC<ResultsTableProps> = ({
     };
 
     return [...list].sort((a, b) => {
+      if (sortKey === 'taxonomy') {
+        const cmp = compareStockTaxonomy(a, b, sortAsc);
+        if (cmp !== 0) return cmp;
+        return (b.appearance_30d?.days_30d ?? 0) - (a.appearance_30d?.days_30d ?? 0);
+      }
       const diff = getVal(a, sortKey) - getVal(b, sortKey);
       if (diff !== 0) return sortAsc ? diff : -diff;
       if (sortKey === 'days_30d') {
@@ -236,7 +243,7 @@ export const ResultsTable: React.FC<ResultsTableProps> = ({
       setSortAsc((v) => !v);
     } else {
       setSortKey(key);
-      setSortAsc(false);
+      setSortAsc(key === 'taxonomy');
     }
   };
 
@@ -258,10 +265,10 @@ export const ResultsTable: React.FC<ResultsTableProps> = ({
             <Search className="w-3.5 h-3.5 text-ink-muted absolute left-2.5 top-1/2 -translate-y-1/2" />
             <input
               type="text"
-              placeholder="搜索代码或名称..."
+              placeholder="搜索代码、名称或行业主题..."
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              className="h-8 pl-8 pr-3 w-44 rounded-lg bg-surface border border-control text-xs text-ink placeholder:text-ink-muted focus:border-brand focus:outline-none"
+              className="h-8 pl-8 pr-3 w-52 rounded-lg bg-surface border border-control text-xs text-ink placeholder:text-ink-muted focus:border-brand focus:outline-none"
             />
           </div>
 
@@ -432,6 +439,15 @@ export const ResultsTable: React.FC<ResultsTableProps> = ({
               </th>
               <th className="py-3 px-3.5">{isAshare ? '板块' : '交易所'}</th>
               <th
+                className="py-3 px-3.5 cursor-pointer hover:text-ink select-none"
+                onClick={() => toggleSort('taxonomy')}
+                title="按行业与主题中文拼音排序（无行业/主题排在最后）"
+              >
+                <span className="inline-flex items-center gap-1">
+                  行业 / 主题 {renderSortIcon('taxonomy')}
+                </span>
+              </th>
+              <th
                 className="py-3 px-3.5 text-right cursor-pointer hover:text-ink select-none"
                 onClick={() => toggleSort('close')}
               >
@@ -531,7 +547,7 @@ export const ResultsTable: React.FC<ResultsTableProps> = ({
           <tbody className="divide-y divide-[#F1F3F5] text-xs bg-surface">
             {filteredRows.length === 0 ? (
               <tr>
-                <td colSpan={18} className="py-12 text-center text-ink-muted">
+                <td colSpan={19} className="py-12 text-center text-ink-muted">
                   没有符合当前过滤条件的标的
                 </td>
               </tr>
@@ -581,6 +597,9 @@ export const ResultsTable: React.FC<ResultsTableProps> = ({
                     </td>
                     <td className="py-3 px-3.5 text-ink-secondary whitespace-nowrap">
                       {String((isAshare ? row.board : row.exchange) || '—')}
+                    </td>
+                    <td className="py-3 px-3.5">
+                      <StockThemeCell row={row} />
                     </td>
                     <td className="py-3 px-3.5 text-right font-mono font-semibold tabular-nums text-ink">
                       {typeof row.close === 'number' ? row.close.toFixed(2) : '—'}
