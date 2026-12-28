@@ -14,7 +14,6 @@ import { openExternalURL } from './api/client';
 import { AppearanceHistoryModal } from './components/AppearanceHistoryModal';
 import { BatchDashboard } from './components/BatchDashboard';
 import { KlineModal } from './components/KlineModal';
-import { WednesdayWorkspace } from './components/WednesdayWorkspace';
 import {
   FALLBACK_STRATEGIES,
   type ColorScheme,
@@ -22,7 +21,6 @@ import {
   type MarketType,
   type StockRow,
   type StrategyInfo,
-  type WednesdayRunDetail,
 } from './types/screener';
 import {
   buildExternalKlineUrl,
@@ -67,34 +65,13 @@ async function fetchJson<T>(url: string): Promise<T> {
   return resp.json() as Promise<T>;
 }
 
-type PagesMode = MarketType | 'wednesday';
-
-interface WednesdayManifestItem {
-  week_monday: string;
-  mon_date: string;
-  tue_date: string;
-  wed_date: string;
-  overlap_count: number;
-  tuesday_count: number;
-  wednesday_count: number;
-  monday_top_count: number;
-  monday_pool_count?: number;
-  created_at: string;
-}
-
 export const PagesApp: React.FC = () => {
   const [manifest, setManifest] = useState<StaticManifest | null>(null);
   const [strategies, setStrategies] = useState<StrategyInfo[]>(FALLBACK_STRATEGIES);
-  const [pagesMode, setPagesMode] = useState<PagesMode>('ashare');
   const [market, setMarket] = useState<MarketType>('ashare');
   const [selectedDateByMarket, setSelectedDateByMarket] = useState<
     Record<MarketType, string | null>
   >({ ashare: null, us: null });
-
-  const [wednesdayManifest, setWednesdayManifest] = useState<WednesdayManifestItem[]>([]);
-  const [selectedWednesdayWeek, setSelectedWednesdayWeek] = useState<string | null>(null);
-  const [wednesdayCache, setWednesdayCache] = useState<Record<string, WednesdayRunDetail>>({});
-  const [loadingWednesday, setLoadingWednesday] = useState(false);
 
   const [batchCache, setBatchCache] = useState<Record<string, StaticBatchDetail>>({});
   const [appearancesCache, setAppearancesCache] = useState<
@@ -134,24 +111,16 @@ export const PagesApp: React.FC = () => {
     Promise.all([
       fetchJson<StaticManifest>('./data/manifest.json'),
       fetchJson<StrategyInfo[]>('./data/strategies.json').catch(() => FALLBACK_STRATEGIES),
-      fetchJson<WednesdayManifestItem[]>('./data/wednesday_manifest.json').catch(() => []),
     ])
-      .then(([mf, stratList, wedMf]) => {
+      .then(([mf, stratList]) => {
         if (!active) return;
         setManifest(mf);
         if (Array.isArray(stratList) && stratList.length > 0) {
           setStrategies(stratList);
         }
-        if (Array.isArray(wedMf)) {
-          setWednesdayManifest(wedMf);
-          if (wedMf.length > 0) {
-            setSelectedWednesdayWeek(wedMf[0].week_monday);
-          }
-        }
         const initialMarket: MarketType =
           mf.ashare.length > 0 ? 'ashare' : mf.us.length > 0 ? 'us' : 'ashare';
         setMarket(initialMarket);
-        setPagesMode(initialMarket);
         setColorScheme(initialMarket === 'ashare' ? 'cn' : 'us');
         setSelectedDateByMarket({
           ashare: mf.ashare[0]?.trade_date ?? null,
@@ -174,35 +143,6 @@ export const PagesApp: React.FC = () => {
       active = false;
     };
   }, []);
-
-  const activeWednesdayWeek =
-    selectedWednesdayWeek ?? wednesdayManifest[0]?.week_monday ?? null;
-  const activeWednesdayDetail = activeWednesdayWeek
-    ? wednesdayCache[activeWednesdayWeek] || null
-    : null;
-
-  useEffect(() => {
-    if (pagesMode !== 'wednesday' || !activeWednesdayWeek) return;
-    if (wednesdayCache[activeWednesdayWeek]) return;
-
-    let active = true;
-    setLoadingWednesday(true);
-    fetchJson<WednesdayRunDetail>(`./data/wednesday/${activeWednesdayWeek}.json`)
-      .then((detail) => {
-        if (!active) return;
-        setWednesdayCache((prev) => ({ ...prev, [activeWednesdayWeek]: detail }));
-      })
-      .catch(() => {
-        // ignore missing week file
-      })
-      .finally(() => {
-        if (active) setLoadingWednesday(false);
-      });
-
-    return () => {
-      active = false;
-    };
-  }, [pagesMode, activeWednesdayWeek, wednesdayCache]);
 
   const marketSummaries = useMemo<StaticBatchSummary[]>(() => {
     if (!manifest) return [];
@@ -261,16 +201,10 @@ export const PagesApp: React.FC = () => {
     };
   }, [market, appearancesCache]);
 
-  const handleMarketChange = (next: PagesMode) => {
-    setPagesMode(next);
-    if (next === 'wednesday') {
-      setMarket('ashare');
-      setColorScheme('cn');
-    } else {
-      setMarket(next);
-      setColorScheme(next === 'ashare' ? 'cn' : 'us');
-      setActiveTab('resonance');
-    }
+  const handleMarketChange = (next: MarketType) => {
+    setMarket(next);
+    setColorScheme(next === 'ashare' ? 'cn' : 'us');
+    setActiveTab('resonance');
     setError(null);
   };
 
@@ -377,7 +311,7 @@ export const PagesApp: React.FC = () => {
           aria-label="切换市场"
         >
           {(['ashare', 'us'] as MarketType[]).map((m) => {
-            const active = pagesMode === m;
+            const active = market === m;
             const count = manifest?.[m]?.length ?? 0;
             return (
               <button
@@ -399,22 +333,6 @@ export const PagesApp: React.FC = () => {
               </button>
             );
           })}
-          <button
-            type="button"
-            role="tab"
-            aria-selected={pagesMode === 'wednesday'}
-            onClick={() => handleMarketChange('wednesday')}
-            className={`px-3 py-1.5 rounded-md text-xs font-semibold transition-all cursor-pointer inline-flex items-center gap-1.5 ${
-              pagesMode === 'wednesday'
-                ? 'bg-surface text-brand shadow-sm'
-                : 'text-ink-secondary hover:text-ink'
-            }`}
-          >
-            <span>周三见</span>
-            <span className="text-[10px] font-mono tabular-nums text-ink-muted">
-              {wednesdayManifest.length}
-            </span>
-          </button>
         </div>
 
         {/* Right Controls */}
@@ -453,93 +371,7 @@ export const PagesApp: React.FC = () => {
       </header>
 
       {/* Body Layout */}
-      {pagesMode === 'wednesday' ? (
-        <div className="flex-1 flex min-h-0">
-          {wednesdayManifest.length > 0 && (
-            <aside className="hidden lg:flex w-64 shrink-0 border-r border-hairline bg-surface flex-col">
-              <div className="h-11 px-3.5 flex items-center justify-between border-b border-hairline shrink-0">
-                <span className="text-xs font-semibold text-ink flex items-center gap-1.5">
-                  <CalendarDays className="w-3.5 h-3.5 text-brand" />
-                  周三见归档周
-                  <span className="text-[11px] font-mono font-medium tabular-nums text-ink-muted">
-                    ({wednesdayManifest.length})
-                  </span>
-                </span>
-              </div>
-              <div className="flex-1 overflow-y-auto p-2.5 space-y-1.5">
-                {wednesdayManifest.map((item) => {
-                  const active = activeWednesdayWeek === item.week_monday;
-                  return (
-                    <button
-                      key={item.week_monday}
-                      type="button"
-                      onClick={() => setSelectedWednesdayWeek(item.week_monday)}
-                      className={`w-full text-left relative rounded-lg px-3 py-2.5 transition-colors cursor-pointer overflow-hidden ${
-                        active ? 'bg-brand-tint' : 'bg-transparent hover:bg-row-hover'
-                      }`}
-                    >
-                      {active && (
-                        <span
-                          className="absolute left-0 top-1.5 bottom-1.5 w-[3px] rounded-r bg-brand"
-                          aria-hidden="true"
-                        />
-                      )}
-                      <div className="flex items-center justify-between gap-2 mb-1">
-                        <span className="font-mono text-xs font-semibold tabular-nums text-ink">
-                          {item.mon_date} ~ {item.wed_date}
-                        </span>
-                      </div>
-                      <div className="flex items-center justify-between gap-2 text-[11px] font-mono tabular-nums text-ink-secondary">
-                        <span>周一池 {item.monday_pool_count ?? item.monday_top_count}</span>
-                        <span className="inline-flex items-center gap-0.5 px-1.5 py-0.2 rounded-full text-[10px] font-semibold bg-brand/10 text-brand">
-                          入选 {item.overlap_count}
-                        </span>
-                      </div>
-                    </button>
-                  );
-                })}
-              </div>
-            </aside>
-          )}
-
-          {loadingManifest || loadingWednesday ? (
-            <main className="flex-1 min-w-0 p-4 lg:p-6">
-              <div className="py-24 flex flex-col items-center justify-center gap-2 text-ink-secondary text-sm">
-                <Loader2 className="w-6 h-6 animate-spin text-brand" />
-                正在加载「周三见」数据...
-              </div>
-            </main>
-          ) : wednesdayManifest.length === 0 ? (
-            <main className="flex-1 min-w-0 p-4 lg:p-6">
-              <div className="max-w-xl mx-auto mt-10 rounded-xl bg-surface shadow-card p-6 text-center space-y-2">
-                <CalendarDays className="w-7 h-7 text-ink-muted mx-auto" />
-                <h2 className="text-base font-semibold text-ink">暂无「周三见」归档数据</h2>
-                <p className="text-xs text-ink-secondary leading-relaxed">
-                  每周三北京时间 15:35 自动运行发布；也可前往 GitHub 仓库的 Actions 页面手动触发一次
-                  <span className="font-mono text-ink"> Weekly Wednesday (&quot;周三见&quot;) Screener </span>
-                  生成首份周报。
-                </p>
-              </div>
-            </main>
-          ) : (
-            <WednesdayWorkspace
-              detail={activeWednesdayDetail}
-              colorScheme={colorScheme}
-              isStatic
-              onOpenKline={(stock, list, index) =>
-                setKlineTarget({
-                  market: 'ashare',
-                  stock,
-                  asOf: activeWednesdayDetail?.wed_date || '',
-                  list,
-                  index,
-                })
-              }
-            />
-          )}
-        </div>
-      ) : (
-        <div className="flex-1 flex min-h-0">
+      <div className="flex-1 flex min-h-0">
           {/* Desktop History Sidebar */}
           {!loadingManifest && marketSummaries.length > 0 && (
             sidebarCollapsed ? (
@@ -735,7 +567,6 @@ export const PagesApp: React.FC = () => {
           )}
         </main>
       </div>
-      )}
 
       {/* Footer */}
       <footer className="border-t border-hairline bg-surface/70 px-4 py-3 text-center text-[11px] text-ink-muted">

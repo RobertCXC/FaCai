@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { BarChart3, Flame, Layers, Radar, Sparkles, TrendingUp } from 'lucide-react';
-import { api } from './api/client';
+import { api, isDesktopRuntime } from './api/client';
 import { AddToThemeModal, type PendingThemeStock } from './components/AddToThemeModal';
 import { AppearanceHistoryModal } from './components/AppearanceHistoryModal';
 import { BatchDashboard } from './components/BatchDashboard';
@@ -114,6 +114,7 @@ export const App: React.FC = () => {
   >(null);
 
   const [activeTab, setActiveTab] = useState<WorkspaceTab>('screener');
+  const isDesktop = isDesktopRuntime();
   const [tuesdayRuns, setTuesdayRuns] = useState<TuesdayRunSummary[]>([]);
   const [tuesdayDetail, setTuesdayDetail] = useState<TuesdayRunDetail | null>(null);
   const [wednesdayRuns, setWednesdayRuns] = useState<WednesdayRunSummary[]>([]);
@@ -414,8 +415,10 @@ export const App: React.FC = () => {
 
   useEffect(() => {
     refreshHistory(true);
-    void refreshTuesdayHistory(true);
-    void refreshWednesdayHistory(true);
+    if (isDesktop) {
+      void refreshTuesdayHistory(true);
+      void refreshWednesdayHistory(true);
+    }
     api
       .getActiveTask()
       .then((task) => {
@@ -431,7 +434,7 @@ export const App: React.FC = () => {
     return () => {
       sseCleanupRef.current?.();
     };
-  }, [attachTaskStream, refreshHistory, refreshTuesdayHistory, refreshWednesdayHistory]);
+  }, [attachTaskStream, isDesktop, refreshHistory, refreshTuesdayHistory, refreshWednesdayHistory]);
 
   const currentSelectedStrategies = selectedStrategiesByMarket[market];
 
@@ -597,30 +600,34 @@ export const App: React.FC = () => {
               <Radar className="w-3.5 h-3.5" />
               趋势选股看板
             </button>
-            <button
-              type="button"
-              onClick={() => setActiveTab('tuesday')}
-              className={`h-full inline-flex items-center gap-1.5 px-3 text-xs transition-colors border-b-2 cursor-pointer ${
-                activeTab === 'tuesday'
-                  ? 'border-brand text-brand font-semibold'
-                  : 'border-transparent text-ink-secondary hover:text-ink font-medium'
-              }`}
-            >
-              <Flame className="w-3.5 h-3.5" />
-              周二见
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveTab('wednesday')}
-              className={`h-full inline-flex items-center gap-1.5 px-3 text-xs transition-colors border-b-2 cursor-pointer ${
-                activeTab === 'wednesday'
-                  ? 'border-brand text-brand font-semibold'
-                  : 'border-transparent text-ink-secondary hover:text-ink font-medium'
-              }`}
-            >
-              <Sparkles className="w-3.5 h-3.5" />
-              周三见
-            </button>
+            {isDesktop && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('tuesday')}
+                  className={`h-full inline-flex items-center gap-1.5 px-3 text-xs transition-colors border-b-2 cursor-pointer ${
+                    activeTab === 'tuesday'
+                      ? 'border-brand text-brand font-semibold'
+                      : 'border-transparent text-ink-secondary hover:text-ink font-medium'
+                  }`}
+                >
+                  <Flame className="w-3.5 h-3.5" />
+                  周二见
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('wednesday')}
+                  className={`h-full inline-flex items-center gap-1.5 px-3 text-xs transition-colors border-b-2 cursor-pointer ${
+                    activeTab === 'wednesday'
+                      ? 'border-brand text-brand font-semibold'
+                      : 'border-transparent text-ink-secondary hover:text-ink font-medium'
+                  }`}
+                >
+                  <Sparkles className="w-3.5 h-3.5" />
+                  周三见
+                </button>
+              </>
+            )}
             <button
               type="button"
               onClick={() => setActiveTab('themes')}
@@ -676,7 +683,7 @@ export const App: React.FC = () => {
             setKlineTarget({ market: targetMarket, stock, list, index })
           }
         />
-      ) : activeTab === 'tuesday' ? (
+      ) : isDesktop && activeTab === 'tuesday' ? (
         <div className="flex-1 flex overflow-hidden">
           <TuesdayHistorySidebar
             runs={tuesdayRuns}
@@ -727,7 +734,7 @@ export const App: React.FC = () => {
             />
           </div>
         </div>
-      ) : activeTab === 'wednesday' ? (
+      ) : isDesktop && activeTab === 'wednesday' ? (
         <div className="flex-1 flex overflow-hidden">
           <WednesdayHistorySidebar
             runs={wednesdayRuns}
