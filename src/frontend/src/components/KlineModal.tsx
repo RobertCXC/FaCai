@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { createChart, ColorType, LineStyle } from 'lightweight-charts';
+import { createChart, ColorType, LineStyle, type IChartApi } from 'lightweight-charts';
 import {
   AlertCircle,
   CalendarDays,
@@ -8,6 +8,8 @@ import {
   ExternalLink,
   Keyboard,
   Loader2,
+  Lock,
+  Unlock,
   X,
 } from 'lucide-react';
 import { api, openExternalURL } from '../api/client';
@@ -27,13 +29,64 @@ import type {
 } from '../types/screener';
 import { getAppearanceBadgeTone } from './AppearanceBadge';
 
-const NAV_HINT_DISMISSED_KEY = 'givememoney.klineNavHintDismissed.v1';
+const NAV_HINT_DISMISSED_KEY = 'givememoney.klineNavHintDismissed.v2';
+const ZOOM_LOCKED_KEY = 'givememoney.klineZoomLocked.v1';
+const ZOOM_LOCKED_SPANS_KEY = 'givememoney.klineZoomSpans.v1';
+
+const MIN_VISIBLE_BARS = 10;
+const RIGHT_MARGIN_BARS = 4;
+const ZOOM_IN_FACTOR = 0.8;
+const ZOOM_OUT_FACTOR = 1.25;
+
+type LockedSpanMap = Partial<Record<KlineIntervalType, number>>;
 
 function readNavHintDismissed(): boolean {
   try {
     return window.localStorage.getItem(NAV_HINT_DISMISSED_KEY) === '1';
   } catch {
     return false;
+  }
+}
+
+function readZoomLocked(): boolean {
+  try {
+    return window.localStorage.getItem(ZOOM_LOCKED_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function readZoomSpans(): LockedSpanMap {
+  try {
+    const raw = window.localStorage.getItem(ZOOM_LOCKED_SPANS_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    const out: LockedSpanMap = {};
+    for (const key of ['daily', 'weekly'] as const) {
+      const val = parsed?.[key];
+      if (typeof val === 'number' && Number.isFinite(val) && val >= MIN_VISIBLE_BARS) {
+        out[key] = val;
+      }
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+function writeZoomSpans(spans: LockedSpanMap): void {
+  try {
+    window.localStorage.setItem(ZOOM_LOCKED_SPANS_KEY, JSON.stringify(spans));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function clearZoomSpans(): void {
+  try {
+    window.localStorage.removeItem(ZOOM_LOCKED_SPANS_KEY);
+  } catch {
+    // ignore storage errors
   }
 }
 
@@ -77,6 +130,7 @@ export const KlineModal: React.FC<KlineModalProps> = ({
   const canNavigate = Boolean(onNavigate && listLength > 1 && resolvedIndex >= 0);
 
   const chartContainerRef = useRef<HTMLDivElement | null>(null);
+  const chartRef = useRef<IChartApi | null>(null);
   const klineCacheRef = useRef<Map<string, KlineResponse>>(new Map());
   // Keep initial interval based on the first opened stock; preserve user choice while flipping.
   const [interval, setInterval] = useState<KlineIntervalType>(() =>
@@ -93,6 +147,14 @@ export const KlineModal: React.FC<KlineModalProps> = ({
   );
   const [fetchedAppearance, setFetchedAppearance] = useState<AppearanceStats | null>(null);
   const [navHintDismissed, setNavHintDismissed] = useState<boolean>(readNavHintDismissed);
+  const [zoomLocked, setZoomLocked] = useState<boolean>(readZoomLocked);
+  const dataRef = useRef<KlineResponse | null>(data);
+  dataRef.current = data;
+  const intervalRef = useRef<KlineIntervalType>(interval);
+  intervalRef.current = interval;
+  const zoomLockedRef = useRef<boolean>(zoomLocked);
+  zoomLockedRef.current = zoomLocked;
+  const lockedSpansRef = useRef<LockedSpanMap>(zoomLocked ? readZoomSpans() : {});
   const appearanceStats = stock.appearance_30d ?? fetchedAppearance;
 
   const dismissNavHint = useCallback(() => {
@@ -101,6 +163,30 @@ export const KlineModal: React.FC<KlineModalProps> = ({
       window.localStorage.setItem(NAV_HINT_DISMISSED_KEY, '1');
     } catch {
       // ignore storage errors
+    }
+  }, []);
+
+  const toggleZoomLock = useCallback(() => {
+    const next = !zoomLockedRef.current;
+    zoomLockedRef.current = next;
+    setZoomLocked(next);
+    try {
+      window.localStorage.setItem(ZOOM_LOCKED_KEY, next ? '1' : '0');
+    } catch {
+      // ignore storage errors
+    }
+    if (next) {
+      const range = chartRef.current?.timeScale().getVisibleLogicalRange();
+      if (range && Number.isFinite(range.to - range.from) && range.to - range.from > 0) {
+        lockedSpansRef.current[intervalRef.current] = Math.max(
+          MIN_VISIBLE_BARS,
+          range.to - range.from,
+        );
+        writeZoomSpans(lockedSpansRef.current);
+      }
+    } else {
+      lockedSpansRef.current = {};
+      clearZoomSpans();
     }
   }, []);
 
@@ -115,6 +201,39 @@ export const KlineModal: React.FC<KlineModalProps> = ({
     const nextIdx = (resolvedIndex + 1) % listLength;
     onNavigate(nextIdx);
   }, [canNavigate, onNavigate, resolvedIndex, listLength]);
+
+  const handleZoom = useCallback((direction: 'in' | 'out') => {
+    const chart = chartRef.current;
+    const currentData = dataRef.current;
+    if (!chart || !currentData || currentData.candles.length === 0) return;
+
+    const timeScale = chart.timeScale();
+    const range = timeScale.getVisibleLogicalRange();
+    if (!range) return;
+
+    const currentSpan = range.to - range.from;
+    if (!Number.isFinite(currentSpan) || currentSpan <= 0) return;
+
+    const len = currentData.candles.length;
+    const maxSpan = Math.max(len + 8, MIN_VISIBLE_BARS);
+    const factor = direction === 'in' ? ZOOM_IN_FACTOR : ZOOM_OUT_FACTOR;
+    const nextSpan = Math.min(maxSpan, Math.max(MIN_VISIBLE_BARS, currentSpan * factor));
+
+    let nextTo: number = range.to;
+    let nextFrom: number = nextTo - nextSpan;
+    if (nextFrom < -RIGHT_MARGIN_BARS && nextTo < len + RIGHT_MARGIN_BARS) {
+      const shift = Math.min(-RIGHT_MARGIN_BARS - nextFrom, len + RIGHT_MARGIN_BARS - nextTo);
+      nextFrom += shift;
+      nextTo += shift;
+    }
+
+    timeScale.setVisibleLogicalRange({ from: nextFrom, to: nextTo });
+
+    if (zoomLockedRef.current) {
+      lockedSpansRef.current[intervalRef.current] = nextSpan;
+      writeZoomSpans(lockedSpansRef.current);
+    }
+  }, []);
 
   useEffect(() => {
     setFetchedAppearance(null);
@@ -208,23 +327,31 @@ export const KlineModal: React.FC<KlineModalProps> = ({
         onClose();
         return;
       }
-      if (!canNavigate) return;
+      if (e.altKey || e.ctrlKey || e.metaKey) return;
       const target = e.target as HTMLElement | null;
       const tag = target?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target?.isContentEditable) {
         return;
       }
-      if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') {
+      if (e.key === 'ArrowLeft') {
+        if (!canNavigate) return;
         e.preventDefault();
         handleGoPrev();
-      } else if (e.key === 'ArrowRight' || e.key === 'ArrowDown') {
+      } else if (e.key === 'ArrowRight') {
+        if (!canNavigate) return;
         e.preventDefault();
         handleGoNext();
+      } else if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        handleZoom('in');
+      } else if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        handleZoom('out');
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [onClose, canNavigate, handleGoPrev, handleGoNext]);
+  }, [onClose, canNavigate, handleGoPrev, handleGoNext, handleZoom]);
 
   useEffect(() => {
     if (!data || !chartContainerRef.current) return;
@@ -341,14 +468,51 @@ export const KlineModal: React.FC<KlineModalProps> = ({
       line.setData(pts);
     }
 
-    // Show latest ~130 daily bars or ~75 weekly bars by default
+    chartRef.current = chart;
+
+    // Show locked span if enabled, or latest ~130 daily bars / ~75 weekly bars by default
     const len = data.candles.length;
     const defaultSpan = interval === 'weekly' ? 75 : 130;
-    if (len > defaultSpan) {
-      chart.timeScale().setVisibleLogicalRange({ from: len - defaultSpan, to: len + 4 });
+    const savedSpan = zoomLockedRef.current ? lockedSpansRef.current[interval] : undefined;
+    const targetSpan =
+      typeof savedSpan === 'number' && Number.isFinite(savedSpan) && savedSpan > 0
+        ? Math.max(MIN_VISIBLE_BARS, savedSpan)
+        : null;
+
+    if (targetSpan !== null) {
+      if (len + RIGHT_MARGIN_BARS > targetSpan) {
+        chart.timeScale().setVisibleLogicalRange({
+          from: len + RIGHT_MARGIN_BARS - targetSpan,
+          to: len + RIGHT_MARGIN_BARS,
+        });
+      } else {
+        chart.timeScale().fitContent();
+      }
+    } else if (len > defaultSpan) {
+      chart.timeScale().setVisibleLogicalRange({
+        from: len - defaultSpan,
+        to: len + RIGHT_MARGIN_BARS,
+      });
     } else {
       chart.timeScale().fitContent();
     }
+
+    const container = chartContainerRef.current;
+    let interactionRaf = 0;
+    const syncZoomSpanOnInteraction = () => {
+      if (interactionRaf) window.cancelAnimationFrame(interactionRaf);
+      interactionRaf = window.requestAnimationFrame(() => {
+        interactionRaf = 0;
+        if (!zoomLockedRef.current) return;
+        const r = chart.timeScale().getVisibleLogicalRange();
+        if (r && Number.isFinite(r.to - r.from) && r.to - r.from > 0) {
+          lockedSpansRef.current[interval] = Math.max(MIN_VISIBLE_BARS, r.to - r.from);
+          writeZoomSpans(lockedSpansRef.current);
+        }
+      });
+    };
+    container.addEventListener('wheel', syncZoomSpanOnInteraction, { passive: true });
+    container.addEventListener('pointerup', syncZoomSpanOnInteraction, { passive: true });
 
     const handleResize = () => {
       if (chartContainerRef.current) {
@@ -358,6 +522,10 @@ export const KlineModal: React.FC<KlineModalProps> = ({
     window.addEventListener('resize', handleResize);
     return () => {
       window.removeEventListener('resize', handleResize);
+      container.removeEventListener('wheel', syncZoomSpanOnInteraction);
+      container.removeEventListener('pointerup', syncZoomSpanOnInteraction);
+      if (interactionRaf) window.cancelAnimationFrame(interactionRaf);
+      chartRef.current = null;
       chart.remove();
     };
   }, [
@@ -421,7 +589,7 @@ export const KlineModal: React.FC<KlineModalProps> = ({
                 <button
                   type="button"
                   onClick={handleGoPrev}
-                  title="上一只 (← 或 ↑)"
+                  title="上一只 (←)"
                   aria-label="上一只股票"
                   className="inline-flex items-center gap-0.5 h-6 px-2 rounded-md text-[11px] font-medium text-ink-secondary hover:text-ink hover:bg-surface transition-colors cursor-pointer"
                 >
@@ -434,7 +602,7 @@ export const KlineModal: React.FC<KlineModalProps> = ({
                 <button
                   type="button"
                   onClick={handleGoNext}
-                  title="下一只 (→ 或 ↓)"
+                  title="下一只 (→)"
                   aria-label="下一只股票"
                   className="inline-flex items-center gap-0.5 h-6 px-2 rounded-md text-[11px] font-medium text-ink-secondary hover:text-ink hover:bg-surface transition-colors cursor-pointer"
                 >
@@ -443,6 +611,29 @@ export const KlineModal: React.FC<KlineModalProps> = ({
                 </button>
               </div>
             )}
+            <button
+              type="button"
+              onClick={toggleZoomLock}
+              aria-pressed={zoomLocked}
+              aria-label="锁定缩放"
+              title={
+                zoomLocked
+                  ? '已锁定缩放比例：切换股票时保留当前缩放（点击取消锁定）'
+                  : '锁定缩放比例：点击后切换股票将保留当前 K 线缩放'
+              }
+              className={`inline-flex items-center justify-center gap-1 h-7 min-w-7 px-2 rounded-lg border text-[11px] font-medium transition-colors cursor-pointer ${
+                zoomLocked
+                  ? 'border-brand bg-brand text-white hover:bg-brand-hover'
+                  : 'border-control bg-surface text-ink-secondary hover:text-ink hover:bg-row-hover'
+              }`}
+            >
+              {zoomLocked ? (
+                <Lock className="w-3.5 h-3.5" aria-hidden="true" />
+              ) : (
+                <Unlock className="w-3.5 h-3.5" aria-hidden="true" />
+              )}
+              <span className="hidden sm:inline">锁定缩放</span>
+            </button>
             {externalUrl && (
               <a
                 href={externalUrl}
@@ -468,28 +659,44 @@ export const KlineModal: React.FC<KlineModalProps> = ({
         </div>
 
         {/* One-time dismissible keyboard shortcut hint */}
-        {canNavigate && !navHintDismissed && (
+        {!navHintDismissed && (
           <div className="px-5 py-2 bg-brand-tint/70 border-b border-brand-border/60 flex items-center justify-between gap-3 text-xs text-ink">
             <div className="flex items-center gap-2 min-w-0 flex-wrap">
-              <Keyboard className="w-3.5 h-3.5 text-brand shrink-0" />
+              <Keyboard className="w-3.5 h-3.5 text-brand shrink-0" aria-hidden="true" />
               <span>
-                小提示：直接按键盘
-                <kbd className="mx-1 px-1.5 py-0.5 rounded bg-surface border border-control font-mono text-[11px] font-semibold text-ink">
-                  ↑
-                </kbd>
-                /
-                <kbd className="mx-1 px-1.5 py-0.5 rounded bg-surface border border-control font-mono text-[11px] font-semibold text-ink">
-                  ←
-                </kbd>
-                切换上一只，按
-                <kbd className="mx-1 px-1.5 py-0.5 rounded bg-surface border border-control font-mono text-[11px] font-semibold text-ink">
-                  ↓
-                </kbd>
-                /
-                <kbd className="mx-1 px-1.5 py-0.5 rounded bg-surface border border-control font-mono text-[11px] font-semibold text-ink">
-                  →
-                </kbd>
-                切换下一只股票（首尾自动循环）。
+                {canNavigate ? (
+                  <>
+                    小提示：按
+                    <kbd className="mx-1 px-1.5 py-0.5 rounded bg-surface border border-control font-mono text-[11px] font-semibold text-ink">
+                      ←
+                    </kbd>
+                    /
+                    <kbd className="mx-1 px-1.5 py-0.5 rounded bg-surface border border-control font-mono text-[11px] font-semibold text-ink">
+                      →
+                    </kbd>
+                    切换上一只 / 下一只股票（首尾循环），按
+                    <kbd className="mx-1 px-1.5 py-0.5 rounded bg-surface border border-control font-mono text-[11px] font-semibold text-ink">
+                      ↑
+                    </kbd>
+                    /
+                    <kbd className="mx-1 px-1.5 py-0.5 rounded bg-surface border border-control font-mono text-[11px] font-semibold text-ink">
+                      ↓
+                    </kbd>
+                    放大 / 缩小 K 线图。
+                  </>
+                ) : (
+                  <>
+                    小提示：按
+                    <kbd className="mx-1 px-1.5 py-0.5 rounded bg-surface border border-control font-mono text-[11px] font-semibold text-ink">
+                      ↑
+                    </kbd>
+                    /
+                    <kbd className="mx-1 px-1.5 py-0.5 rounded bg-surface border border-control font-mono text-[11px] font-semibold text-ink">
+                      ↓
+                    </kbd>
+                    放大 / 缩小 K 线图，点击右上角锁图标可保留缩放比例。
+                  </>
+                )}
               </span>
             </div>
             <button
