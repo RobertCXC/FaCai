@@ -16,6 +16,12 @@ type marketProvider struct {
 	client *market.Client
 }
 
+// NewMarketProvider adapts *market.Client to screener.MarketProvider so cmd/server
+// and other entrypoints can reuse the same adapter without coupling screener to market.
+func NewMarketProvider(client *market.Client) screener.MarketProvider {
+	return newMarketProvider(client)
+}
+
 func newMarketProvider(client *market.Client) screener.MarketProvider {
 	if client == nil {
 		client = market.NewClient(market.ClientOptions{})
