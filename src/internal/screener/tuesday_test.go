@@ -132,17 +132,21 @@ func TestTuesdayFreezeAndLiveComparison(t *testing.T) {
 		// Top 3 are: #1 600519, #2 bj830799 (BSE), #3 688981.
 		// After dropping bj830799 without backfilling, #4 000001 / #5 300750 are NOT pulled in!
 		topSnapshots: []AShareCandidate{
-			{Code: "600519", TXSymbol: "sh600519", Name: "贵州茅台", Board: "沪主板", AmountYuan: tuePtrF(5e9), MCapYuan: tuePtrF(1.9e12)},
+			{Code: "600519", TXSymbol: "sh600519", Name: "贵州茅台", Board: "沪主板", Industry: "白酒", AmountYuan: tuePtrF(5e9), MCapYuan: tuePtrF(1.9e12)},
 			{Code: "830799", TXSymbol: "bj830799", Name: "北交测试", Board: "北交所", AmountYuan: tuePtrF(4.5e9)},
 			{Code: "688981", TXSymbol: "sh688981", Name: "中芯国际", Board: "科创板", AmountYuan: tuePtrF(4e9), MCapYuan: tuePtrF(5e11)},
 			{Code: "000001", TXSymbol: "sz000001", Name: "平安银行", Board: "深主板", AmountYuan: tuePtrF(3e9), MCapYuan: tuePtrF(2.3e11)},
 			{Code: "300750", TXSymbol: "sz300750", Name: "宁德时代", Board: "创业板", AmountYuan: tuePtrF(2e9), MCapYuan: tuePtrF(9e11)},
 		},
 		snapshots: []AShareCandidate{
-			{Code: "600519", TXSymbol: "sh600519", Name: "贵州茅台", Board: "沪主板", AmountYuan: tuePtrF(5e9), MCapYuan: tuePtrF(1.9e12)},
+			{Code: "600519", TXSymbol: "sh600519", Name: "贵州茅台", Board: "沪主板", Industry: "白酒", AmountYuan: tuePtrF(5e9), MCapYuan: tuePtrF(1.9e12)},
 			{Code: "688981", TXSymbol: "sh688981", Name: "中芯国际", Board: "科创板", AmountYuan: tuePtrF(4e9), MCapYuan: tuePtrF(5e11)},
 			{Code: "000001", TXSymbol: "sz000001", Name: "平安银行", Board: "深主板", AmountYuan: tuePtrF(3e9), MCapYuan: tuePtrF(2.3e11)},
 			{Code: "300750", TXSymbol: "sz300750", Name: "宁德时代", Board: "创业板", AmountYuan: tuePtrF(2e9), MCapYuan: tuePtrF(9e11)},
+		},
+		conceptsMap: map[string][]string{
+			"600519": {"融资融券", "白酒", "高端消费", "核心资产"},
+			"688981": {"半导体概念", "芯片概念", "中芯国际概念"},
 		},
 		dailyMap: map[string][]Bar{
 			// 600519: mon_high (1500) <= prev_high (1500) -> EQUAL, KEPT!
@@ -197,6 +201,15 @@ func TestTuesdayFreezeAndLiveComparison(t *testing.T) {
 	if out.CandidatePool[0]["code"] != "600519" || out.CandidatePool[1]["code"] != "688981" {
 		t.Fatalf("unexpected candidate order: %v, %v", out.CandidatePool[0]["code"], out.CandidatePool[1]["code"])
 	}
+	if out.CandidatePool[0]["industry"] != "白酒" {
+		t.Fatalf("expected 600519 industry 白酒, got %#v", out.CandidatePool[0]["industry"])
+	}
+	if gotThemes := extractStringSlice(out.CandidatePool[0]["core_themes"]); len(gotThemes) != 2 || gotThemes[0] != "高端消费" || gotThemes[1] != "核心资产" {
+		t.Fatalf("expected 600519 filtered core_themes [高端消费 核心资产], got %#v", gotThemes)
+	}
+	if gotThemes := extractStringSlice(out.CandidatePool[1]["core_themes"]); len(gotThemes) != 2 || gotThemes[0] != "半导体概念" || gotThemes[1] != "芯片概念" {
+		t.Fatalf("expected 688981 core_themes [半导体概念 芯片概念], got %#v", gotThemes)
+	}
 	if len(out.MatchedPool) != 0 {
 		t.Fatalf("expected empty MatchedPool on Monday post-close before Tuesday opens, got %d", len(out.MatchedPool))
 	}
@@ -228,6 +241,12 @@ func TestTuesdayFreezeAndLiveComparison(t *testing.T) {
 	}
 	if resMid.MatchedPool[0]["code"] != "600519" {
 		t.Fatalf("expected 600519 matched, got %v", resMid.MatchedPool[0]["code"])
+	}
+	if resMid.MatchedPool[0]["industry"] != "白酒" {
+		t.Fatalf("expected matched 600519 industry 白酒, got %#v", resMid.MatchedPool[0]["industry"])
+	}
+	if gotThemes := extractStringSlice(resMid.MatchedPool[0]["core_themes"]); len(gotThemes) != 2 || gotThemes[0] != "高端消费" || gotThemes[1] != "核心资产" {
+		t.Fatalf("expected matched 600519 core_themes [高端消费 核心资产], got %#v", gotThemes)
 	}
 
 	// Case C: Stale quote date from Monday (suspended on Tuesday) must NOT match.

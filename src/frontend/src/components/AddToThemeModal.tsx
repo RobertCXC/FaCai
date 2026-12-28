@@ -22,6 +22,7 @@ interface AddToThemeModalProps {
   market: ThemeMarketType;
   stocks: PendingThemeStock[];
   onClose: () => void;
+  onAdded?: () => void;
   onNavigateToTheme?: (market: ThemeMarketType, themeId: number) => void;
 }
 
@@ -29,6 +30,7 @@ export const AddToThemeModal: React.FC<AddToThemeModalProps> = ({
   market,
   stocks,
   onClose,
+  onAdded,
   onNavigateToTheme,
 }) => {
   const [themes, setThemes] = useState<Theme[]>([]);
@@ -121,6 +123,7 @@ export const AddToThemeModal: React.FC<AddToThemeModalProps> = ({
 
       const res = await api.batchAddThemeStocks(targetThemeId, items);
       setResult(res);
+      onAdded?.();
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : '加入主题失败');
     } finally {

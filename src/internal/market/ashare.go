@@ -18,7 +18,7 @@ const (
 	eastmoneyFSAshare             = "m:0+t:6,m:0+t:80,m:1+t:2,m:1+t:23"
 	eastmoneyFSAshareWithBSE      = "m:0+t:6,m:0+t:80,m:1+t:2,m:1+t:23,m:0+t:81+s:2048"
 	eastmoneyClistFields          = "f2,f3,f5,f6,f7,f8,f10,f12,f13,f14,f15,f16,f17,f18,f20,f21,f24,f25,f26,f100"
-	eastmoneyMinimalTurnoverFields = "f2,f3,f6,f12,f13,f14,f20"
+	eastmoneyMinimalTurnoverFields = "f2,f3,f6,f12,f13,f14,f20,f100"
 	tencentRankPageSize    = 200
 	tencentRankMaxOffset   = 6000
 	eastmoneyMaxPages      = 65

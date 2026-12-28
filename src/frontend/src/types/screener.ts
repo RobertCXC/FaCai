@@ -675,7 +675,9 @@ export interface TuesdayCandidateRow {
   mon_amount: number;
   mcap_yi: number | null;
   has_curve?: boolean;
-  core_themes?: string[];
+  industry?: string | null;
+  core_themes?: string[] | null;
+  user_themes?: string[] | null;
 }
 
 export interface TuesdayMatchedRow extends TuesdayCandidateRow {

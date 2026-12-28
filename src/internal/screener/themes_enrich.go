@@ -7,6 +7,106 @@ import (
 	"sync"
 )
 
+func fetchCoreConceptsForCodes(
+	ctx context.Context,
+	cp ConceptProvider,
+	uniqueCodes []string,
+	workers int,
+	useProxy bool,
+	onProgress func(done, total int),
+) (map[string][]string, error) {
+	conceptsByCode := make(map[string][]string, len(uniqueCodes))
+	if cp == nil || len(uniqueCodes) == 0 {
+		return conceptsByCode, nil
+	}
+
+	type conceptResult struct {
+		code   string
+		themes []string
+	}
+
+	workerCtx, cancelWorkers := context.WithCancel(ctx)
+	defer cancelWorkers()
+
+	jobs := make(chan string, len(uniqueCodes))
+	for _, code := range uniqueCodes {
+		jobs <- code
+	}
+	close(jobs)
+
+	w := normalizeWorkers(workers)
+	workerCount := min(min(WednesdayThemeMaxWorkers, w), len(uniqueCodes))
+	resultsCh := make(chan conceptResult, len(uniqueCodes))
+	var wg sync.WaitGroup
+	for range workerCount {
+		wg.Go(func() {
+			for code := range jobs {
+				if workerCtx.Err() != nil {
+					return
+				}
+				raw, err := cp.FetchCoreConcepts(workerCtx, code, useProxy)
+				if workerCtx.Err() != nil {
+					return
+				}
+				if err != nil || len(raw) == 0 {
+					resultsCh <- conceptResult{code: code, themes: []string{}}
+					continue
+				}
+				// Keep a small buffer so we can still return up to 2 distinct concepts
+				// after deduplicating against snapshot industry.
+				filtered := FilterWednesdayConcepts(raw, DefaultWednesdayNoiseKeywords, WednesdayMaxCoreThemes+1)
+				resultsCh <- conceptResult{code: code, themes: filtered}
+			}
+		})
+	}
+
+	go func() {
+		wg.Wait()
+		close(resultsCh)
+	}()
+
+	done := 0
+	cancelled := false
+	for res := range resultsCh {
+		if ctx.Err() != nil {
+			cancelWorkers()
+			cancelled = true
+			continue
+		}
+		done++
+		conceptsByCode[res.code] = res.themes
+		if onProgress != nil {
+			onProgress(done, len(uniqueCodes))
+		}
+	}
+	wg.Wait()
+	if cancelled || ctx.Err() != nil {
+		return nil, ErrCancelled
+	}
+	return conceptsByCode, nil
+}
+
+func applyIndustryAndCoreThemes(row map[string]any, fallbackIndustry string, rawThemes []string) {
+	ind := strings.TrimSpace(fallbackIndustry)
+	if existing, ok := row["industry"].(string); ok && strings.TrimSpace(existing) != "" {
+		ind = strings.TrimSpace(existing)
+	}
+	row["industry"] = ind
+
+	picked := make([]string, 0, WednesdayMaxCoreThemes)
+	for _, t := range rawThemes {
+		t = strings.TrimSpace(t)
+		if t == "" || (ind != "" && t == ind) {
+			continue
+		}
+		picked = append(picked, t)
+		if len(picked) >= WednesdayMaxCoreThemes {
+			break
+		}
+	}
+	row["core_themes"] = picked
+}
+
 // EnrichAShareRowThemes attaches industry (from candidate snapshots when present)
 // and filtered Eastmoney F10 core_themes (max WednesdayMaxCoreThemes = 2, deduplicated
 // against industry) to final A-share screening results.
@@ -43,64 +143,10 @@ func EnrichAShareRowThemes(
 		safeBatchEmit(emit, "补全行业与主题", 96.0, 0, len(uniqueCodes), len(uniqueCodes),
 			fmt.Sprintf("正在补全 %d 只命中标的的核心概念（东财 F10）...", len(uniqueCodes)),
 			nil)
-
-		type conceptResult struct {
-			code   string
-			themes []string
-		}
-
-		workerCtx, cancelWorkers := context.WithCancel(ctx)
-		defer cancelWorkers()
-
-		jobs := make(chan string, len(uniqueCodes))
-		for _, code := range uniqueCodes {
-			jobs <- code
-		}
-		close(jobs)
-
-		w := normalizeWorkers(workers)
-		workerCount := min(min(WednesdayThemeMaxWorkers, w), len(uniqueCodes))
-		resultsCh := make(chan conceptResult, len(uniqueCodes))
-		var wg sync.WaitGroup
-		for range workerCount {
-			wg.Go(func() {
-				for code := range jobs {
-					if workerCtx.Err() != nil {
-						return
-					}
-					raw, err := cp.FetchCoreConcepts(workerCtx, code, useProxy)
-					if workerCtx.Err() != nil {
-						return
-					}
-					if err != nil || len(raw) == 0 {
-						resultsCh <- conceptResult{code: code, themes: []string{}}
-						continue
-					}
-					// Keep a small buffer so we can still return up to 2 distinct concepts
-					// after deduplicating against snapshot industry.
-					filtered := FilterWednesdayConcepts(raw, DefaultWednesdayNoiseKeywords, WednesdayMaxCoreThemes+1)
-					resultsCh <- conceptResult{code: code, themes: filtered}
-				}
-			})
-		}
-
-		go func() {
-			wg.Wait()
-			close(resultsCh)
-		}()
-
-		cancelled := false
-		for res := range resultsCh {
-			if ctx.Err() != nil {
-				cancelWorkers()
-				cancelled = true
-				continue
-			}
-			conceptsByCode[res.code] = res.themes
-		}
-		wg.Wait()
-		if cancelled || ctx.Err() != nil {
-			return ErrCancelled
+		var err error
+		conceptsByCode, err = fetchCoreConceptsForCodes(ctx, cp, uniqueCodes, workers, useProxy, nil)
+		if err != nil {
+			return err
 		}
 	}
 
@@ -108,26 +154,7 @@ func EnrichAShareRowThemes(
 		for _, row := range runs[i].Results {
 			code, _ := row["code"].(string)
 			code = strings.TrimSpace(code)
-
-			ind := strings.TrimSpace(industryByCode[code])
-			if existing, ok := row["industry"].(string); ok && strings.TrimSpace(existing) != "" {
-				ind = strings.TrimSpace(existing)
-			}
-			row["industry"] = ind
-
-			rawThemes := conceptsByCode[code]
-			picked := make([]string, 0, WednesdayMaxCoreThemes)
-			for _, t := range rawThemes {
-				t = strings.TrimSpace(t)
-				if t == "" || (ind != "" && t == ind) {
-					continue
-				}
-				picked = append(picked, t)
-				if len(picked) >= WednesdayMaxCoreThemes {
-					break
-				}
-			}
-			row["core_themes"] = picked
+			applyIndustryAndCoreThemes(row, industryByCode[code], conceptsByCode[code])
 		}
 	}
 	return nil

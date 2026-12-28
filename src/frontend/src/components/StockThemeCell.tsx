@@ -1,12 +1,17 @@
 import React from 'react';
-import type { StockRow } from '../types/screener';
+
+export interface StockTaxonomyData {
+  industry?: string | null;
+  core_themes?: string[] | null;
+  user_themes?: string[] | null;
+}
 
 interface ThemeTagItem {
   label: string;
   source: 'user' | 'auto';
 }
 
-export function getStockTaxonomy(row: StockRow): {
+export function getStockTaxonomy(row: StockTaxonomyData): {
   industry: string;
   themes: ThemeTagItem[];
   allLabels: string[];
@@ -43,18 +48,18 @@ export function getStockTaxonomy(row: StockRow): {
   return { industry, themes, allLabels };
 }
 
-export function matchesStockTaxonomy(row: StockRow, keywordLower: string): boolean {
+export function matchesStockTaxonomy(row: StockTaxonomyData, keywordLower: string): boolean {
   if (!keywordLower) return false;
   const { allLabels } = getStockTaxonomy(row);
   return allLabels.some((label) => label.toLowerCase().includes(keywordLower));
 }
 
-export function getStockTaxonomySortKey(row: StockRow): string {
+export function getStockTaxonomySortKey(row: StockTaxonomyData): string {
   const { industry, themes } = getStockTaxonomy(row);
   return [industry, ...themes.map((t) => t.label)].filter(Boolean).join(' / ');
 }
 
-export function compareStockTaxonomy(a: StockRow, b: StockRow, asc: boolean): number {
+export function compareStockTaxonomy(a: StockTaxonomyData, b: StockTaxonomyData, asc: boolean): number {
   const ka = getStockTaxonomySortKey(a);
   const kb = getStockTaxonomySortKey(b);
   if (!ka && !kb) return 0;
@@ -65,7 +70,7 @@ export function compareStockTaxonomy(a: StockRow, b: StockRow, asc: boolean): nu
 }
 
 interface StockThemeCellProps {
-  row: StockRow;
+  row: StockTaxonomyData;
 }
 
 export const StockThemeCell: React.FC<StockThemeCellProps> = ({ row }) => {

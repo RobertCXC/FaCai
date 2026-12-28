@@ -173,6 +173,19 @@ func TestTuesdayEndpointsFreezeRefreshAndIsolationFromWednesday(t *testing.T) {
 	}
 	tueID := *finalTask.RunID
 
+	// Seed a local active theme for 600519 to verify user_themes enrichment.
+	th, err := database.CreateTheme(ctx, "消费主线", "ashare", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.AddStockToTheme(ctx, th.ID, db.ThemeStockCreateInput{
+		Symbol: "600519.SH",
+		Name:   "贵州茅台",
+		Market: "ashare",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
 	// Verify GET /api/tuesday/latest.
 	resp, err = http.Get(srv.URL + "/api/tuesday/latest")
 	if err != nil {
@@ -186,6 +199,14 @@ func TestTuesdayEndpointsFreezeRefreshAndIsolationFromWednesday(t *testing.T) {
 	if detail.ID != tueID || detail.TopN != 2500 || len(detail.CandidatePool) != 1 || detail.CandidatePool[0]["code"] != "600519" {
 		t.Fatalf("unexpected /api/tuesday/latest: %+v", detail)
 	}
+	coreRaw, _ := detail.CandidatePool[0]["core_themes"].([]any)
+	userRaw, _ := detail.CandidatePool[0]["user_themes"].([]any)
+	if len(coreRaw) != 1 || coreRaw[0] != "白酒概念" {
+		t.Fatalf("expected core_themes [白酒概念], got %#v", detail.CandidatePool[0]["core_themes"])
+	}
+	if len(userRaw) != 1 || userRaw[0] != "消费主线" {
+		t.Fatalf("expected user_themes [消费主线], got %#v", detail.CandidatePool[0]["user_themes"])
+	}
 
 	// Verify export endpoints for candidate pool.
 	resp, err = http.Get(fmt.Sprintf("%s/api/tuesday/%d/export?pool=candidate&format=csv", srv.URL, tueID))
@@ -194,7 +215,10 @@ func TestTuesdayEndpointsFreezeRefreshAndIsolationFromWednesday(t *testing.T) {
 	}
 	csvBytes, _ := io.ReadAll(resp.Body)
 	_ = resp.Body.Close()
-	if !bytes.HasPrefix(csvBytes, []byte{0xef, 0xbb, 0xbf}) || !strings.Contains(string(csvBytes), "600519") {
+	if !bytes.HasPrefix(csvBytes, []byte{0xef, 0xbb, 0xbf}) ||
+		!strings.Contains(string(csvBytes), "600519") ||
+		!strings.Contains(string(csvBytes), "白酒概念") ||
+		!strings.Contains(string(csvBytes), "消费主线") {
 		t.Fatalf("unexpected candidate CSV: %q", string(csvBytes))
 	}
 
@@ -213,6 +237,18 @@ func TestTuesdayRefreshWithChiRouterAndDeterministicClock(t *testing.T) {
 	}
 	defer func() { _ = database.Close() }()
 
+	th, err := database.CreateTheme(ctx, "高端消费", "ashare", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.AddStockToTheme(ctx, th.ID, db.ThemeStockCreateInput{
+		Symbol: "600519.SH",
+		Name:   "贵州茅台",
+		Market: "ashare",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
 	curve := make([]float64, screener.TuesdayMinuteSlots)
 	for i := range curve {
 		curve[i] = float64(i+1) * 1e7 // slot 60 (10:30) = 6.1e8
@@ -224,7 +260,7 @@ func TestTuesdayRefreshWithChiRouterAndDeterministicClock(t *testing.T) {
 		TueDate:       "2026-12-29",
 		TopN:          2500,
 		CandidatePool: []map[string]any{
-			{"code": "600519", "name": "贵州茅台", "board": "沪主板", "mon_amount_rank": 1, "mon_amount": 2.41e9, "mon_high": 1500.0, "prev_high": 1510.0},
+			{"code": "600519", "name": "贵州茅台", "board": "沪主板", "industry": "白酒", "core_themes": []string{"白酒概念"}, "mon_amount_rank": 1, "mon_amount": 2.41e9, "mon_high": 1500.0, "prev_high": 1510.0},
 			{"code": "688981", "name": "中芯国际", "board": "科创板", "mon_amount_rank": 2, "mon_amount": 2.41e9, "mon_high": 110.0, "prev_high": 112.0},
 		},
 		Curves: map[string][]float64{
@@ -281,5 +317,14 @@ func TestTuesdayRefreshWithChiRouterAndDeterministicClock(t *testing.T) {
 	}
 	if res.MatchedPool[0]["code"] != "600519" {
 		t.Fatalf("expected 600519 matched, got %+v", res.MatchedPool[0])
+	}
+	if res.MatchedPool[0]["industry"] != "白酒" {
+		t.Fatalf("expected matched industry 白酒, got %#v", res.MatchedPool[0]["industry"])
+	}
+	if coreRaw, _ := res.MatchedPool[0]["core_themes"].([]any); len(coreRaw) != 1 || coreRaw[0] != "白酒概念" {
+		t.Fatalf("expected matched core_themes [白酒概念], got %#v", res.MatchedPool[0]["core_themes"])
+	}
+	if userRaw, _ := res.MatchedPool[0]["user_themes"].([]any); len(userRaw) != 1 || userRaw[0] != "高端消费" {
+		t.Fatalf("expected matched user_themes [高端消费], got %#v", res.MatchedPool[0]["user_themes"])
 	}
 }

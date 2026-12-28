@@ -110,4 +110,51 @@ func TestEnrichThemesAndCSVExport(t *testing.T) {
 	if !reflect.DeepEqual(usMap["BRK.B"], []string{"AI算力主线"}) {
 		t.Fatalf("usMap[BRK.B]=%#v, want [AI算力主线]", usMap["BRK.B"])
 	}
+
+	// Test TuesdayRunDetail enrichment & FormatTuesdayCSV pipe-joining.
+	tueDetail := &TuesdayRunDetail{
+		CandidatePool: []map[string]any{
+			{
+				"code":        "600519",
+				"name":        "贵州茅台",
+				"board":       "沪主板",
+				"industry":    "白酒",
+				"core_themes": []string{"高端消费", "核心资产"},
+			},
+			{
+				"code":  "000001",
+				"name":  "平安银行",
+				"board": "深主板",
+			},
+		},
+		MatchedPool: []map[string]any{
+			{
+				"code":        "600519",
+				"name":        "贵州茅台",
+				"board":       "沪主板",
+				"industry":    "白酒",
+				"core_themes": []string{"高端消费", "核心资产"},
+			},
+		},
+	}
+	if err := d.EnrichTuesdayDetailThemes(ctx, tueDetail); err != nil {
+		t.Fatalf("EnrichTuesdayDetailThemes: %v", err)
+	}
+	if got := tueDetail.CandidatePool[0]["user_themes"]; !reflect.DeepEqual(got, []string{"人形机器人"}) {
+		t.Fatalf("tue candidate 600519 user_themes=%#v, want [人形机器人]", got)
+	}
+	if got := tueDetail.CandidatePool[1]["user_themes"]; !reflect.DeepEqual(got, []string{}) {
+		t.Fatalf("tue candidate 000001 user_themes=%#v, want non-nil empty []string", got)
+	}
+	if got := tueDetail.MatchedPool[0]["user_themes"]; !reflect.DeepEqual(got, []string{"人形机器人"}) {
+		t.Fatalf("tue matched 600519 user_themes=%#v, want [人形机器人]", got)
+	}
+	tueCSV, err := FormatTuesdayCSV(tueDetail.MatchedPool, "matched")
+	if err != nil {
+		t.Fatalf("FormatTuesdayCSV: %v", err)
+	}
+	tueCSVText := string(tueCSV)
+	if !strings.Contains(tueCSVText, "industry,core_themes,user_themes") || !strings.Contains(tueCSVText, "白酒,高端消费 | 核心资产,人形机器人") {
+		t.Fatalf("expected theme columns in Tuesday CSV, got:\n%s", tueCSVText)
+	}
 }

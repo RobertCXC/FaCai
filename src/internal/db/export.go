@@ -60,6 +60,9 @@ var tuesdayCandidateCSVFields = []string{
 	"code",
 	"name",
 	"board",
+	"industry",
+	"core_themes",
+	"user_themes",
 	"mon_amount_rank",
 	"mon_close",
 	"mon_change_pct",
@@ -77,6 +80,9 @@ var tuesdayMatchedCSVFields = []string{
 	"code",
 	"name",
 	"board",
+	"industry",
+	"core_themes",
+	"user_themes",
 	"as_of_time",
 	"tue_price",
 	"tue_change_pct",
@@ -318,7 +324,8 @@ func FormatTuesdayCSV(rows []map[string]any, pool string) ([]byte, error) {
 	record := make([]string, len(fields))
 	for _, row := range rows {
 		for i, col := range fields {
-			record[i] = formatCSVCell(row[col], false)
+			joinCol := col == "core_themes" || col == "user_themes"
+			record[i] = formatCSVCell(row[col], joinCol)
 		}
 		if err := w.Write(record); err != nil {
 			return nil, fmt.Errorf("write tuesday csv row: %w", err)

@@ -90,6 +90,10 @@ func (s *Server) handleGetLatestTuesday(w http.ResponseWriter, r *http.Request) 
 		writeNullJSON(w)
 		return
 	}
+	if err := s.opts.DB.EnrichTuesdayDetailThemes(r.Context(), detail); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
 	writeJSON(w, http.StatusOK, detail)
 }
 
@@ -128,6 +132,10 @@ func (s *Server) handleGetTuesdayRun(w http.ResponseWriter, r *http.Request) {
 	}
 	if detail == nil {
 		writeError(w, http.StatusNotFound, "周二见记录不存在")
+		return
+	}
+	if err := s.opts.DB.EnrichTuesdayDetailThemes(r.Context(), detail); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 	writeJSON(w, http.StatusOK, detail)
@@ -171,6 +179,10 @@ func (s *Server) handleRefreshTuesdayRun(w http.ResponseWriter, r *http.Request)
 	}
 	if detail == nil {
 		writeError(w, http.StatusNotFound, "周二见记录不存在")
+		return
+	}
+	if err := s.opts.DB.EnrichTuesdayDetailThemes(r.Context(), detail); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 
@@ -319,6 +331,7 @@ func (s *Server) handleExportTuesdayRun(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusNotFound, "周二见记录不存在")
 		return
 	}
+	_ = s.opts.DB.EnrichTuesdayDetailThemes(r.Context(), detail)
 
 	rows := detail.MatchedPool
 	if pool == "candidate" {

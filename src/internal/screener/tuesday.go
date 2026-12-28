@@ -371,6 +371,7 @@ func buildTuesdayCandidateRecord(
 		"tx_symbol":       txSym,
 		"name":            item.Name,
 		"board":           item.Board,
+		"industry":        strings.TrimSpace(item.Industry),
 		"prev_trade_date": prevDate,
 		"mon_date":        monDate,
 		"tue_date":        tueDate,
@@ -787,7 +788,7 @@ func RunTuesdayFreezeWithClock(
 			}
 
 			if done%50 == 0 || done == len(candidatePool) {
-				pct := RoundHalfEven(65.0+32.0*float64(done)/float64(len(candidatePool)), 1)
+				pct := RoundHalfEven(65.0+20.0*float64(done)/float64(len(candidatePool)), 1)
 				line := ""
 				if done%200 == 0 || done == len(candidatePool) {
 					line = fmt.Sprintf("分时曲线进度 %d/%d（已冻结 %d，缺失 %d）", done, len(candidatePool), curvesOK, curvesFail)
@@ -805,6 +806,44 @@ func RunTuesdayFreezeWithClock(
 			code, _ := row["code"].(string)
 			if _, ok := curves[code]; ok {
 				row["has_curve"] = true
+			}
+		}
+
+		if cp, ok := provider.(ConceptProvider); ok {
+			uniqueCodes := make([]string, 0, len(candidatePool))
+			seenCodes := make(map[string]struct{}, len(candidatePool))
+			for _, row := range candidatePool {
+				code, _ := row["code"].(string)
+				code = strings.TrimSpace(code)
+				if code == "" {
+					continue
+				}
+				if _, dup := seenCodes[code]; !dup {
+					seenCodes[code] = struct{}{}
+					uniqueCodes = append(uniqueCodes, code)
+				}
+			}
+			if len(uniqueCodes) > 0 {
+				safeEmit(emit, "提取核心主题", 85.0, 0, len(uniqueCodes), len(candidatePool),
+					fmt.Sprintf("正在为 %d 只候选标的补全核心概念/主题（东财 F10）...", len(uniqueCodes)))
+				conceptsByCode, cErr := fetchCoreConceptsForCodes(ctx, cp, uniqueCodes, workers, params.UseProxy, func(done, total int) {
+					if done%50 == 0 || done == total {
+						pct := RoundHalfEven(85.0+13.0*float64(done)/float64(total), 1)
+						line := ""
+						if done%200 == 0 || done == total {
+							line = fmt.Sprintf("核心概念进度 %d/%d", done, total)
+						}
+						safeEmit(emit, "提取核心主题", pct, done, total, len(candidatePool), line)
+					}
+				})
+				if cErr != nil {
+					return nil, cErr
+				}
+				for _, row := range candidatePool {
+					code, _ := row["code"].(string)
+					code = strings.TrimSpace(code)
+					applyIndustryAndCoreThemes(row, "", conceptsByCode[code])
+				}
 			}
 		}
 	}

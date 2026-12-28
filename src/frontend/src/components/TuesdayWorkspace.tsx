@@ -6,13 +6,20 @@ import {
   Download,
   FileText,
   Flame,
+  FolderPlus,
   LineChart,
   Lock,
   Play,
+  Plus,
   RefreshCw,
   Search,
 } from 'lucide-react';
 import { api, downloadExportFile } from '../api/client';
+import {
+  StockThemeCell,
+  compareStockTaxonomy,
+  matchesStockTaxonomy,
+} from './StockThemeCell';
 import { TaskProgressBar } from './TaskProgressBar';
 import type {
   ColorScheme,
@@ -32,6 +39,7 @@ interface TuesdayWorkspaceProps {
   onCancelTask?: () => void;
   onDismissTask?: () => void;
   onOpenKline: (stock: StockRow, list?: StockRow[], index?: number) => void;
+  onAddStocksToTheme?: (stocks: { symbol: string; name: string }[]) => void;
   onDetailUpdated?: (detail: TuesdayRunDetail) => void;
 }
 
@@ -95,6 +103,9 @@ function toStockRowFromCandidate(r: TuesdayCandidateRow): StockRow {
     symbol: r.symbol,
     name: r.name,
     board: r.board,
+    industry: r.industry ?? undefined,
+    core_themes: r.core_themes ?? undefined,
+    user_themes: r.user_themes ?? undefined,
     close: r.mon_close,
     change_pct: r.mon_change_pct ?? 0,
     pattern_tag: '周二见候选',
@@ -110,6 +121,9 @@ function toStockRowFromMatched(r: TuesdayMatchedRow): StockRow {
     symbol: r.symbol,
     name: r.name,
     board: r.board,
+    industry: r.industry ?? undefined,
+    core_themes: r.core_themes ?? undefined,
+    user_themes: r.user_themes ?? undefined,
     close: px,
     change_pct: r.tue_change_pct ?? r.mon_change_pct ?? 0,
     pattern_tag: '周二见放量',
@@ -119,6 +133,7 @@ function toStockRowFromMatched(r: TuesdayMatchedRow): StockRow {
 }
 
 type MatchedSortKey =
+  | 'taxonomy'
   | 'tue_vs_mon_same_time_ratio'
   | 'diff_amount'
   | 'tue_cum_amount'
@@ -131,6 +146,7 @@ type MatchedSortKey =
   | 'mcap_yi';
 
 type CandidateSortKey =
+  | 'taxonomy'
   | 'mon_amount_rank'
   | 'mon_amount'
   | 'mon_close'
@@ -174,6 +190,7 @@ export const TuesdayWorkspace: React.FC<TuesdayWorkspaceProps> = ({
   onCancelTask,
   onDismissTask,
   onOpenKline,
+  onAddStocksToTheme,
   onDetailUpdated,
 }) => {
   const [selectedWeekMonday, setSelectedWeekMonday] = useState<string>('');
@@ -200,6 +217,7 @@ export const TuesdayWorkspace: React.FC<TuesdayWorkspaceProps> = ({
   const [matchedSortKey, setMatchedSortKey] = useState<MatchedSortKey>('tue_vs_mon_same_time_ratio');
   const [matchedSortAsc, setMatchedSortAsc] = useState(false);
   const [matchedExportError, setMatchedExportError] = useState<string | null>(null);
+  const [selectedMatchedCodes, setSelectedMatchedCodes] = useState<Set<string>>(new Set());
 
   // Window 1 (Frozen Monday candidate pool) state
   const [showCandidatePool, setShowCandidatePool] = useState(true);
@@ -208,6 +226,7 @@ export const TuesdayWorkspace: React.FC<TuesdayWorkspaceProps> = ({
   const [candSortAsc, setCandSortAsc] = useState(true);
   const [candPage, setCandPage] = useState(1);
   const [candExportError, setCandExportError] = useState<string | null>(null);
+  const [selectedCandCodes, setSelectedCandCodes] = useState<Set<string>>(new Set());
 
   const refreshReqRef = useRef<{ id: number; inFlight: boolean }>({ id: 0, inFlight: false });
   const detailRef = useRef<TuesdayRunDetail | null>(detail);
@@ -260,6 +279,8 @@ export const TuesdayWorkspace: React.FC<TuesdayWorkspaceProps> = ({
     setRefreshError(null);
     setStatusMessage('');
     setCandPage(1);
+    setSelectedMatchedCodes(new Set());
+    setSelectedCandCodes(new Set());
 
     if (!detail) {
       setMatchedRows([]);
@@ -276,6 +297,12 @@ export const TuesdayWorkspace: React.FC<TuesdayWorkspaceProps> = ({
     setMarketState(null);
     void handleRefreshTuesday();
   }, [detail?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Keep matchedRows in sync when parent detail updates (e.g., user_themes refreshed after tagging).
+  useEffect(() => {
+    if (!detail) return;
+    setMatchedRows(detail.matched_pool || []);
+  }, [detail?.matched_pool]);
 
   // Auto-refresh interval during Tuesday trading hours.
   useEffect(() => {
@@ -324,7 +351,7 @@ export const TuesdayWorkspace: React.FC<TuesdayWorkspaceProps> = ({
       setMatchedSortAsc((p) => !p);
     } else {
       setMatchedSortKey(key);
-      setMatchedSortAsc(key === 'mon_amount_rank');
+      setMatchedSortAsc(key === 'mon_amount_rank' || key === 'taxonomy');
     }
   };
 
@@ -333,7 +360,7 @@ export const TuesdayWorkspace: React.FC<TuesdayWorkspaceProps> = ({
       setCandSortAsc((p) => !p);
     } else {
       setCandSortKey(key);
-      setCandSortAsc(key === 'mon_amount_rank');
+      setCandSortAsc(key === 'mon_amount_rank' || key === 'taxonomy');
     }
     setCandPage(1);
   };
@@ -345,11 +372,17 @@ export const TuesdayWorkspace: React.FC<TuesdayWorkspaceProps> = ({
           (r) =>
             r.code.toLowerCase().includes(q) ||
             r.name.toLowerCase().includes(q) ||
-            r.board.toLowerCase().includes(q),
+            r.board.toLowerCase().includes(q) ||
+            matchesStockTaxonomy(r, q),
         )
       : matchedRows;
 
     return [...list].sort((a, b) => {
+      if (matchedSortKey === 'taxonomy') {
+        const cmp = compareStockTaxonomy(a, b, matchedSortAsc);
+        if (cmp !== 0) return cmp;
+        return (b.tue_vs_mon_same_time_ratio ?? 0) - (a.tue_vs_mon_same_time_ratio ?? 0);
+      }
       const va = a[matchedSortKey];
       const vb = b[matchedSortKey];
       if (va == null && vb == null) return 0;
@@ -368,11 +401,17 @@ export const TuesdayWorkspace: React.FC<TuesdayWorkspaceProps> = ({
           (r) =>
             r.code.toLowerCase().includes(q) ||
             r.name.toLowerCase().includes(q) ||
-            r.board.toLowerCase().includes(q),
+            r.board.toLowerCase().includes(q) ||
+            matchesStockTaxonomy(r, q),
         )
       : src;
 
     return [...list].sort((a, b) => {
+      if (candSortKey === 'taxonomy') {
+        const cmp = compareStockTaxonomy(a, b, candSortAsc);
+        if (cmp !== 0) return cmp;
+        return a.mon_amount_rank - b.mon_amount_rank;
+      }
       const va = a[candSortKey];
       const vb = b[candSortKey];
       if (va == null && vb == null) return 0;
@@ -389,6 +428,79 @@ export const TuesdayWorkspace: React.FC<TuesdayWorkspaceProps> = ({
     const start = (safeCandPage - 1) * CANDIDATE_PAGE_SIZE;
     return filteredCandidates.slice(start, start + CANDIDATE_PAGE_SIZE);
   }, [filteredCandidates, safeCandPage]);
+
+  const filteredMatchedCodes = useMemo(
+    () => filteredMatched.map((r) => r.code).filter(Boolean),
+    [filteredMatched],
+  );
+  const allMatchedSelected =
+    filteredMatchedCodes.length > 0 &&
+    filteredMatchedCodes.every((c) => selectedMatchedCodes.has(c));
+
+  const toggleSelectAllMatched = () => {
+    setSelectedMatchedCodes((prev) => {
+      const next = new Set(prev);
+      if (allMatchedSelected) {
+        filteredMatchedCodes.forEach((c) => next.delete(c));
+      } else {
+        filteredMatchedCodes.forEach((c) => next.add(c));
+      }
+      return next;
+    });
+  };
+
+  const toggleSelectMatchedCode = (code: string) => {
+    setSelectedMatchedCodes((prev) => {
+      const next = new Set(prev);
+      if (next.has(code)) next.delete(code);
+      else next.add(code);
+      return next;
+    });
+  };
+
+  const handleBatchAddMatched = () => {
+    if (!onAddStocksToTheme) return;
+    const chosen = matchedRows
+      .filter((r) => selectedMatchedCodes.has(r.code))
+      .map((r) => ({ symbol: r.code, name: r.name }));
+    if (chosen.length > 0) onAddStocksToTheme(chosen);
+  };
+
+  const pagedCandCodes = useMemo(
+    () => pagedCandidates.map((r) => r.code).filter(Boolean),
+    [pagedCandidates],
+  );
+  const allPagedCandSelected =
+    pagedCandCodes.length > 0 && pagedCandCodes.every((c) => selectedCandCodes.has(c));
+
+  const toggleSelectAllCand = () => {
+    setSelectedCandCodes((prev) => {
+      const next = new Set(prev);
+      if (allPagedCandSelected) {
+        pagedCandCodes.forEach((c) => next.delete(c));
+      } else {
+        pagedCandCodes.forEach((c) => next.add(c));
+      }
+      return next;
+    });
+  };
+
+  const toggleSelectCandCode = (code: string) => {
+    setSelectedCandCodes((prev) => {
+      const next = new Set(prev);
+      if (next.has(code)) next.delete(code);
+      else next.add(code);
+      return next;
+    });
+  };
+
+  const handleBatchAddCand = () => {
+    if (!onAddStocksToTheme || !detail) return;
+    const chosen = detail.candidate_pool
+      .filter((r) => selectedCandCodes.has(r.code))
+      .map((r) => ({ symbol: r.code, name: r.name }));
+    if (chosen.length > 0) onAddStocksToTheme(chosen);
+  };
 
   const handleExport = async (pool: 'matched' | 'candidate', format: 'csv' | 'codes') => {
     if (!detail) return;
@@ -647,10 +759,21 @@ export const TuesdayWorkspace: React.FC<TuesdayWorkspaceProps> = ({
                       type="text"
                       value={matchedSearch}
                       onChange={(e) => setMatchedSearch(e.target.value)}
-                      placeholder="搜索代码 / 名称 / 板块"
-                      className="h-8 pl-8 pr-3 rounded-lg border border-control bg-canvas text-xs text-ink placeholder:text-ink-muted focus:outline-none focus:border-brand w-52"
+                      placeholder="搜索代码 / 名称 / 板块 / 主题"
+                      className="h-8 pl-8 pr-3 rounded-lg border border-control bg-canvas text-xs text-ink placeholder:text-ink-muted focus:outline-none focus:border-brand w-56"
                     />
                   </div>
+
+                  {onAddStocksToTheme && selectedMatchedCodes.size > 0 && (
+                    <button
+                      type="button"
+                      onClick={handleBatchAddMatched}
+                      className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg bg-brand hover:bg-brand/90 text-xs font-semibold text-white transition-colors cursor-pointer"
+                    >
+                      <FolderPlus className="w-3.5 h-3.5" />
+                      批量加入主题 ({selectedMatchedCodes.size})
+                    </button>
+                  )}
 
                   <button
                     type="button"
@@ -698,8 +821,27 @@ export const TuesdayWorkspace: React.FC<TuesdayWorkspaceProps> = ({
                   <table className="w-full text-xs text-left border-collapse">
                     <thead className="sticky top-0 z-10 bg-canvas border-b border-hairline text-ink-secondary">
                       <tr>
+                        {onAddStocksToTheme && (
+                          <th className="py-2 px-2.5 w-8">
+                            <input
+                              type="checkbox"
+                              checked={allMatchedSelected}
+                              onChange={toggleSelectAllMatched}
+                              title="全选当前列表"
+                              aria-label="全选当前动态精选列表"
+                              className="rounded border-control accent-brand cursor-pointer"
+                            />
+                          </th>
+                        )}
                         <th className="py-2 px-3 font-medium">代码 / 名称</th>
                         <th className="py-2 px-2.5 font-medium">板块</th>
+                        <th
+                          onClick={() => handleMatchedSort('taxonomy')}
+                          title="按行业与主题中文拼音排序（无行业/主题排在最后）"
+                          className="py-2 px-2.5 font-medium cursor-pointer hover:text-ink select-none whitespace-nowrap"
+                        >
+                          行业 / 主题{matchedSortKey === 'taxonomy' ? (matchedSortAsc ? ' ↑' : ' ↓') : ''}
+                        </th>
                         <th
                           onClick={() => handleMatchedSort('tue_price')}
                           className="py-2 px-2.5 font-medium text-right cursor-pointer hover:text-ink select-none text-brand"
@@ -754,11 +896,12 @@ export const TuesdayWorkspace: React.FC<TuesdayWorkspaceProps> = ({
                         >
                           总市值(亿){matchedSortKey === 'mcap_yi' ? (matchedSortAsc ? ' ↑' : ' ↓') : ''}
                         </th>
-                        <th className="py-2 px-2.5 font-medium text-center">K 线</th>
+                        <th className="py-2 px-2.5 font-medium text-center">操作</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-hairline">
                       {filteredMatched.map((row, rowIdx) => {
+                        const checked = selectedMatchedCodes.has(row.code);
                         return (
                           <tr
                             key={row.code}
@@ -766,8 +909,21 @@ export const TuesdayWorkspace: React.FC<TuesdayWorkspaceProps> = ({
                               const list = filteredMatched.map(toStockRowFromMatched);
                               onOpenKline(list[rowIdx], list, rowIdx);
                             }}
-                            className="hover:bg-row-hover transition-colors cursor-pointer"
+                            className={`transition-colors cursor-pointer ${
+                              checked ? 'bg-brand/10 hover:bg-brand/15' : 'hover:bg-row-hover'
+                            }`}
                           >
+                            {onAddStocksToTheme && (
+                              <td className="py-2 px-2.5" onClick={(e) => e.stopPropagation()}>
+                                <input
+                                  type="checkbox"
+                                  checked={checked}
+                                  onChange={() => toggleSelectMatchedCode(row.code)}
+                                  aria-label={`选择 ${row.code} ${row.name}`}
+                                  className="rounded border-control accent-brand cursor-pointer"
+                                />
+                              </td>
+                            )}
                             <td className="py-2 px-3">
                               <div className="font-semibold text-ink">{row.name}</div>
                               <div className="text-[11px] text-ink-muted tabular-nums">{row.code}</div>
@@ -776,6 +932,9 @@ export const TuesdayWorkspace: React.FC<TuesdayWorkspaceProps> = ({
                               <span className="inline-flex px-1.5 py-0.5 rounded bg-canvas border border-hairline text-[11px] text-ink-secondary">
                                 {row.board}
                               </span>
+                            </td>
+                            <td className="py-2 px-2.5">
+                              <StockThemeCell row={row} />
                             </td>
                             <td className="py-2 px-2.5 text-right tabular-nums font-semibold text-ink bg-brand/5">
                               {row.tue_price.toFixed(2)}
@@ -811,19 +970,35 @@ export const TuesdayWorkspace: React.FC<TuesdayWorkspaceProps> = ({
                             <td className="py-2 px-2.5 text-right tabular-nums text-ink-secondary">
                               {row.mcap_yi != null ? row.mcap_yi.toFixed(1) : '-'}
                             </td>
-                            <td className="py-2 px-2.5 text-center">
-                              <button
-                                type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  const list = filteredMatched.map(toStockRowFromMatched);
-                                  onOpenKline(list[rowIdx], list, rowIdx);
-                                }}
-                                title="查看 K 线"
-                                className="inline-flex items-center justify-center w-7 h-7 rounded-md hover:bg-brand/10 text-ink-muted hover:text-brand transition-colors cursor-pointer"
-                              >
-                                <LineChart className="w-3.5 h-3.5" />
-                              </button>
+                            <td className="py-2 px-2.5 text-center whitespace-nowrap">
+                              <div className="inline-flex items-center gap-1">
+                                {onAddStocksToTheme && (
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      onAddStocksToTheme([{ symbol: row.code, name: row.name }]);
+                                    }}
+                                    title="加入细分主题"
+                                    className="inline-flex items-center gap-0.5 px-2 py-1 rounded-md bg-surface hover:bg-brand/10 text-[11px] font-medium text-ink-secondary hover:text-brand border border-control hover:border-brand/30 transition-colors cursor-pointer"
+                                  >
+                                    <Plus className="w-3 h-3" />
+                                    主题
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    const list = filteredMatched.map(toStockRowFromMatched);
+                                    onOpenKline(list[rowIdx], list, rowIdx);
+                                  }}
+                                  title="查看 K 线"
+                                  className="inline-flex items-center justify-center w-7 h-7 rounded-md hover:bg-brand/10 text-ink-muted hover:text-brand transition-colors cursor-pointer"
+                                >
+                                  <LineChart className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
                             </td>
                           </tr>
                         );
@@ -862,10 +1037,20 @@ export const TuesdayWorkspace: React.FC<TuesdayWorkspaceProps> = ({
                         setCandSearch(e.target.value);
                         setCandPage(1);
                       }}
-                      placeholder="搜索代码 / 名称 / 板块"
-                      className="h-8 pl-8 pr-3 rounded-lg border border-control bg-canvas text-xs text-ink placeholder:text-ink-muted focus:outline-none focus:border-brand w-48"
+                      placeholder="搜索代码 / 名称 / 板块 / 主题"
+                      className="h-8 pl-8 pr-3 rounded-lg border border-control bg-canvas text-xs text-ink placeholder:text-ink-muted focus:outline-none focus:border-brand w-56"
                     />
                   </div>
+                  {onAddStocksToTheme && selectedCandCodes.size > 0 && (
+                    <button
+                      type="button"
+                      onClick={handleBatchAddCand}
+                      className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg bg-brand hover:bg-brand/90 text-xs font-semibold text-white transition-colors cursor-pointer"
+                    >
+                      <FolderPlus className="w-3.5 h-3.5" />
+                      批量加入主题 ({selectedCandCodes.size})
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => void handleExport('candidate', 'csv')}
@@ -917,8 +1102,27 @@ export const TuesdayWorkspace: React.FC<TuesdayWorkspaceProps> = ({
                       <table className="w-full text-xs text-left border-collapse">
                         <thead className="sticky top-0 z-10 bg-canvas border-b border-hairline text-ink-secondary">
                           <tr>
+                            {onAddStocksToTheme && (
+                              <th className="py-2 px-2.5 w-8">
+                                <input
+                                  type="checkbox"
+                                  checked={allPagedCandSelected}
+                                  onChange={toggleSelectAllCand}
+                                  title="全选当前页"
+                                  aria-label="全选当前候选池页"
+                                  className="rounded border-control accent-brand cursor-pointer"
+                                />
+                              </th>
+                            )}
                             <th className="py-2 px-3 font-medium">代码 / 名称</th>
                             <th className="py-2 px-2.5 font-medium">板块</th>
+                            <th
+                              onClick={() => handleCandSort('taxonomy')}
+                              title="按行业与主题中文拼音排序（无行业/主题排在最后）"
+                              className="py-2 px-2.5 font-medium cursor-pointer hover:text-ink select-none whitespace-nowrap"
+                            >
+                              行业 / 主题{candSortKey === 'taxonomy' ? (candSortAsc ? ' ↑' : ' ↓') : ''}
+                            </th>
                             <th
                               onClick={() => handleCandSort('mon_amount_rank')}
                               className="py-2 px-2.5 font-medium text-right cursor-pointer hover:text-ink select-none"
@@ -967,76 +1171,111 @@ export const TuesdayWorkspace: React.FC<TuesdayWorkspaceProps> = ({
                             >
                               总市值(亿){candSortKey === 'mcap_yi' ? (candSortAsc ? ' ↑' : ' ↓') : ''}
                             </th>
-                            <th className="py-2 px-2.5 font-medium text-center">K 线</th>
+                            <th className="py-2 px-2.5 font-medium text-center">操作</th>
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-hairline">
-                          {pagedCandidates.map((row, rowIdx) => (
-                            <tr
-                              key={row.code}
-                              onClick={() => {
-                                const list = filteredCandidates.map(toStockRowFromCandidate);
-                                const globalIdx = (safeCandPage - 1) * CANDIDATE_PAGE_SIZE + rowIdx;
-                                onOpenKline(list[globalIdx], list, globalIdx);
-                              }}
-                              className="hover:bg-row-hover transition-colors cursor-pointer"
-                            >
-                              <td className="py-2 px-3">
-                                <div className="font-semibold text-ink">{row.name}</div>
-                                <div className="text-[11px] text-ink-muted tabular-nums">{row.code}</div>
-                              </td>
-                              <td className="py-2 px-2.5 whitespace-nowrap">
-                                <span className="inline-flex px-1.5 py-0.5 rounded bg-canvas border border-hairline text-[11px] text-ink-secondary">
-                                  {row.board}
-                                </span>
-                              </td>
-                              <td className="py-2 px-2.5 text-right tabular-nums text-ink-secondary">
-                                #{row.mon_amount_rank}
-                              </td>
-                              <td className="py-2 px-2.5 text-right tabular-nums text-ink-secondary">
-                                {formatAmountYuan(row.mon_amount)}
-                              </td>
-                              <td className="py-2 px-2.5 text-right tabular-nums font-medium text-ink">
-                                {row.mon_close.toFixed(2)}
-                              </td>
-                              <td
-                                className={`py-2 px-2.5 text-right tabular-nums font-medium ${pctColorClass(
-                                  row.mon_change_pct,
-                                  colorScheme,
-                                )}`}
+                          {pagedCandidates.map((row, rowIdx) => {
+                            const checked = selectedCandCodes.has(row.code);
+                            return (
+                              <tr
+                                key={row.code}
+                                onClick={() => {
+                                  const list = filteredCandidates.map(toStockRowFromCandidate);
+                                  const globalIdx = (safeCandPage - 1) * CANDIDATE_PAGE_SIZE + rowIdx;
+                                  onOpenKline(list[globalIdx], list, globalIdx);
+                                }}
+                                className={`transition-colors cursor-pointer ${
+                                  checked ? 'bg-brand/10 hover:bg-brand/15' : 'hover:bg-row-hover'
+                                }`}
                               >
-                                {formatPct(row.mon_change_pct)}
-                              </td>
-                              <td className="py-2 px-2.5 text-right tabular-nums text-ink">
-                                {row.mon_high.toFixed(2)}
-                              </td>
-                              <td className="py-2 px-2.5 text-right tabular-nums text-ink-secondary">
-                                {row.prev_high.toFixed(2)}
-                              </td>
-                              <td className="py-2 px-2.5 text-right tabular-nums text-ink-secondary">
-                                {formatPct(row.high_diff_pct)}
-                              </td>
-                              <td className="py-2 px-2.5 text-right tabular-nums text-ink-secondary">
-                                {row.mcap_yi != null ? row.mcap_yi.toFixed(1) : '-'}
-                              </td>
-                              <td className="py-2 px-2.5 text-center">
-                                <button
-                                  type="button"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    const list = filteredCandidates.map(toStockRowFromCandidate);
-                                    const globalIdx =
-                                      (safeCandPage - 1) * CANDIDATE_PAGE_SIZE + rowIdx;
-                                    onOpenKline(list[globalIdx], list, globalIdx);
-                                  }}
-                                  title="查看 K 线"
-                                  className="inline-flex items-center justify-center w-7 h-7 rounded-md hover:bg-brand/10 text-ink-muted hover:text-brand transition-colors cursor-pointer"
+                                {onAddStocksToTheme && (
+                                  <td className="py-2 px-2.5" onClick={(e) => e.stopPropagation()}>
+                                    <input
+                                      type="checkbox"
+                                      checked={checked}
+                                      onChange={() => toggleSelectCandCode(row.code)}
+                                      aria-label={`选择 ${row.code} ${row.name}`}
+                                      className="rounded border-control accent-brand cursor-pointer"
+                                    />
+                                  </td>
+                                )}
+                                <td className="py-2 px-3">
+                                  <div className="font-semibold text-ink">{row.name}</div>
+                                  <div className="text-[11px] text-ink-muted tabular-nums">{row.code}</div>
+                                </td>
+                                <td className="py-2 px-2.5 whitespace-nowrap">
+                                  <span className="inline-flex px-1.5 py-0.5 rounded bg-canvas border border-hairline text-[11px] text-ink-secondary">
+                                    {row.board}
+                                  </span>
+                                </td>
+                                <td className="py-2 px-2.5">
+                                  <StockThemeCell row={row} />
+                                </td>
+                                <td className="py-2 px-2.5 text-right tabular-nums text-ink-secondary">
+                                  #{row.mon_amount_rank}
+                                </td>
+                                <td className="py-2 px-2.5 text-right tabular-nums text-ink-secondary">
+                                  {formatAmountYuan(row.mon_amount)}
+                                </td>
+                                <td className="py-2 px-2.5 text-right tabular-nums font-medium text-ink">
+                                  {row.mon_close.toFixed(2)}
+                                </td>
+                                <td
+                                  className={`py-2 px-2.5 text-right tabular-nums font-medium ${pctColorClass(
+                                    row.mon_change_pct,
+                                    colorScheme,
+                                  )}`}
                                 >
-                                  <LineChart className="w-3.5 h-3.5" />
-                                </button>
-                              </td>
-                            </tr>
-                          ))}
+                                  {formatPct(row.mon_change_pct)}
+                                </td>
+                                <td className="py-2 px-2.5 text-right tabular-nums text-ink">
+                                  {row.mon_high.toFixed(2)}
+                                </td>
+                                <td className="py-2 px-2.5 text-right tabular-nums text-ink-secondary">
+                                  {row.prev_high.toFixed(2)}
+                                </td>
+                                <td className="py-2 px-2.5 text-right tabular-nums text-ink-secondary">
+                                  {formatPct(row.high_diff_pct)}
+                                </td>
+                                <td className="py-2 px-2.5 text-right tabular-nums text-ink-secondary">
+                                  {row.mcap_yi != null ? row.mcap_yi.toFixed(1) : '-'}
+                                </td>
+                                <td className="py-2 px-2.5 text-center whitespace-nowrap">
+                                  <div className="inline-flex items-center gap-1">
+                                    {onAddStocksToTheme && (
+                                      <button
+                                        type="button"
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          onAddStocksToTheme([{ symbol: row.code, name: row.name }]);
+                                        }}
+                                        title="加入细分主题"
+                                        className="inline-flex items-center gap-0.5 px-2 py-1 rounded-md bg-surface hover:bg-brand/10 text-[11px] font-medium text-ink-secondary hover:text-brand border border-control hover:border-brand/30 transition-colors cursor-pointer"
+                                      >
+                                        <Plus className="w-3 h-3" />
+                                        主题
+                                      </button>
+                                    )}
+                                    <button
+                                      type="button"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        const list = filteredCandidates.map(toStockRowFromCandidate);
+                                        const globalIdx =
+                                          (safeCandPage - 1) * CANDIDATE_PAGE_SIZE + rowIdx;
+                                        onOpenKline(list[globalIdx], list, globalIdx);
+                                      }}
+                                      title="查看 K 线"
+                                      className="inline-flex items-center justify-center w-7 h-7 rounded-md hover:bg-brand/10 text-ink-muted hover:text-brand transition-colors cursor-pointer"
+                                    >
+                                      <LineChart className="w-3.5 h-3.5" />
+                                    </button>
+                                  </div>
+                                </td>
+                              </tr>
+                            );
+                          })}
                         </tbody>
                       </table>
                     </div>

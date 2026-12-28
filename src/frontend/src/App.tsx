@@ -604,7 +604,12 @@ export const App: React.FC = () => {
               <>
                 <button
                   type="button"
-                  onClick={() => setActiveTab('tuesday')}
+                  onClick={() => {
+                    setActiveTab('tuesday');
+                    if (tuesdayDetail?.id) {
+                      void loadTuesdayRunDetail(tuesdayDetail.id);
+                    }
+                  }}
                   className={`h-full inline-flex items-center gap-1.5 px-3 text-xs transition-colors border-b-2 cursor-pointer ${
                     activeTab === 'tuesday'
                       ? 'border-brand text-brand font-semibold'
@@ -713,6 +718,12 @@ export const App: React.FC = () => {
               onStartRun={handleStartTuesdayRun}
               onCancelTask={handleCancelRun}
               onDismissTask={() => setActiveTask(null)}
+              onAddStocksToTheme={(stocks) =>
+                setPendingThemeStocks({
+                  market: 'ashare',
+                  stocks,
+                })
+              }
               onDetailUpdated={(updated) => {
                 setTuesdayDetail(updated);
                 setTuesdayRuns((prev) =>
@@ -1005,6 +1016,15 @@ export const App: React.FC = () => {
           market={pendingThemeStocks.market}
           stocks={pendingThemeStocks.stocks}
           onClose={() => setPendingThemeStocks(null)}
+          onAdded={() => {
+            if (activeTab === 'tuesday' && tuesdayDetail?.id) {
+              void loadTuesdayRunDetail(tuesdayDetail.id);
+            } else if (batchDetail?.id) {
+              void loadBatchDetail(batchDetail.id, batchActiveTab);
+            } else if (runDetail?.id) {
+              void loadRunDetail(runDetail.id);
+            }
+          }}
           onNavigateToTheme={(targetMarket, targetThemeId) => {
             setThemeTarget({ market: targetMarket, themeId: targetThemeId });
             setActiveTab('themes');

@@ -152,3 +152,29 @@ func (d *DB) EnrichBatchDetailThemes(ctx context.Context, detail *BatchDetail) e
 	}
 	return nil
 }
+
+// EnrichTuesdayDetailThemes attaches active local theme names ("user_themes") from
+// SQLite to both CandidatePool and MatchedPool in detail. Always sets a non-nil []string.
+func (d *DB) EnrichTuesdayDetailThemes(ctx context.Context, detail *TuesdayRunDetail) error {
+	if detail == nil {
+		return nil
+	}
+	syms := make([]string, 0, len(detail.CandidatePool)+len(detail.MatchedPool))
+	for _, row := range detail.CandidatePool {
+		if k := rowSymbolForThemeLookup(row, "ashare"); k != "" {
+			syms = append(syms, k)
+		}
+	}
+	for _, row := range detail.MatchedPool {
+		if k := rowSymbolForThemeLookup(row, "ashare"); k != "" {
+			syms = append(syms, k)
+		}
+	}
+	themeMap, err := d.LookupActiveThemesBySymbols(ctx, "ashare", syms)
+	if err != nil {
+		return err
+	}
+	applyUserThemesToRows(detail.CandidatePool, "ashare", themeMap)
+	applyUserThemesToRows(detail.MatchedPool, "ashare", themeMap)
+	return nil
+}
