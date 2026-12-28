@@ -675,9 +675,10 @@ func fetchOverlapCoreConcepts(
 //  1. Anchor Mon/Tue/Wed trading dates on sh000001 (recent 40 trading days).
 //  2. Fetch full-market A-share snapshots (Main/ChiNext/STAR, excluding ST/delisted/suspended/IPO N,C).
 //  3. Concurrently fetch recent 20 trading days per stock and normalize turnover amount in yuan (元).
-//  4. Rank by Monday turnover amount descending, keep Top 1000, require mon_high > prev_high.
-//  5. Split into Tuesday pool (tue_amount > mon_amount), Wednesday pool (wed_amount > mon_amount),
-//     and overlap pool (intersection).
+//  4. Rank by Monday turnover amount descending, keep Top 1000, require mon_high > prev_high,
+//     and exclude stocks suspended (missing bar or amount <= 0) on Mon/Tue/Wed.
+//  5. Split into Tuesday pool (tue_amount > mon_amount), Wednesday pool (wed_amount > tue_amount),
+//     and overlap pool (intersection, sorted by wed_vs_mon_ratio descending).
 //  6. Fetch and noise-filter core concepts (max 2) only for overlap pool; F10 failures degrade to [].
 func RunWednesdayScreening(
 	ctx context.Context,
@@ -882,7 +883,7 @@ func RunWednesdayScreening(
 	}
 
 	safeEmit(emit, "筛选周一池与最终结果", 95.0, doneCount, max(1, doneCount), 0,
-		"正在按周一成交金额排序取 Top 1000，筛选周一最高价 > 上一交易日最高价，并匹配周二/周三放量结果...")
+		"正在按周一成交金额排序取 Top 1000，筛选周一最高价 > 上一交易日最高价，剔除停牌后匹配周二 > 周一、周三 > 周二的放量结果...")
 
 	sort.SliceStable(extracted, func(i, j int) bool {
 		if extracted[i].mon.amount != extracted[j].mon.amount {
@@ -904,10 +905,15 @@ func RunWednesdayScreening(
 		if !entry.mon.hasHigh || !entry.mon.hasPrevHigh || entry.mon.high <= entry.mon.prevHigh {
 			continue
 		}
+		// Any stock suspended on Tuesday or Wednesday (missing bar or non-positive turnover amount)
+		// does not participate in the pools.
+		if entry.tue == nil || entry.tue.amount <= 0 || entry.wed == nil || entry.wed.amount <= 0 {
+			continue
+		}
 		mondayPoolCount++
 
-		inTue := entry.tue != nil && entry.tue.amount > entry.mon.amount
-		inWed := entry.wed != nil && entry.wed.amount > entry.mon.amount
+		inTue := entry.tue.amount > entry.mon.amount
+		inWed := entry.wed.amount > entry.tue.amount
 		if !inTue && !inWed {
 			continue
 		}

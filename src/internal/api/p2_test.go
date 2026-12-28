@@ -42,7 +42,7 @@ func (fakeWednesdayProvider) FetchFullSnapshots(_ context.Context, _ bool) ([]sc
 
 func (fakeWednesdayProvider) FetchDaily(_ context.Context, code string, _ int, _ bool) ([]screener.Bar, string, error) {
 	if code == "600519" {
-		// Mon high (1510) > prev high (1500), Tue amount > Mon, Wed amount > Mon -> overlap_pool!
+		// Mon high (1510) > prev high (1500), Tue amount > Mon, Wed amount > Tue -> overlap_pool!
 		return []screener.Bar{
 			{Date: "2026-12-11", Open: 1490, High: 1500, Low: 1480, Close: 1495, Volume: 20000, Amount: 3e9},
 			{Date: "2026-12-14", Open: 1496, High: 1510, Low: 1490, Close: 1505, Volume: 25000, Amount: 4e9},

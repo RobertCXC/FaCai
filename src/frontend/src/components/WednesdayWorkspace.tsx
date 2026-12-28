@@ -668,9 +668,10 @@ export const WednesdayWorkspace: React.FC<WednesdayWorkspaceProps> = ({
               </div>
               <p className="text-xs text-ink-secondary">
                 每周一重置：提取周一成交金额 <strong className="text-ink">Top 1000</strong> 中
-                <strong className="text-ink"> 周一最高价 &gt; 上一交易日最高价</strong> 的标的作为
-                <strong className="text-ink"> 周一池</strong>，再筛选出
-                <strong className="text-ink"> 周二、周三成交金额均 &gt; 周一</strong> 的最终标的。
+                <strong className="text-ink"> 周一最高价 &gt; 上一交易日最高价</strong> 且周内未停牌的标的作为
+                <strong className="text-ink"> 周一池</strong>，分别筛选
+                <strong className="text-ink"> 周二成交额 &gt; 周一</strong>、
+                <strong className="text-ink">周三成交额 &gt; 周二</strong> 并取交集作为最终标的。
               </p>
             </div>
 
@@ -732,7 +733,7 @@ export const WednesdayWorkspace: React.FC<WednesdayWorkspaceProps> = ({
             <div className="max-w-md mx-auto space-y-2">
               <p className="text-sm font-medium text-ink">尚未运行「周三见」筛选</p>
               <p className="text-xs text-ink-muted">
-                点击右上角「开始『周三见』筛选」，系统将拉取全 A 股近期日线，从周一成交额 Top 1000 中筛出周一最高价高于前一交易日的标的，并输出周二、周三均放量的最终结果。
+                点击右上角「开始『周三见』筛选」，系统将拉取全 A 股近期日线，从周一成交额 Top 1000 中筛出周一最高价高于前一交易日且未停牌的标的，并输出周二 &gt; 周一、周三 &gt; 周二连续放量的最终结果。
               </p>
             </div>
           </section>
@@ -768,7 +769,7 @@ export const WednesdayWorkspace: React.FC<WednesdayWorkspaceProps> = ({
                   <span className="text-xs font-normal ml-1">只</span>
                 </div>
                 <div className="text-[11px] text-ink-muted">
-                  周二（{detail.tue_date}）、周三（{detail.wed_date}）成交额均大于周一
+                  周二（{detail.tue_date}）&gt; 周一 且 周三（{detail.wed_date}）&gt; 周二
                 </div>
               </div>
             </section>
@@ -782,7 +783,7 @@ export const WednesdayWorkspace: React.FC<WednesdayWorkspaceProps> = ({
               )}
               <WednesdayPoolTable
                 title={`最终筛选结果（${detail.overlap_pool.length} 只）`}
-                subtitle={`周一池中同时满足「周二(${detail.tue_date})成交额 > 周一(${detail.mon_date})」且「周三(${detail.wed_date})成交额 > 周一(${detail.mon_date})」的标的${
+                subtitle={`周一池中同时满足「周二(${detail.tue_date})成交额 > 周一(${detail.mon_date})」且「周三(${detail.wed_date})成交额 > 周二(${detail.tue_date})」的标的${
                   liveUpdatedAt ? ` · ${liveSource || '实时'}更新于 ${liveUpdatedAt}` : ''
                 }`}
                 rows={detail.overlap_pool}

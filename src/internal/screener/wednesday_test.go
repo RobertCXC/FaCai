@@ -592,3 +592,81 @@ func TestRunWednesdayTwoPhasePruningAndHistoryDays(t *testing.T) {
 		t.Fatalf("expected non-Wednesday pruned_count=%d, got %v", total-WednesdayTopN, histOut.Stats["pruned_count"])
 	}
 }
+
+func TestWednesdayStrictAscendingAndSuspensions(t *testing.T) {
+	snapshots := []AShareCandidate{
+		{Code: "600001", TXSymbol: "sh600001", Name: "连续放量下跌", Board: "沪主板"},
+		{Code: "600002", TXSymbol: "sh600002", Name: "周三缩量于周二", Board: "沪主板"},
+		{Code: "600003", TXSymbol: "sh600003", Name: "周二停牌缺失", Board: "沪主板"},
+		{Code: "600004", TXSymbol: "sh600004", Name: "周二停牌零额", Board: "沪主板"},
+		{Code: "600005", TXSymbol: "sh600005", Name: "周三停牌零额", Board: "沪主板"},
+		{Code: "600006", TXSymbol: "sh600006", Name: "周二缩周三超周二", Board: "沪主板"},
+		{Code: "600007", TXSymbol: "sh600007", Name: "高倍连续放量", Board: "沪主板"},
+	}
+
+	provider := &fakeWednesdayProvider{
+		indexBars:   makeWedBars(1e11, 1e11, 1e11, 1e6, 1e6, 1e6, 3000, 3010, 3020, 3030),
+		snapshots:   snapshots,
+		snapshotSrc: "腾讯财经",
+		dailyMap: map[string][]Bar{
+			// 600001: mon=5e8 -> tue=7e8 -> wed=9e8 (1.8x), Tue/Wed close drops -> still included (amount-only).
+			"600001": {
+				{Date: "2026-12-18", Open: 10.0, High: 10.2, Low: 9.8, Close: 10.0, Volume: 1000, Amount: 1e8},
+				{Date: "2026-12-21", Open: 10.0, High: 10.5, Low: 9.9, Close: 10.4, Volume: 1000, Amount: 5e8},
+				{Date: "2026-12-22", Open: 10.4, High: 10.4, Low: 9.5, Close: 9.6, Volume: 1400, Amount: 7e8},
+				{Date: "2026-12-23", Open: 9.6, High: 9.7, Low: 8.8, Close: 8.9, Volume: 1800, Amount: 9e8},
+			},
+			// 600002: mon=5e8 -> tue=10e8 -> wed=7e8 (> mon, < tue) => tue_pool only, NOT in wed_pool or overlap_pool.
+			"600002": makeWedBars(5e8, 10e8, 7e8, 1000, 2000, 1400, 10.0, 10.5, 10.8, 11.0),
+			// 600003: Tue missing (suspended) => excluded from all pools.
+			"600003": {
+				{Date: "2026-12-18", Open: 10.0, High: 10.2, Low: 9.8, Close: 10.0, Volume: 1000, Amount: 1e8},
+				{Date: "2026-12-21", Open: 10.0, High: 10.5, Low: 9.9, Close: 10.4, Volume: 1000, Amount: 5e8},
+				{Date: "2026-12-23", Open: 10.4, High: 10.8, Low: 10.2, Close: 10.7, Volume: 2000, Amount: 9e8},
+			},
+			// 600004: Tue zero volume/amount (suspended) => excluded from all pools.
+			"600004": makeWedBars(5e8, 0, 9e8, 1000, 0, 2000, 10.0, 10.5, 10.5, 10.8),
+			// 600005: Wed zero volume/amount (suspended) => excluded from all pools.
+			"600005": makeWedBars(5e8, 8e8, 0, 1000, 1600, 0, 10.0, 10.5, 10.8, 10.8),
+			// 600006: mon=5e8 -> tue=4e8 (< mon) -> wed=6e8 (> tue) => wed_pool only, NOT in tue_pool or overlap_pool.
+			"600006": makeWedBars(5e8, 4e8, 6e8, 1000, 800, 1200, 10.0, 10.5, 10.4, 10.6),
+			// 600007: mon=5e8 -> tue=6e8 (1.2x) -> wed=12e8 (2.4x) => overlap_pool, ranks #1 by wed_vs_mon_ratio.
+			"600007": makeWedBars(5e8, 6e8, 12e8, 1000, 1200, 2400, 10.0, 10.5, 10.7, 11.2),
+		},
+	}
+
+	out, err := RunWednesdayScreening(context.Background(), provider, WednesdayParams{Workers: 2}, nil)
+	if err != nil {
+		t.Fatalf("screening failed: %v", err)
+	}
+
+	// Only 4 non-suspended stocks (600001, 600002, 600006, 600007) enter monday_pool.
+	if out.Stats["monday_pool_count"] != 4 {
+		t.Fatalf("monday_pool_count=%v, want 4", out.Stats["monday_pool_count"])
+	}
+	if out.Stats["tuesday_pool_count"] != 3 {
+		t.Fatalf("tuesday_pool_count=%v, want 3 (600001, 600002, 600007)", out.Stats["tuesday_pool_count"])
+	}
+	if out.Stats["wednesday_pool_count"] != 3 {
+		t.Fatalf("wednesday_pool_count=%v, want 3 (600001, 600006, 600007)", out.Stats["wednesday_pool_count"])
+	}
+	if out.Stats["overlap_count"] != 2 {
+		t.Fatalf("overlap_count=%v, want 2 (600007, 600001)", out.Stats["overlap_count"])
+	}
+
+	// Sorted by wed_vs_mon_ratio descending: 600007 (2.4x) before 600001 (1.8x).
+	if len(out.OverlapPool) != 2 || out.OverlapPool[0]["code"] != "600007" || out.OverlapPool[1]["code"] != "600001" {
+		t.Fatalf("unexpected overlap_pool order: %+v", out.OverlapPool)
+	}
+
+	// Ensure suspended stocks (600003, 600004, 600005) never appear in any pool.
+	for _, pool := range [][]map[string]any{out.TuesdayPool, out.WednesdayPool, out.OverlapPool} {
+		for _, r := range pool {
+			code, _ := r["code"].(string)
+			if code == "600003" || code == "600004" || code == "600005" {
+				t.Fatalf("suspended stock %s must not participate in pools", code)
+			}
+		}
+	}
+}
+
