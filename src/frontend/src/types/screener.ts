@@ -648,3 +648,111 @@ export interface WednesdayRunDetail {
   created_at: string;
 }
 
+export interface TuesdayAvailableWeek {
+  week_monday: string;
+  prev_trade_date: string;
+  mon_date: string;
+  tue_date: string;
+  tue_confirmed?: boolean;
+  label: string;
+}
+
+export interface TuesdayCandidateRow {
+  code: string;
+  symbol: string;
+  tx_symbol: string;
+  name: string;
+  board: string;
+  prev_trade_date: string;
+  mon_date: string;
+  tue_date: string;
+  mon_amount_rank: number;
+  prev_high: number;
+  mon_high: number;
+  high_diff_pct: number | null;
+  mon_close: number;
+  mon_change_pct: number | null;
+  mon_amount: number;
+  mcap_yi: number | null;
+  has_curve?: boolean;
+  core_themes?: string[];
+}
+
+export interface TuesdayMatchedRow extends TuesdayCandidateRow {
+  tue_price: number;
+  tue_change_pct: number | null;
+  tue_cum_amount: number;
+  mon_same_time_amount: number;
+  diff_amount: number;
+  tue_vs_mon_same_time_ratio: number | null;
+  tue_vs_mon_full_ratio: number | null;
+  as_of_time: string;
+}
+
+export interface TuesdayRunSummary {
+  id: number;
+  week_monday: string;
+  prev_trade_date: string;
+  mon_date: string;
+  tue_date: string;
+  top_n: number;
+  data_source: string | null;
+  duration_sec: number;
+  frozen_at: string;
+  monday_top_count: number;
+  candidate_count: number;
+  matched_count: number;
+  last_as_of_time: string;
+  last_refreshed_at: string;
+  created_at: string;
+}
+
+export interface TuesdayRunDetail {
+  id: number;
+  week_monday: string;
+  prev_trade_date: string;
+  mon_date: string;
+  tue_date: string;
+  top_n: number;
+  data_source: string | null;
+  duration_sec: number;
+  frozen_at: string;
+  stats: {
+    universe_count?: number;
+    raw_top_count?: number;
+    excluded_in_top_count?: number;
+    is_monday_direct?: boolean;
+    kline_ok?: number;
+    kline_fail?: number;
+    monday_top_count?: number;
+    candidate_count?: number;
+    curves_ok?: number;
+    curves_fail?: number;
+    matched_count?: number;
+    top_n?: number;
+  };
+  available_weeks: TuesdayAvailableWeek[];
+  candidate_pool: TuesdayCandidateRow[];
+  matched_pool: TuesdayMatchedRow[];
+  last_as_of_time: string;
+  last_refreshed_at: string;
+  created_at: string;
+}
+
+export type TuesdayMarketState = 'pre_market' | 'trading' | 'closed' | 'historical_closed';
+
+export interface TuesdayRefreshResponse {
+  run_id: number;
+  tue_date: string;
+  market_state: TuesdayMarketState;
+  quote_source: string;
+  as_of_time: string;
+  minute_slot: number;
+  refreshed_at: string;
+  candidate_count: number;
+  quoted_count: number;
+  matched_count: number;
+  matched_pool: TuesdayMatchedRow[];
+  message: string;
+}
+

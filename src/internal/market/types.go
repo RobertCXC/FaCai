@@ -30,8 +30,10 @@ const (
 
 	defaultTencentRankURL     = "https://proxy.finance.qq.com/cgi/cgi-bin/rank/hs/getBoardRankList"
 	defaultTencentKlineURL    = "https://proxy.finance.qq.com/ifzqgtimg/appstock/app/newfqkline/get"
+	defaultTencentDayQueryURL = "https://proxy.finance.qq.com/ifzqgtimg/appstock/app/day/query"
 	defaultEastmoneyClistURL  = "https://push2.eastmoney.com/api/qt/clist/get"
 	defaultEastmoneyKlineURL  = "https://push2his.eastmoney.com/api/qt/stock/kline/get"
+	defaultEastmoneyTrends2URL = "https://push2his.eastmoney.com/api/qt/stock/trends2/get"
 	defaultSinaListURL        = "https://vip.stock.finance.sina.com.cn/quotes_service/api/json_v2.php/Market_Center.getHQNodeData"
 	defaultTradingViewScanURL = "https://scanner.tradingview.com/america/scan"
 	defaultYahooChartBaseURL  = "https://query1.finance.yahoo.com/v8/finance/chart"
@@ -209,8 +211,10 @@ type HistoryFallback interface {
 type Endpoints struct {
 	TencentRankURL     string
 	TencentKlineURL    string
+	TencentDayQueryURL string
 	EastmoneyClistURL  string
 	EastmoneyKlineURL  string
+	EastmoneyTrends2URL string
 	SinaListURL        string
 	TradingViewScanURL string
 	YahooChartBaseURL  string
@@ -225,11 +229,17 @@ func (e Endpoints) withDefaults() Endpoints {
 	if e.TencentKlineURL == "" {
 		e.TencentKlineURL = defaultTencentKlineURL
 	}
+	if e.TencentDayQueryURL == "" {
+		e.TencentDayQueryURL = defaultTencentDayQueryURL
+	}
 	if e.EastmoneyClistURL == "" {
 		e.EastmoneyClistURL = defaultEastmoneyClistURL
 	}
 	if e.EastmoneyKlineURL == "" {
 		e.EastmoneyKlineURL = defaultEastmoneyKlineURL
+	}
+	if e.EastmoneyTrends2URL == "" {
+		e.EastmoneyTrends2URL = defaultEastmoneyTrends2URL
 	}
 	if e.SinaListURL == "" {
 		e.SinaListURL = defaultSinaListURL
@@ -270,6 +280,11 @@ type cachedBars struct {
 	source string
 }
 
+type cachedIntradayCurve struct {
+	curve  []float64
+	source string
+}
+
 type cachedUSHistory struct {
 	rng       string
 	rank      int
@@ -289,8 +304,9 @@ type Client struct {
 	nowFn              func() time.Time
 	sleepFn            func(ctx context.Context, d time.Duration) error
 
-	ashareDailyCache *ashareDailyCache[string, cachedBars]
-	usDailyCache     *TTLCache[string, cachedUSHistory]
+	ashareDailyCache    *ashareDailyCache[string, cachedBars]
+	ashareIntradayCache *TTLCache[string, cachedIntradayCurve]
+	usDailyCache        *TTLCache[string, cachedUSHistory]
 	klineCache       *TTLCache[string, *KlineData]
 	lookupCache      *TTLCache[string, *StockLookup]
 	calendarCache    *TTLCache[string, []string]
@@ -332,6 +348,8 @@ func NewClient(opts ClientOptions) *Client {
 
 	usDailyCache := NewTTLCache[string, cachedUSHistory](defaultUSDailyCacheTTL)
 	usDailyCache.nowFn = nowFn
+	intradayCache := NewTTLCache[string, cachedIntradayCurve](6 * time.Hour)
+	intradayCache.nowFn = nowFn
 	klineCache := NewTTLCache[string, *KlineData](defaultKlineCacheTTL)
 	klineCache.nowFn = nowFn
 	lookupCache := NewTTLCache[string, *StockLookup](defaultLookupCacheTTL)
@@ -357,8 +375,9 @@ func NewClient(opts ClientOptions) *Client {
 		endpoints:        opts.Endpoints.withDefaults(),
 		nowFn:            nowFn,
 		sleepFn:          sleepFn,
-		ashareDailyCache: newAShareDailyCache[string, cachedBars](),
-		usDailyCache:     usDailyCache,
+		ashareDailyCache:    newAShareDailyCache[string, cachedBars](),
+		ashareIntradayCache: intradayCache,
+		usDailyCache:        usDailyCache,
 		klineCache:       klineCache,
 		lookupCache:      lookupCache,
 		calendarCache:    calendarCache,

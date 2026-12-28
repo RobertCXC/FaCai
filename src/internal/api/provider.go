@@ -41,6 +41,10 @@ func (p *marketProvider) FetchAShareSnapshots(ctx context.Context, minAvgAmountY
 	if err != nil {
 		return nil, src, err
 	}
+	return snapshotsToCandidates(rows), src, nil
+}
+
+func snapshotsToCandidates(rows []market.AShareSnapshot) []screener.AShareCandidate {
 	out := make([]screener.AShareCandidate, 0, len(rows))
 	for _, r := range rows {
 		out = append(out, screener.AShareCandidate{
@@ -67,7 +71,7 @@ func (p *marketProvider) FetchAShareSnapshots(ctx context.Context, minAvgAmountY
 			State:         r.State,
 		})
 	}
-	return out, src, nil
+	return out
 }
 
 func (p *marketProvider) FetchAShareDaily(ctx context.Context, code string, limit int, useProxy bool) ([]screener.Bar, string, error) {
@@ -190,33 +194,7 @@ func (p *wednesdayProvider) FetchFullSnapshots(ctx context.Context, useProxy boo
 	if err != nil {
 		return nil, src, err
 	}
-	out := make([]screener.AShareCandidate, 0, len(rows))
-	for _, r := range rows {
-		out = append(out, screener.AShareCandidate{
-			Code:          r.Code,
-			TXSymbol:      r.TxSymbol,
-			EMSecID:       r.EMSecID,
-			Name:          r.Name,
-			Board:         r.Board,
-			Industry:      r.Industry,
-			Close:         r.Close,
-			ChangePct:     r.ChangePct,
-			AmplitudePct:  r.AmplitudePct,
-			High:          r.High,
-			Low:           r.Low,
-			VolumeHand:    r.Volume,
-			AmountYuan:    r.Amount,
-			TurnoverPct:   r.TurnoverRate,
-			VolRatio:      r.VolRatio,
-			MCapYuan:      scaleFloatPtr(r.MarketCapYi, 1e8),
-			FloatMCapYuan: scaleFloatPtr(r.FloatCapYi, 1e8),
-			Perf60D:       r.Perf60D,
-			Perf52W:       r.Perf52W,
-			ListDate:      r.ListDate,
-			State:         r.State,
-		})
-	}
-	return out, src, nil
+	return snapshotsToCandidates(rows), src, nil
 }
 
 func (p *wednesdayProvider) FetchDaily(ctx context.Context, code string, limit int, useProxy bool) ([]screener.Bar, string, error) {
@@ -229,4 +207,29 @@ func (p *wednesdayProvider) FetchDaily(ctx context.Context, code string, limit i
 
 func (p *wednesdayProvider) FetchCoreConcepts(ctx context.Context, code string, useProxy bool) ([]string, error) {
 	return p.client.FetchCoreConcepts(ctx, code, useProxy)
+}
+
+type tuesdayProvider struct {
+	*wednesdayProvider
+}
+
+func newTuesdayProvider(client *market.Client) screener.TuesdayProvider {
+	if client == nil {
+		client = market.NewClient(market.ClientOptions{})
+	}
+	return &tuesdayProvider{
+		wednesdayProvider: &wednesdayProvider{client: client},
+	}
+}
+
+func (p *tuesdayProvider) FetchTopTurnoverSnapshots(ctx context.Context, topN int, useProxy bool) ([]screener.AShareCandidate, string, error) {
+	rows, src, err := p.client.FetchAShareTopTurnover(ctx, topN, useProxy)
+	if err != nil {
+		return nil, src, err
+	}
+	return snapshotsToCandidates(rows), src, nil
+}
+
+func (p *tuesdayProvider) FetchIntradayCumAmounts(ctx context.Context, code string, targetDate string, useProxy bool) ([]float64, string, error) {
+	return p.client.FetchAShareIntradayCumAmounts(ctx, code, targetDate, useProxy)
 }

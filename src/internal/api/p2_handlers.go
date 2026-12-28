@@ -27,6 +27,9 @@ func (s *Server) mountP2Routes(r chi.Router) {
 	r.Delete("/wednesday/{run_id}", s.handleDeleteWednesdayRun)
 	r.Get("/wednesday/{run_id}/export", s.handleExportWednesdayRun)
 
+	// Tuesday ("周二见") frozen candidate pool & intraday turnover comparison endpoints.
+	s.mountTuesdayRoutes(r)
+
 	// Longbridge OpenAPI watchlist sync endpoints.
 	r.Get("/longbridge/status", s.handleLongbridgeStatus)
 	r.Post("/longbridge/sync", s.handleLongbridgeSync)

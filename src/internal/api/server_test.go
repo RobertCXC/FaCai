@@ -166,7 +166,7 @@ func TestDesktopAuthCORSAndSSE(t *testing.T) {
 	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
 		t.Fatal(err)
 	}
-	if body["status"] != "ok" || body["sqlite_version"] == "" || body["schema_version"] != float64(1) {
+	if body["status"] != "ok" || body["sqlite_version"] == "" || body["schema_version"] != float64(db.CurrentSchemaVersion) {
 		t.Fatalf("unexpected health body: %v", body)
 	}
 

@@ -24,6 +24,9 @@ import type {
   ThemeStockBatchCreateResponse,
   ThemeStockBatchItem,
   ThemeStockItem,
+  TuesdayRefreshResponse,
+  TuesdayRunDetail,
+  TuesdayRunSummary,
   USRunParams,
   WednesdayRunDetail,
   WednesdayRunSummary,
@@ -575,6 +578,41 @@ export const api = {
     pool: 'overlap' | 'tuesday' | 'wednesday',
     format: 'csv' | 'codes',
   ) => `/api/wednesday/${runId}/export?pool=${pool}&format=${format}`,
+
+  startTuesdayRun: (payload?: {
+    use_proxy?: boolean;
+    workers?: number;
+    top_n?: number;
+    week_monday?: string;
+  }) =>
+    apiFetch<TaskStatus>('/api/tuesday/run', {
+      method: 'POST',
+      body: JSON.stringify(payload || {}),
+    }),
+
+  getLatestTuesdayRun: () => apiFetch<TuesdayRunDetail | null>('/api/tuesday/latest'),
+
+  listTuesdayRuns: (limit = 50) =>
+    apiFetch<TuesdayRunSummary[]>(`/api/tuesday/runs?limit=${limit}`),
+
+  getTuesdayRunDetail: (runId: number) =>
+    apiFetch<TuesdayRunDetail>(`/api/tuesday/${runId}`),
+
+  deleteTuesdayRun: (runId: number) =>
+    apiFetch<{ deleted: boolean; id: number }>(`/api/tuesday/${runId}`, {
+      method: 'DELETE',
+    }),
+
+  refreshTuesdayRun: (runId: number) =>
+    apiFetch<TuesdayRefreshResponse>(`/api/tuesday/${runId}/refresh`, {
+      method: 'POST',
+    }),
+
+  getTuesdayExportUrl: (
+    runId: number,
+    pool: 'matched' | 'candidate',
+    format: 'csv' | 'codes',
+  ) => `/api/tuesday/${runId}/export?pool=${pool}&format=${format}`,
 
   getLiveQuotes: (codes: string[]) => fetchLiveQuotesProxy(codes),
 };

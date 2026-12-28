@@ -57,7 +57,7 @@ func TestSchemaTablesIndexesAndVersion(t *testing.T) {
 		t.Fatalf("SchemaVersion=%d err=%v (want %d)", sv, err, CurrentSchemaVersion)
 	}
 
-	// Verify all 7 tables exist.
+	// Verify all 8 tables exist.
 	wantTables := []string{
 		"run_batches",
 		"run_results",
@@ -65,6 +65,7 @@ func TestSchemaTablesIndexesAndVersion(t *testing.T) {
 		"stock_themes",
 		"stocks",
 		"themes",
+		"tuesday_runs",
 		"wednesday_runs",
 	}
 	rows, err := d.Read.QueryContext(ctx, `SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name`)
@@ -84,7 +85,7 @@ func TestSchemaTablesIndexesAndVersion(t *testing.T) {
 		t.Fatalf("tables=%v want=%v", gotTables, wantTables)
 	}
 
-	// Verify all 8 explicit indexes exist.
+	// Verify all 9 explicit indexes exist.
 	wantIndexes := []string{
 		"idx_run_results_run_rank",
 		"idx_run_results_symbol",
@@ -93,6 +94,7 @@ func TestSchemaTablesIndexesAndVersion(t *testing.T) {
 		"idx_stock_themes_symbol",
 		"idx_stock_themes_theme",
 		"idx_themes_market_archived",
+		"idx_tuesday_runs_week",
 		"idx_wednesday_runs_week",
 	}
 	idxRows, err := d.Read.QueryContext(ctx, `SELECT name FROM sqlite_master WHERE type='index' AND name LIKE 'idx_%' ORDER BY name`)
@@ -122,7 +124,7 @@ func TestSchemaTablesIndexesAndVersion(t *testing.T) {
 		t.Fatalf("reopen failed: %v", err)
 	}
 	defer func() { _ = d2.Close() }()
-	if sv2, err := d2.SchemaVersion(ctx); err != nil || sv2 != 1 {
+	if sv2, err := d2.SchemaVersion(ctx); err != nil || sv2 != CurrentSchemaVersion {
 		t.Fatalf("reopen SchemaVersion=%d err=%v", sv2, err)
 	}
 }
@@ -138,7 +140,7 @@ func TestMemoryOpenSharesConnection(t *testing.T) {
 	if d.Read != d.Write {
 		t.Fatalf("expected :memory: to share Read and Write pool")
 	}
-	if sv, err := d.SchemaVersion(ctx); err != nil || sv != 1 {
+	if sv, err := d.SchemaVersion(ctx); err != nil || sv != CurrentSchemaVersion {
 		t.Fatalf("SchemaVersion=%d err=%v", sv, err)
 	}
 	var fk int

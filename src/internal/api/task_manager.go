@@ -131,6 +131,7 @@ type TaskManager struct {
 	db                *db.DB
 	provider          screener.MarketProvider
 	wednesdayProvider screener.WednesdayProvider
+	tuesdayProvider   screener.TuesdayProvider
 	shanghaiLoc       *time.Location
 	tasks             map[string]*taskEntry
 	activeTaskID      string
@@ -142,6 +143,13 @@ type TaskManager struct {
 func (m *TaskManager) SetWednesdayProvider(p screener.WednesdayProvider) {
 	m.mu.Lock()
 	m.wednesdayProvider = p
+	m.mu.Unlock()
+}
+
+// SetTuesdayProvider injects the data provider for「周二见」tasks.
+func (m *TaskManager) SetTuesdayProvider(p screener.TuesdayProvider) {
+	m.mu.Lock()
+	m.tuesdayProvider = p
 	m.mu.Unlock()
 }
 
@@ -779,6 +787,131 @@ func (m *TaskManager) runWednesdayWorker(ctx context.Context, wedProv screener.W
 	if wedRunID > 0 {
 		e.runID = &wedRunID
 		e.runIDs = []int64{wedRunID}
+	}
+	e.finishedAt = &now
+	if m.activeTaskID == e.taskID {
+		m.activeTaskID = ""
+	}
+	m.mu.Unlock()
+	m.broadcast(e.taskID)
+}
+
+// StartTuesdayTask validates parameters and starts a「周二见」Monday candidate freeze task.
+func (m *TaskManager) StartTuesdayTask(params screener.TuesdayParams) (*TaskStatus, error) {
+	if params.Workers == 0 {
+		params.Workers = screener.TuesdayDefaultWorkers
+	}
+	if params.Workers < 1 || params.Workers > screener.TuesdayMaxWorkers {
+		return nil, fmt.Errorf("workers 必须在 [1, %d] 范围内", screener.TuesdayMaxWorkers)
+	}
+	if params.TopN == 0 {
+		params.TopN = screener.TuesdayTopN
+	}
+	if params.TopN < 1 || params.TopN > screener.TuesdayMaxTopN {
+		return nil, fmt.Errorf("top_n 必须在 [1, %d] 范围内", screener.TuesdayMaxTopN)
+	}
+
+	taskCtx, cancel := context.WithCancel(m.rootCtx)
+	m.mu.Lock()
+	tueProv := m.tuesdayProvider
+	if tueProv == nil {
+		m.mu.Unlock()
+		cancel()
+		return nil, errors.New("周二见数据源未初始化")
+	}
+	e, err := m.reserveTaskSlotLocked(screener.MarketAShare, "tuesday_see", false, []string{"tuesday_see"}, cancel)
+	if err != nil {
+		m.mu.Unlock()
+		cancel()
+		return nil, err
+	}
+	snap := e.snapshot(time.Now())
+	m.mu.Unlock()
+
+	m.wg.Add(1)
+	go func() {
+		defer m.wg.Done()
+		defer cancel()
+		m.runTuesdayWorker(taskCtx, tueProv, e, params)
+	}()
+	return &snap, nil
+}
+
+func (m *TaskManager) runTuesdayWorker(ctx context.Context, tueProv screener.TuesdayProvider, e *taskEntry, params screener.TuesdayParams) {
+	emit := func(stage string, progress float64, done, total, kept int, logLine string) {
+		m.mu.Lock()
+		e.stage = stage
+		if progress > e.progress {
+			e.progress = math.Min(100, progress)
+		}
+		if total > 0 {
+			e.total = total
+		}
+		if done > 0 || total > 0 {
+			if done > e.done {
+				e.done = done
+			}
+		}
+		e.kept = kept
+		if logLine != "" {
+			ts := time.Now().In(m.shanghaiLoc).Format("15:04:05")
+			e.logs = append(e.logs, fmt.Sprintf("[%s] %s", ts, logLine))
+			if len(e.logs) > maxTaskLogs*2 {
+				e.logs = append([]string(nil), e.logs[len(e.logs)-maxTaskLogs:]...)
+			}
+		}
+		m.mu.Unlock()
+		m.broadcast(e.taskID)
+	}
+
+	out, err := screener.RunTuesdayFreeze(ctx, tueProv, params, emit)
+	if err != nil {
+		m.finishTaskWithError(e, err)
+		return
+	}
+
+	var tueRunID int64
+	if m.db != nil {
+		srcStr := out.DataSource
+		var srcPtr *string
+		if srcStr != "" {
+			srcPtr = &srcStr
+		}
+		pCtx, pCancel := m.persistContext()
+		tueRunID, err = m.db.SaveTuesdayRun(pCtx, db.TuesdayRunInput{
+			WeekMonday:     out.WeekMonday,
+			PrevTradeDate:  out.PrevTradeDate,
+			MonDate:        out.MonDate,
+			TueDate:        out.TueDate,
+			TopN:           out.TopN,
+			DataSource:     srcPtr,
+			DurationSec:    out.DurationSec,
+			FrozenAt:       out.FrozenAt,
+			Stats:          out.Stats,
+			AvailableWeeks: out.AvailableWeeks,
+			CandidatePool:  out.CandidatePool,
+			Curves:         out.Curves,
+			MatchedPool:    out.MatchedPool,
+			LastAsOfTime:   out.LastAsOfTime,
+		})
+		pCancel()
+		if err != nil {
+			m.finishTaskWithError(e, fmt.Errorf("保存周二见候选池失败: %w", err))
+			return
+		}
+	}
+
+	candCount := len(out.CandidatePool)
+	now := time.Now()
+	m.mu.Lock()
+	e.status = taskStatusCompleted
+	e.stage = "已完成"
+	e.progress = 100
+	e.kept = candCount
+	e.strategyCounts["tuesday_see"] = candCount
+	if tueRunID > 0 {
+		e.runID = &tueRunID
+		e.runIDs = []int64{tueRunID}
 	}
 	e.finishedAt = &now
 	if m.activeTaskID == e.taskID {

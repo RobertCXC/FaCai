@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { BarChart3, Layers, Radar, Sparkles, TrendingUp } from 'lucide-react';
+import { BarChart3, Flame, Layers, Radar, Sparkles, TrendingUp } from 'lucide-react';
 import { api } from './api/client';
 import { AddToThemeModal, type PendingThemeStock } from './components/AddToThemeModal';
 import { AppearanceHistoryModal } from './components/AppearanceHistoryModal';
@@ -12,6 +12,8 @@ import { ParameterPanel } from './components/ParameterPanel';
 import { ResultsTable } from './components/ResultsTable';
 import { TaskProgressBar } from './components/TaskProgressBar';
 import { ThemeReviewWorkspace } from './components/ThemeReviewWorkspace';
+import { TuesdayHistorySidebar } from './components/TuesdayHistorySidebar';
+import { TuesdayWorkspace } from './components/TuesdayWorkspace';
 import { WednesdayHistorySidebar } from './components/WednesdayHistorySidebar';
 import { WednesdayWorkspace } from './components/WednesdayWorkspace';
 import {
@@ -30,12 +32,14 @@ import {
   type StrategyInfo,
   type TaskStatus,
   type ThemeMarketType,
+  type TuesdayRunDetail,
+  type TuesdayRunSummary,
   type USRunParams,
   type WednesdayRunDetail,
   type WednesdayRunSummary,
 } from './types/screener';
 
-type WorkspaceTab = 'screener' | 'wednesday' | 'themes';
+type WorkspaceTab = 'screener' | 'tuesday' | 'wednesday' | 'themes';
 
 const STRATEGY_SELECTION_STORAGE_KEY = 'givemimoney.selectedStrategies.v1';
 
@@ -110,6 +114,8 @@ export const App: React.FC = () => {
   >(null);
 
   const [activeTab, setActiveTab] = useState<WorkspaceTab>('screener');
+  const [tuesdayRuns, setTuesdayRuns] = useState<TuesdayRunSummary[]>([]);
+  const [tuesdayDetail, setTuesdayDetail] = useState<TuesdayRunDetail | null>(null);
   const [wednesdayRuns, setWednesdayRuns] = useState<WednesdayRunSummary[]>([]);
   const [wednesdayDetail, setWednesdayDetail] = useState<WednesdayRunDetail | null>(null);
   const [pendingThemeStocks, setPendingThemeStocks] = useState<{
@@ -294,12 +300,79 @@ export const App: React.FC = () => {
     [loadWednesdayRunDetail, wednesdayDetail?.id, wednesdayRuns],
   );
 
+  const loadLatestTuesday = useCallback(async () => {
+    try {
+      const detail = await api.getLatestTuesdayRun();
+      setTuesdayDetail(detail);
+    } catch (err: unknown) {
+      setErrorBanner(err instanceof Error ? err.message : '加载「周二见」历史结果失败');
+    }
+  }, []);
+
+  const loadTuesdayRunDetail = useCallback(async (runId: number) => {
+    try {
+      const detail = await api.getTuesdayRunDetail(runId);
+      setTuesdayDetail(detail);
+    } catch (err: unknown) {
+      setErrorBanner(err instanceof Error ? err.message : '加载「周二见」结果详情失败');
+    }
+  }, []);
+
+  const refreshTuesdayHistory = useCallback(
+    async (selectFirstIfEmpty = false) => {
+      try {
+        const list = await api.listTuesdayRuns();
+        setTuesdayRuns(list);
+        if (selectFirstIfEmpty) {
+          if (list.length > 0) {
+            await loadTuesdayRunDetail(list[0].id);
+          } else {
+            setTuesdayDetail(null);
+          }
+        }
+      } catch (err: unknown) {
+        setErrorBanner(err instanceof Error ? err.message : '加载「周二见」历史列表失败');
+      }
+    },
+    [loadTuesdayRunDetail],
+  );
+
+  const handleDeleteTuesdayRun = useCallback(
+    async (runId: number) => {
+      try {
+        await api.deleteTuesdayRun(runId);
+        const remaining = tuesdayRuns.filter((r) => r.id !== runId);
+        setTuesdayRuns(remaining);
+        if (tuesdayDetail?.id === runId) {
+          if (remaining.length > 0) {
+            await loadTuesdayRunDetail(remaining[0].id);
+          } else {
+            setTuesdayDetail(null);
+          }
+        }
+      } catch (err: unknown) {
+        setErrorBanner(err instanceof Error ? err.message : '删除「周二见」历史记录失败');
+      }
+    },
+    [loadTuesdayRunDetail, tuesdayDetail?.id, tuesdayRuns],
+  );
+
   const attachTaskStream = useCallback(
     (taskId: string) => {
       sseCleanupRef.current?.();
       sseCleanupRef.current = api.subscribeTaskEvents(taskId, (status) => {
         setActiveTask(status);
         if (status.status === 'completed') {
+          if (status.strategy === 'tuesday_see') {
+            void refreshTuesdayHistory(false).then(() => {
+              if (status.run_id) {
+                void loadTuesdayRunDetail(status.run_id);
+              } else {
+                void loadLatestTuesday();
+              }
+            });
+            return;
+          }
           if (status.strategy === 'wednesday_see') {
             void refreshWednesdayHistory(false).then(() => {
               if (status.run_id) {
@@ -328,16 +401,20 @@ export const App: React.FC = () => {
     },
     [
       loadBatchDetail,
+      loadLatestTuesday,
       loadLatestWednesday,
       loadRunDetail,
+      loadTuesdayRunDetail,
       loadWednesdayRunDetail,
       refreshHistory,
+      refreshTuesdayHistory,
       refreshWednesdayHistory,
     ],
   );
 
   useEffect(() => {
     refreshHistory(true);
+    void refreshTuesdayHistory(true);
     void refreshWednesdayHistory(true);
     api
       .getActiveTask()
@@ -354,7 +431,7 @@ export const App: React.FC = () => {
     return () => {
       sseCleanupRef.current?.();
     };
-  }, [attachTaskStream, refreshHistory, refreshWednesdayHistory]);
+  }, [attachTaskStream, refreshHistory, refreshTuesdayHistory, refreshWednesdayHistory]);
 
   const currentSelectedStrategies = selectedStrategiesByMarket[market];
 
@@ -415,6 +492,25 @@ export const App: React.FC = () => {
       attachTaskStream(task.task_id);
     } catch (err: unknown) {
       setErrorBanner(err instanceof Error ? err.message : '启动「周三见」任务失败');
+    }
+  };
+
+  const handleStartTuesdayRun = async (opts: {
+    use_proxy: boolean;
+    top_n?: number;
+    week_monday?: string;
+  }) => {
+    setErrorBanner(null);
+    try {
+      const task = await api.startTuesdayRun({
+        use_proxy: opts.use_proxy,
+        top_n: opts.top_n,
+        week_monday: opts.week_monday,
+      });
+      setActiveTask(task);
+      attachTaskStream(task.task_id);
+    } catch (err: unknown) {
+      setErrorBanner(err instanceof Error ? err.message : '启动「周二见」任务失败');
     }
   };
 
@@ -503,6 +599,18 @@ export const App: React.FC = () => {
             </button>
             <button
               type="button"
+              onClick={() => setActiveTab('tuesday')}
+              className={`h-full inline-flex items-center gap-1.5 px-3 text-xs transition-colors border-b-2 cursor-pointer ${
+                activeTab === 'tuesday'
+                  ? 'border-brand text-brand font-semibold'
+                  : 'border-transparent text-ink-secondary hover:text-ink font-medium'
+              }`}
+            >
+              <Flame className="w-3.5 h-3.5" />
+              周二见
+            </button>
+            <button
+              type="button"
               onClick={() => setActiveTab('wednesday')}
               className={`h-full inline-flex items-center gap-1.5 px-3 text-xs transition-colors border-b-2 cursor-pointer ${
                 activeTab === 'wednesday'
@@ -568,6 +676,57 @@ export const App: React.FC = () => {
             setKlineTarget({ market: targetMarket, stock, list, index })
           }
         />
+      ) : activeTab === 'tuesday' ? (
+        <div className="flex-1 flex overflow-hidden">
+          <TuesdayHistorySidebar
+            runs={tuesdayRuns}
+            selectedId={tuesdayDetail?.id ?? null}
+            onSelectRun={(runId) => void loadTuesdayRunDetail(runId)}
+            onDeleteRun={(runId) => void handleDeleteTuesdayRun(runId)}
+          />
+          <div className="flex-1 flex flex-col min-w-0 overflow-hidden">
+            {errorBanner && (
+              <div className="max-w-[1480px] w-full mx-auto px-4 pt-3 shrink-0">
+                <div className="rounded-xl bg-crimson-bg px-4 py-3 text-xs text-crimson shadow-card flex items-center justify-between">
+                  <span>{errorBanner}</span>
+                  <button
+                    type="button"
+                    onClick={() => setErrorBanner(null)}
+                    className="text-crimson hover:underline ml-4 font-medium cursor-pointer"
+                  >
+                    关闭
+                  </button>
+                </div>
+              </div>
+            )}
+            <TuesdayWorkspace
+              detail={tuesdayDetail}
+              activeTask={activeTask}
+              colorScheme={colorScheme}
+              onStartRun={handleStartTuesdayRun}
+              onCancelTask={handleCancelRun}
+              onDismissTask={() => setActiveTask(null)}
+              onDetailUpdated={(updated) => {
+                setTuesdayDetail(updated);
+                setTuesdayRuns((prev) =>
+                  prev.map((item) =>
+                    item.id === updated.id
+                      ? {
+                          ...item,
+                          matched_count: updated.matched_pool.length,
+                          last_as_of_time: updated.last_as_of_time,
+                          last_refreshed_at: updated.last_refreshed_at,
+                        }
+                      : item,
+                  ),
+                );
+              }}
+              onOpenKline={(stock, list, index) =>
+                setKlineTarget({ market: 'ashare', stock, list, index })
+              }
+            />
+          </div>
+        </div>
       ) : activeTab === 'wednesday' ? (
         <div className="flex-1 flex overflow-hidden">
           <WednesdayHistorySidebar

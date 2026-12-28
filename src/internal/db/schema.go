@@ -7,7 +7,7 @@ import (
 )
 
 // CurrentSchemaVersion is the latest SQLite schema version tracked via PRAGMA user_version.
-const CurrentSchemaVersion = 1
+const CurrentSchemaVersion = 2
 
 type schemaMigration struct {
 	version int
@@ -117,6 +117,33 @@ CREATE INDEX IF NOT EXISTS idx_themes_market_archived ON themes(market, is_archi
 CREATE INDEX IF NOT EXISTS idx_stock_themes_theme ON stock_themes(theme_id);
 CREATE INDEX IF NOT EXISTS idx_stock_themes_symbol ON stock_themes(symbol);
 CREATE INDEX IF NOT EXISTS idx_wednesday_runs_week ON wednesday_runs(week_monday, created_at DESC);
+`,
+	},
+	{
+		version: 2,
+		name:    "add_tuesday_runs_table",
+		sql: `
+CREATE TABLE IF NOT EXISTS tuesday_runs (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	week_monday TEXT NOT NULL,
+	prev_trade_date TEXT NOT NULL,
+	mon_date TEXT NOT NULL,
+	tue_date TEXT NOT NULL,
+	top_n INTEGER NOT NULL DEFAULT 2500,
+	data_source TEXT,
+	duration_sec REAL NOT NULL DEFAULT 0,
+	frozen_at TEXT NOT NULL,
+	stats_json TEXT NOT NULL DEFAULT '{}',
+	available_weeks_json TEXT NOT NULL DEFAULT '[]',
+	candidates_json TEXT NOT NULL DEFAULT '[]',
+	curves_json TEXT NOT NULL DEFAULT '{}',
+	matched_json TEXT NOT NULL DEFAULT '[]',
+	last_as_of_time TEXT NOT NULL DEFAULT '',
+	last_refreshed_at TEXT NOT NULL DEFAULT '',
+	created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_tuesday_runs_week ON tuesday_runs(week_monday, created_at DESC);
 `,
 	},
 }

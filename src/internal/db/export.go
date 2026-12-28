@@ -56,6 +56,42 @@ var wednesdayCSVFields = []string{
 	"mcap_yi",
 }
 
+var tuesdayCandidateCSVFields = []string{
+	"code",
+	"name",
+	"board",
+	"mon_amount_rank",
+	"mon_close",
+	"mon_change_pct",
+	"mon_high",
+	"prev_high",
+	"high_diff_pct",
+	"mon_amount",
+	"mcap_yi",
+	"prev_trade_date",
+	"mon_date",
+	"tue_date",
+}
+
+var tuesdayMatchedCSVFields = []string{
+	"code",
+	"name",
+	"board",
+	"as_of_time",
+	"tue_price",
+	"tue_change_pct",
+	"tue_cum_amount",
+	"mon_same_time_amount",
+	"tue_vs_mon_same_time_ratio",
+	"diff_amount",
+	"tue_vs_mon_full_ratio",
+	"mon_amount_rank",
+	"mon_amount",
+	"mon_high",
+	"prev_high",
+	"mcap_yi",
+}
+
 func formatCSVCell(v any, joinSlices bool) string {
 	switch val := v.(type) {
 	case nil:
@@ -264,5 +300,38 @@ func FormatWednesdayCSV(rows []map[string]any) ([]byte, error) {
 
 // FormatWednesdayCodes formats Wednesday ("周三见") pool rows as newline-separated codes.
 func FormatWednesdayCodes(rows []map[string]any) []byte {
+	return FormatCodesText(rows)
+}
+
+// FormatTuesdayCSV exports Tuesday ("周二见") candidate or matched rows as UTF-8 BOM CSV.
+func FormatTuesdayCSV(rows []map[string]any, pool string) ([]byte, error) {
+	fields := tuesdayMatchedCSVFields
+	if pool == "candidate" {
+		fields = tuesdayCandidateCSVFields
+	}
+	var buf bytes.Buffer
+	buf.WriteString(utf8BOM)
+	w := csv.NewWriter(&buf)
+	if err := w.Write(fields); err != nil {
+		return nil, fmt.Errorf("write tuesday csv header: %w", err)
+	}
+	record := make([]string, len(fields))
+	for _, row := range rows {
+		for i, col := range fields {
+			record[i] = formatCSVCell(row[col], false)
+		}
+		if err := w.Write(record); err != nil {
+			return nil, fmt.Errorf("write tuesday csv row: %w", err)
+		}
+	}
+	w.Flush()
+	if err := w.Error(); err != nil {
+		return nil, fmt.Errorf("flush tuesday csv: %w", err)
+	}
+	return buf.Bytes(), nil
+}
+
+// FormatTuesdayCodes formats Tuesday ("周二见") pool rows as newline-separated codes.
+func FormatTuesdayCodes(rows []map[string]any) []byte {
 	return FormatCodesText(rows)
 }

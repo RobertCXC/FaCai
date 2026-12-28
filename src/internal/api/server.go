@@ -38,6 +38,7 @@ type Options struct {
 	AllowedOrigins []string
 	AllowDevOrigin bool
 	StaticFS       fs.FS
+	NowFn          func() time.Time
 }
 
 type Server struct {
@@ -49,6 +50,7 @@ type Server struct {
 	shanghaiLoc    *time.Location
 	newYorkLoc     *time.Location
 	router         chi.Router
+	nowFn          func() time.Time
 }
 
 // GenerateToken returns a cryptographically random hex token for desktop loopback auth.
@@ -85,8 +87,13 @@ func NewHandler(opts Options) http.Handler {
 	if tm == nil {
 		tm = NewTaskManager(opts.RootCtx, opts.DB, newMarketProvider(mkt), sh)
 		tm.SetWednesdayProvider(newWednesdayProvider(mkt))
+		tm.SetTuesdayProvider(newTuesdayProvider(mkt))
 	}
 
+	nowFn := opts.NowFn
+	if nowFn == nil {
+		nowFn = time.Now
+	}
 	s := &Server{
 		opts:           opts,
 		market:         mkt,
@@ -96,6 +103,7 @@ func NewHandler(opts Options) http.Handler {
 		shanghaiLoc:    sh,
 		newYorkLoc:     ny,
 		router:         chi.NewRouter(),
+		nowFn:          nowFn,
 	}
 
 	s.router.Use(middleware.Recoverer)

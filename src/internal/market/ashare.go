@@ -15,8 +15,10 @@ import (
 )
 
 const (
-	eastmoneyFSAshare      = "m:0+t:6,m:0+t:80,m:1+t:2,m:1+t:23"
-	eastmoneyClistFields   = "f2,f3,f5,f6,f7,f8,f10,f12,f13,f14,f15,f16,f17,f18,f20,f21,f24,f25,f26,f100"
+	eastmoneyFSAshare             = "m:0+t:6,m:0+t:80,m:1+t:2,m:1+t:23"
+	eastmoneyFSAshareWithBSE      = "m:0+t:6,m:0+t:80,m:1+t:2,m:1+t:23,m:0+t:81+s:2048"
+	eastmoneyClistFields          = "f2,f3,f5,f6,f7,f8,f10,f12,f13,f14,f15,f16,f17,f18,f20,f21,f24,f25,f26,f100"
+	eastmoneyMinimalTurnoverFields = "f2,f3,f6,f12,f13,f14,f20"
 	tencentRankPageSize    = 200
 	tencentRankMaxOffset   = 6000
 	eastmoneyMaxPages      = 65
@@ -153,7 +155,7 @@ func (c *Client) FetchAShareSnapshots(ctx context.Context, opts AShareSnapshotOp
 		minDayAmountYuan = opts.EarlyStopMinAmountYi * 1e8
 	}
 
-	rows, err := c.fetchTencentSnapshots(ctx, minDayAmountYuan, opts.UseProxy)
+	rows, err := c.fetchTencentSnapshotsWithOpts(ctx, minDayAmountYuan, 0, false, opts.UseProxy)
 	if err == nil && len(rows) > 0 {
 		return rows, "腾讯财经", nil
 	}
@@ -161,7 +163,7 @@ func (c *Client) FetchAShareSnapshots(ctx context.Context, opts AShareSnapshotOp
 		return nil, "", ctx.Err()
 	}
 
-	rows, emErr := c.fetchEastmoneySnapshots(ctx, opts.Strategy, opts.EarlyStopMinAmountYi > 0, opts.UseProxy)
+	rows, emErr := c.fetchEastmoneySnapshotsWithOpts(ctx, opts.Strategy, opts.EarlyStopMinAmountYi > 0, false, 0, false, opts.UseProxy)
 	if emErr == nil && len(rows) > 0 {
 		return rows, "东方财富(备用)", nil
 	}
@@ -169,7 +171,7 @@ func (c *Client) FetchAShareSnapshots(ctx context.Context, opts AShareSnapshotOp
 		return nil, "", ctx.Err()
 	}
 
-	rows, sinaErr := c.fetchSinaSnapshots(ctx, minDayAmountYuan, opts.UseProxy)
+	rows, sinaErr := c.fetchSinaSnapshotsWithOpts(ctx, minDayAmountYuan, 0, opts.UseProxy)
 	if sinaErr == nil && len(rows) > 0 {
 		return rows, "新浪财经(备用)", nil
 	}
@@ -178,6 +180,43 @@ func (c *Client) FetchAShareSnapshots(ctx context.Context, opts AShareSnapshotOp
 	}
 
 	return nil, "", fmt.Errorf("腾讯、东方财富与新浪财经快照接口均不可用（tx=%v; em=%v; sina=%v）", err, emErr, sinaErr)
+}
+
+// FetchAShareTopTurnover fetches only the topN A-share stocks sorted by daily turnover descending
+// (including BSE/ST in the raw rank cut so callers can filter them out without backfilling).
+func (c *Client) FetchAShareTopTurnover(ctx context.Context, topN int, useProxy bool) ([]AShareSnapshot, string, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, "", err
+	}
+	if topN <= 0 {
+		topN = 2500
+	}
+
+	rows, err := c.fetchTencentSnapshotsWithOpts(ctx, 0, topN, true, useProxy)
+	if err == nil && len(rows) > 0 {
+		return rows, "腾讯财经(成交额榜)", nil
+	}
+	if ctx.Err() != nil {
+		return nil, "", ctx.Err()
+	}
+
+	rows, emErr := c.fetchEastmoneySnapshotsWithOpts(ctx, "", false, true, topN, true, useProxy)
+	if emErr == nil && len(rows) > 0 {
+		return rows, "东方财富(成交额榜)", nil
+	}
+	if ctx.Err() != nil {
+		return nil, "", ctx.Err()
+	}
+
+	rows, sinaErr := c.fetchSinaSnapshotsWithOpts(ctx, 0, topN, useProxy)
+	if sinaErr == nil && len(rows) > 0 {
+		return rows, "新浪财经(成交额榜)", nil
+	}
+	if ctx.Err() != nil {
+		return nil, "", ctx.Err()
+	}
+
+	return nil, "", fmt.Errorf("腾讯、东方财富与新浪财经成交额排行接口均不可用（tx=%v; em=%v; sina=%v）", err, emErr, sinaErr)
 }
 
 type tencentRankResp struct {
@@ -263,6 +302,10 @@ func (c *Client) fetchTencentRankPage(ctx context.Context, httpClient *http.Clie
 }
 
 func (c *Client) fetchTencentSnapshots(ctx context.Context, minDayAmountYuan float64, useProxy bool) ([]AShareSnapshot, error) {
+	return c.fetchTencentSnapshotsWithOpts(ctx, minDayAmountYuan, 0, false, useProxy)
+}
+
+func (c *Client) fetchTencentSnapshotsWithOpts(ctx context.Context, minDayAmountYuan float64, maxRawCount int, includeBSE bool, useProxy bool) ([]AShareSnapshot, error) {
 	httpClient := c.ashareHTTP(useProxy)
 	rows := make([]AShareSnapshot, 0)
 	seen := make(map[string]struct{})
@@ -271,7 +314,10 @@ func (c *Client) fetchTencentSnapshots(ctx context.Context, minDayAmountYuan flo
 	appendPage := func(rankList []tencentRankItem) bool {
 		for _, item := range rankList {
 			rawCode := strings.ToLower(strings.TrimSpace(item.Code))
-			if len(rawCode) != 8 || (!strings.HasPrefix(rawCode, "sh") && !strings.HasPrefix(rawCode, "sz")) {
+			isSH := strings.HasPrefix(rawCode, "sh")
+			isSZ := strings.HasPrefix(rawCode, "sz")
+			isBJ := includeBSE && strings.HasPrefix(rawCode, "bj")
+			if len(rawCode) != 8 || (!isSH && !isSZ && !isBJ) {
 				continue
 			}
 			mktPrefix := rawCode[:2]
@@ -285,6 +331,10 @@ func (c *Client) fetchTencentSnapshots(ctx context.Context, minDayAmountYuan flo
 			if mktPrefix == "sh" {
 				mktFlag = 1
 			}
+			board := ClassifyAShareBoard(code6)
+			if isBJ {
+				board = "北交所"
+			}
 			var amtYuan *float64
 			if item.Turnover.Valid {
 				v := item.Turnover.Val * 1e4
@@ -297,7 +347,7 @@ func (c *Client) fetchTencentSnapshots(ctx context.Context, minDayAmountYuan flo
 				TxSymbol:     rawCode,
 				EMSecID:      fmt.Sprintf("%d.%s", mktFlag, code6),
 				Name:         name,
-				Board:        ClassifyAShareBoard(code6),
+				Board:        board,
 				Close:        item.ZXJ.Ptr(),
 				ChangePct:    item.ZDF.Ptr(),
 				AmplitudePct: item.ZF.Ptr(),
@@ -313,6 +363,9 @@ func (c *Client) fetchTencentSnapshots(ctx context.Context, minDayAmountYuan flo
 				State:        strings.TrimSpace(item.State),
 				IsST:         IsSTAShareName(name),
 			})
+			if maxRawCount > 0 && len(rows) >= maxRawCount {
+				return true
+			}
 		}
 		if len(rankList) < tencentRankPageSize {
 			return true
@@ -326,12 +379,71 @@ func (c *Client) fetchTencentSnapshots(ctx context.Context, minDayAmountYuan flo
 		return false
 	}
 
+	// Fast-path when caller wants an exact top-N slice: fetch all needed pages concurrently in one pass.
+	if maxRawCount > 0 {
+		numPages := (maxRawCount + tencentRankPageSize - 1) / tencentRankPageSize
+		if numPages < 1 {
+			numPages = 1
+		}
+		type pageRes struct {
+			items []tencentRankItem
+			err   error
+		}
+		results := make([]pageRes, numPages)
+		jobs := make(chan int, numPages)
+		for p := 0; p < numPages; p++ {
+			jobs <- p
+		}
+		close(jobs)
+
+		workers := min(numPages, 10)
+		var wg sync.WaitGroup
+		for range workers {
+			wg.Go(func() {
+				for p := range jobs {
+					if ctx.Err() != nil {
+						return
+					}
+					items, pageErr := c.fetchTencentRankPage(ctx, httpClient, p*tencentRankPageSize)
+					results[p] = pageRes{items: items, err: pageErr}
+				}
+			})
+		}
+		wg.Wait()
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		for p, res := range results {
+			if res.err != nil {
+				if p == 0 {
+					return nil, res.err
+				}
+				break
+			}
+			if len(res.items) == 0 || appendPage(res.items) {
+				break
+			}
+		}
+		if len(rows) > maxRawCount {
+			rows = rows[:maxRawCount]
+		}
+		return rows, nil
+	}
+
 	firstPage, err := c.fetchTencentRankPage(ctx, httpClient, 0)
 	if err != nil {
 		return nil, err
 	}
 	if len(firstPage) == 0 || appendPage(firstPage) {
+		if maxRawCount > 0 && len(rows) > maxRawCount {
+			rows = rows[:maxRawCount]
+		}
 		return rows, nil
+	}
+
+	maxOffset := tencentRankMaxOffset
+	if maxRawCount > 0 {
+		maxOffset = ((maxRawCount + tencentRankPageSize - 1) / tencentRankPageSize) * tencentRankPageSize
 	}
 
 	waveSize := 6
@@ -342,12 +454,12 @@ func (c *Client) fetchTencentSnapshots(ctx context.Context, minDayAmountYuan flo
 		items []tencentRankItem
 		err   error
 	}
-	for startOffset := tencentRankPageSize; startOffset < tencentRankMaxOffset; startOffset += waveSize * tencentRankPageSize {
+	for startOffset := tencentRankPageSize; startOffset < maxOffset; startOffset += waveSize * tencentRankPageSize {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
 		batchOffsets := make([]int, 0, waveSize)
-		for off := startOffset; off < tencentRankMaxOffset && len(batchOffsets) < waveSize; off += tencentRankPageSize {
+		for off := startOffset; off < maxOffset && len(batchOffsets) < waveSize; off += tencentRankPageSize {
 			batchOffsets = append(batchOffsets, off)
 		}
 		results := make([]pageResult, len(batchOffsets))
@@ -373,6 +485,9 @@ func (c *Client) fetchTencentSnapshots(ctx context.Context, minDayAmountYuan flo
 			break
 		}
 	}
+	if maxRawCount > 0 && len(rows) > maxRawCount {
+		rows = rows[:maxRawCount]
+	}
 	return rows, nil
 }
 
@@ -397,16 +512,24 @@ type eastmoneyClistResp struct {
 	} `json:"data"`
 }
 
-func (c *Client) fetchEastmoneySnapshots(ctx context.Context, strategy string, enableEarlyStop bool, useProxy bool) ([]AShareSnapshot, error) {
+func (c *Client) fetchEastmoneySnapshotsWithOpts(ctx context.Context, strategy string, enableEarlyStop bool, forceTurnoverSort bool, maxRawCount int, includeBSE bool, useProxy bool) ([]AShareSnapshot, error) {
 	httpClient := c.ashareHTTP(useProxy)
 	fid, stopThreshold := eastmoneySortConfig(strategy)
+	if forceTurnoverSort {
+		fid = "f6"
+	}
+	fs := eastmoneyFSAshare
+	if includeBSE {
+		fs = eastmoneyFSAshareWithBSE
+	}
+	fields := eastmoneyClistFields
+	if forceTurnoverSort {
+		fields = eastmoneyMinimalTurnoverFields
+	}
 	rows := make([]AShareSnapshot, 0)
 	seen := make(map[string]struct{})
 
-	for page := 1; page < eastmoneyMaxPages; page++ {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
+	fetchEMPage := func(page int) ([]map[string]any, error) {
 		q := url.Values{}
 		q.Set("pn", strconv.Itoa(page))
 		q.Set("pz", "100")
@@ -416,12 +539,10 @@ func (c *Client) fetchEastmoneySnapshots(ctx context.Context, strategy string, e
 		q.Set("fltt", "2")
 		q.Set("invt", "2")
 		q.Set("fid", fid)
-		q.Set("fs", eastmoneyFSAshare)
-		q.Set("fields", eastmoneyClistFields)
+		q.Set("fs", fs)
+		q.Set("fields", fields)
 		reqURL := c.endpoints.EastmoneyClistURL + "?" + q.Encode()
 
-		var diff []map[string]any
-		var gotPage bool
 		var lastErr error
 		for attempt := 0; attempt < 2; attempt++ {
 			req, err := http.NewRequestWithContext(ctx, http.MethodGet, reqURL, nil)
@@ -440,9 +561,7 @@ func (c *Client) fetchEastmoneySnapshots(ctx context.Context, strategy string, e
 					decErr := json.NewDecoder(resp.Body).Decode(&payload)
 					_ = resp.Body.Close()
 					if decErr == nil && payload.Data != nil && payload.Data.Diff != nil {
-						diff = payload.Data.Diff
-						gotPage = true
-						break
+						return payload.Data.Diff, nil
 					}
 					if decErr != nil {
 						lastErr = decErr
@@ -460,17 +579,10 @@ func (c *Client) fetchEastmoneySnapshots(ctx context.Context, strategy string, e
 				}
 			}
 		}
+		return nil, lastErr
+	}
 
-		if !gotPage {
-			if page == 1 {
-				return nil, fmt.Errorf("东方财富快照接口不可用: %w", lastErr)
-			}
-			break
-		}
-		if len(diff) == 0 {
-			break
-		}
-
+	appendEMDiff := func(diff []map[string]any) bool {
 		for _, item := range diff {
 			code6 := strings.TrimSpace(asString(item["f12"]))
 			if len(code6) != 6 {
@@ -503,13 +615,18 @@ func (c *Client) fetchEastmoneySnapshots(ctx context.Context, strategy string, e
 				listDate = &ldi
 			}
 			name := strings.TrimSpace(asString(item["f14"]))
+			board := ClassifyAShareBoard(code6)
+			if includeBSE && board == "其他" {
+				board = "北交所"
+				mktPrefix = "bj"
+			}
 			rows = append(rows, AShareSnapshot{
 				Code:         code6,
 				Symbol:       code6 + "." + strings.ToUpper(mktPrefix),
 				TxSymbol:     mktPrefix + code6,
 				EMSecID:      fmt.Sprintf("%d.%s", mktFlag, code6),
 				Name:         name,
-				Board:        ClassifyAShareBoard(code6),
+				Board:        board,
 				Industry:     strings.TrimSpace(asString(item["f100"])),
 				Close:        floatPtrOrNil(item["f2"]),
 				ChangePct:    floatPtrOrNil(item["f3"]),
@@ -526,6 +643,79 @@ func (c *Client) fetchEastmoneySnapshots(ctx context.Context, strategy string, e
 				ListDate:     listDate,
 				IsST:         IsSTAShareName(name),
 			})
+			if maxRawCount > 0 && len(rows) >= maxRawCount {
+				return true
+			}
+		}
+		return false
+	}
+
+	if maxRawCount > 0 {
+		numPages := (maxRawCount + 99) / 100
+		if numPages < 1 {
+			numPages = 1
+		}
+		type pageRes struct {
+			diff []map[string]any
+			err  error
+		}
+		results := make([]pageRes, numPages)
+		jobs := make(chan int, numPages)
+		for p := 1; p <= numPages; p++ {
+			jobs <- p
+		}
+		close(jobs)
+
+		workers := min(numPages, 4)
+		var wg sync.WaitGroup
+		for range workers {
+			wg.Go(func() {
+				for p := range jobs {
+					if ctx.Err() != nil {
+						return
+					}
+					diff, err := fetchEMPage(p)
+					results[p-1] = pageRes{diff: diff, err: err}
+				}
+			})
+		}
+		wg.Wait()
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		for i, res := range results {
+			if res.err != nil {
+				if i == 0 {
+					return nil, fmt.Errorf("东方财富快照接口不可用: %w", res.err)
+				}
+				break
+			}
+			if len(res.diff) == 0 || appendEMDiff(res.diff) {
+				break
+			}
+		}
+		if len(rows) > maxRawCount {
+			rows = rows[:maxRawCount]
+		}
+		return rows, nil
+	}
+
+	for page := 1; page < eastmoneyMaxPages; page++ {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		diff, lastErr := fetchEMPage(page)
+		if lastErr != nil {
+			if page == 1 {
+				return nil, fmt.Errorf("东方财富快照接口不可用: %w", lastErr)
+			}
+			break
+		}
+		if len(diff) == 0 {
+			break
+		}
+		if appendEMDiff(diff) {
+			return rows[:maxRawCount], nil
 		}
 
 		if enableEarlyStop {
@@ -551,12 +741,20 @@ type sinaListItem struct {
 	NMC           FlexFloat `json:"nmc"`           // 万元
 }
 
-func (c *Client) fetchSinaSnapshots(ctx context.Context, minDayAmountYuan float64, useProxy bool) ([]AShareSnapshot, error) {
+func (c *Client) fetchSinaSnapshotsWithOpts(ctx context.Context, minDayAmountYuan float64, maxRawCount int, useProxy bool) ([]AShareSnapshot, error) {
 	httpClient := c.ashareHTTP(useProxy)
 	rows := make([]AShareSnapshot, 0)
 	seen := make(map[string]struct{})
 
-	for page := 1; page < sinaMaxPages; page++ {
+	maxPages := sinaMaxPages
+	if maxRawCount > 0 {
+		needed := (maxRawCount+sinaPageSize-1)/sinaPageSize + 1
+		if needed > maxPages {
+			maxPages = needed
+		}
+	}
+
+	for page := 1; page < maxPages; page++ {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
@@ -647,6 +845,9 @@ func (c *Client) fetchSinaSnapshots(ctx context.Context, minDayAmountYuan float6
 				FloatCapYi:   floatCapYi,
 				IsST:         IsSTAShareName(name),
 			})
+			if maxRawCount > 0 && len(rows) >= maxRawCount {
+				return rows[:maxRawCount], nil
+			}
 		}
 
 		last := items[len(items)-1]
