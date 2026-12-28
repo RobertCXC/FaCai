@@ -667,11 +667,11 @@ export const WednesdayWorkspace: React.FC<WednesdayWorkspaceProps> = ({
                 </span>
               </div>
               <p className="text-xs text-ink-secondary">
-                每周一重置：提取周一成交金额 <strong className="text-ink">Top 1000</strong> 中
+                每周一重置：提取周一成交金额 <strong className="text-ink">Top 1500</strong> 中
                 <strong className="text-ink"> 周一最高价 &gt; 上一交易日最高价</strong> 且周内未停牌的标的作为
                 <strong className="text-ink"> 周一池</strong>，分别筛选
                 <strong className="text-ink"> 周二成交额 &gt; 周一</strong>、
-                <strong className="text-ink">周三成交额 &gt; 周二</strong> 并取交集作为最终标的。
+                <strong className="text-ink">周三成交额 &gt; 周二</strong> 并取并集去重作为最终标的。
               </p>
             </div>
 
@@ -733,7 +733,7 @@ export const WednesdayWorkspace: React.FC<WednesdayWorkspaceProps> = ({
             <div className="max-w-md mx-auto space-y-2">
               <p className="text-sm font-medium text-ink">尚未运行「周三见」筛选</p>
               <p className="text-xs text-ink-muted">
-                点击右上角「开始『周三见』筛选」，系统将拉取全 A 股近期日线，从周一成交额 Top 1000 中筛出周一最高价高于前一交易日且未停牌的标的，并输出周二 &gt; 周一、周三 &gt; 周二连续放量的最终结果。
+                点击右上角「开始『周三见』筛选」，系统将拉取全 A 股近期日线，从周一成交额 Top 1500 中筛出周一最高价高于前一交易日且未停牌的标的，并输出周二 &gt; 周一与周三 &gt; 周二的去重并集结果。
               </p>
             </div>
           </section>
@@ -752,9 +752,9 @@ export const WednesdayWorkspace: React.FC<WednesdayWorkspaceProps> = ({
               </div>
 
               <div className="bg-surface border border-hairline rounded-xl p-3">
-                <div className="text-[11px] text-ink-muted">周一池（Top {stats.monday_top_count ?? 1000} ∩ 周一创前日新高）</div>
+                <div className="text-[11px] text-ink-muted">周一池（Top {stats.monday_top_count ?? 1500} ∩ 周一创前日新高）</div>
                 <div className="text-lg font-semibold text-ink mt-0.5 tabular-nums">
-                  {stats.monday_pool_count ?? stats.monday_top_count ?? 1000}
+                  {stats.monday_pool_count ?? stats.monday_top_count ?? 1500}
                   <span className="text-xs font-normal text-ink-muted ml-1">只</span>
                 </div>
                 <div className="text-[11px] text-ink-muted">
@@ -769,7 +769,7 @@ export const WednesdayWorkspace: React.FC<WednesdayWorkspaceProps> = ({
                   <span className="text-xs font-normal ml-1">只</span>
                 </div>
                 <div className="text-[11px] text-ink-muted">
-                  周二（{detail.tue_date}）&gt; 周一 且 周三（{detail.wed_date}）&gt; 周二
+                  周二（{detail.tue_date}）&gt; 周一 或 周三（{detail.wed_date}）&gt; 周二（并集去重）
                 </div>
               </div>
             </section>
@@ -783,7 +783,7 @@ export const WednesdayWorkspace: React.FC<WednesdayWorkspaceProps> = ({
               )}
               <WednesdayPoolTable
                 title={`最终筛选结果（${detail.overlap_pool.length} 只）`}
-                subtitle={`周一池中同时满足「周二(${detail.tue_date})成交额 > 周一(${detail.mon_date})」且「周三(${detail.wed_date})成交额 > 周二(${detail.tue_date})」的标的${
+                subtitle={`周一池中满足「周二(${detail.tue_date})成交额 > 周一(${detail.mon_date})」或「周三(${detail.wed_date})成交额 > 周二(${detail.tue_date})」的去重并集标的${
                   liveUpdatedAt ? ` · ${liveSource || '实时'}更新于 ${liveUpdatedAt}` : ''
                 }`}
                 rows={detail.overlap_pool}

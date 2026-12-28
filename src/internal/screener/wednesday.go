@@ -15,9 +15,9 @@ const (
 	WednesdayIndexDays           = 40
 	WednesdayKlineDays           = 20
 	WednesdayCurrentKlineDays    = 12
-	WednesdayPrunePhase1Size     = 1000
-	WednesdayPruneMinUniverse    = 1500
-	WednesdayTopN                = 1000
+	WednesdayPrunePhase1Size     = 1500
+	WednesdayPruneMinUniverse    = 2000
+	WednesdayTopN                = 1500
 	WednesdayDefaultWorkers      = 24
 	WednesdayMaxWorkers          = 32
 	WednesdayMaxCoreThemes       = 2
@@ -675,11 +675,12 @@ func fetchOverlapCoreConcepts(
 //  1. Anchor Mon/Tue/Wed trading dates on sh000001 (recent 40 trading days).
 //  2. Fetch full-market A-share snapshots (Main/ChiNext/STAR, excluding ST/delisted/suspended/IPO N,C).
 //  3. Concurrently fetch recent 20 trading days per stock and normalize turnover amount in yuan (元).
-//  4. Rank by Monday turnover amount descending, keep Top 1000, require mon_high > prev_high,
+//  4. Rank by Monday turnover amount descending, keep Top 1500, require mon_high > prev_high,
 //     and exclude stocks suspended (missing bar or amount <= 0) on Mon/Tue/Wed.
 //  5. Split into Tuesday pool (tue_amount > mon_amount), Wednesday pool (wed_amount > tue_amount),
-//     and overlap pool (intersection, sorted by wed_vs_mon_ratio descending).
-//  6. Fetch and noise-filter core concepts (max 2) only for overlap pool; F10 failures degrade to [].
+//     and final deduplicated union pool (tuesday_pool ∪ wednesday_pool, stored in OverlapPool,
+//     sorted by wed_vs_mon_ratio descending).
+//  6. Fetch and noise-filter core concepts (max 2) only for the final pool; F10 failures degrade to [].
 func RunWednesdayScreening(
 	ctx context.Context,
 	provider WednesdayProvider,
@@ -883,7 +884,7 @@ func RunWednesdayScreening(
 	}
 
 	safeEmit(emit, "筛选周一池与最终结果", 95.0, doneCount, max(1, doneCount), 0,
-		"正在按周一成交金额排序取 Top 1000，筛选周一最高价 > 上一交易日最高价，剔除停牌后匹配周二 > 周一、周三 > 周二的放量结果...")
+		"正在按周一成交金额排序取 Top 1500，筛选周一最高价 > 上一交易日最高价，剔除停牌后匹配周二 > 周一与周三 > 周二的并集结果...")
 
 	sort.SliceStable(extracted, func(i, j int) bool {
 		if extracted[i].mon.amount != extracted[j].mon.amount {
@@ -893,14 +894,14 @@ func RunWednesdayScreening(
 	})
 
 	topN := min(len(extracted), WednesdayTopN)
-	top1000 := extracted[:topN]
+	top1500 := extracted[:topN]
 
 	mondayPoolCount := 0
 	tuesdayRaw := make([]map[string]any, 0)
 	wednesdayRaw := make([]map[string]any, 0)
 	overlapRaw := make([]map[string]any, 0)
 
-	for i, entry := range top1000 {
+	for i, entry := range top1500 {
 		rank := i + 1
 		if !entry.mon.hasHigh || !entry.mon.hasPrevHigh || entry.mon.high <= entry.mon.prevHigh {
 			continue
@@ -936,9 +937,8 @@ func RunWednesdayScreening(
 		if inWed {
 			wednesdayRaw = append(wednesdayRaw, rec)
 		}
-		if inTue && inWed {
-			overlapRaw = append(overlapRaw, rec)
-		}
+		// Final pool is the deduplicated union of Tuesday pool and Wednesday pool (inTue || inWed).
+		overlapRaw = append(overlapRaw, rec)
 	}
 
 	sortPoolByRatio(tuesdayRaw, []string{"tue_vs_mon_ratio"})
@@ -975,7 +975,7 @@ func RunWednesdayScreening(
 	duration := RoundHalfEven(time.Since(t0).Seconds(), 2)
 	safeEmit(emit, "完成", 100.0, totalUniverse, totalUniverse, len(overlapPool),
 		fmt.Sprintf("周三见筛选完成：周一 Top %d → 周一池 %d 只 → 最终入选 %d 只（剪枝跳过 %d 只，耗时 %.2fs）。",
-			len(top1000), mondayPoolCount, len(overlapPool), prunedCount, duration))
+			len(top1500), mondayPoolCount, len(overlapPool), prunedCount, duration))
 
 	stats := CleanMap(map[string]any{
 		"universe_count":       totalUniverse,
@@ -983,7 +983,7 @@ func RunWednesdayScreening(
 		"pruned_count":         prunedCount,
 		"kline_ok":             klineOK,
 		"kline_fail":           klineFail,
-		"monday_top_count":     len(top1000),
+		"monday_top_count":     len(top1500),
 		"monday_pool_count":    mondayPoolCount,
 		"tuesday_pool_count":   len(tuesdayPool),
 		"wednesday_pool_count": len(wednesdayPool),
