@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
   Calendar,
   Download,
@@ -25,10 +25,31 @@ interface WednesdayWorkspaceProps {
   activeTask?: TaskStatus | null;
   colorScheme: ColorScheme;
   isStatic?: boolean;
-  onStartRun?: (opts: { use_proxy: boolean; week_monday?: string }) => void;
+  onStartRun?: (opts: { use_proxy: boolean; top_n?: number; week_monday?: string }) => void;
   onCancelTask?: () => void;
   onDismissTask?: () => void;
   onOpenKline: (stock: StockRow, list?: StockRow[], index?: number) => void;
+}
+
+const DEFAULT_WEDNESDAY_TOP_N = 1500;
+const MAX_WEDNESDAY_TOP_N = 10000;
+
+function parseWednesdayTopN(raw: string): { value: number | null; error: string | null } {
+  const trimmed = raw.trim();
+  if (!/^\d+$/.test(trimmed)) {
+    return {
+      value: null,
+      error: `请输入 1 ~ ${MAX_WEDNESDAY_TOP_N} 的整数`,
+    };
+  }
+  const num = Number(trimmed);
+  if (!Number.isSafeInteger(num) || num < 1 || num > MAX_WEDNESDAY_TOP_N) {
+    return {
+      value: null,
+      error: `Top 股票数需在 1 ~ ${MAX_WEDNESDAY_TOP_N} 之间`,
+    };
+  }
+  return { value: num, error: null };
 }
 
 type SortKey =
@@ -586,6 +607,14 @@ export const WednesdayWorkspace: React.FC<WednesdayWorkspaceProps> = ({
   onOpenKline,
 }) => {
   const [selectedWeekMonday, setSelectedWeekMonday] = useState<string>('');
+  const [topNInput, setTopNInput] = useState<string>(String(DEFAULT_WEDNESDAY_TOP_N));
+  const [topNTouched, setTopNTouched] = useState(false);
+  const [topNError, setTopNError] = useState<string | null>(null);
+  const topNInputRef = useRef<HTMLInputElement>(null);
+  const headingId = useId();
+  const topNId = useId();
+  const topNErrorId = useId();
+  const weekSelectId = useId();
 
   const [liveQuotes, setLiveQuotes] = useState<Record<string, LiveQuote>>({});
   const [liveLoading, setLiveLoading] = useState(false);
@@ -593,16 +622,30 @@ export const WednesdayWorkspace: React.FC<WednesdayWorkspaceProps> = ({
   const [liveUpdatedAt, setLiveUpdatedAt] = useState<string | null>(null);
   const [liveSource, setLiveSource] = useState<string | null>(null);
   const [refreshIntervalSec, setRefreshIntervalSec] = useState<0 | 10 | 30 | 60>(0);
+  const liveRequestRef = useRef<{
+    id: number;
+    controller: AbortController | null;
+    inFlight: boolean;
+  }>({ id: 0, controller: null, inFlight: false });
 
-  const handleRefreshLive = useCallback(async () => {
+  const handleRefreshLive = useCallback(async (opts?: { skipIfInFlight?: boolean }) => {
     if (!detail || detail.overlap_pool.length === 0) return;
+    if (opts?.skipIfInFlight && liveRequestRef.current.inFlight) return;
+
+    liveRequestRef.current.controller?.abort();
+    const controller = new AbortController();
+    const reqId = liveRequestRef.current.id + 1;
+    liveRequestRef.current = { id: reqId, controller, inFlight: true };
+
     setLiveLoading(true);
     setLiveError(null);
     try {
       const { quotes, source } = await fetchLiveQuotes(
         detail.overlap_pool.map((r) => ({ code: r.code, tx_symbol: r.tx_symbol })),
         !isStatic,
+        { signal: controller.signal },
       );
+      if (liveRequestRef.current.id !== reqId) return;
       setLiveQuotes(quotes);
       setLiveSource(source);
       const now = new Date();
@@ -610,13 +653,25 @@ export const WednesdayWorkspace: React.FC<WednesdayWorkspaceProps> = ({
         now.toLocaleTimeString('zh-CN', { hour12: false }),
       );
     } catch (err: unknown) {
+      if (
+        liveRequestRef.current.id !== reqId ||
+        controller.signal.aborted ||
+        (err instanceof DOMException && err.name === 'AbortError')
+      ) {
+        return;
+      }
       setLiveError(err instanceof Error ? err.message : '实时行情刷新失败');
     } finally {
-      setLiveLoading(false);
+      if (liveRequestRef.current.id === reqId) {
+        liveRequestRef.current.inFlight = false;
+        setLiveLoading(false);
+      }
     }
   }, [detail, isStatic]);
 
   useEffect(() => {
+    liveRequestRef.current.controller?.abort();
+    liveRequestRef.current.inFlight = false;
     setLiveQuotes({});
     setLiveUpdatedAt(null);
     setLiveSource(null);
@@ -624,25 +679,59 @@ export const WednesdayWorkspace: React.FC<WednesdayWorkspaceProps> = ({
     if (detail && detail.overlap_pool.length > 0) {
       void handleRefreshLive();
     }
-  }, [detail?.week_monday, handleRefreshLive]);
+    return () => {
+      liveRequestRef.current.controller?.abort();
+      liveRequestRef.current.inFlight = false;
+    };
+  }, [detail?.id, detail?.week_monday, handleRefreshLive]);
 
   useEffect(() => {
     if (refreshIntervalSec <= 0 || !detail || detail.overlap_pool.length === 0) {
       return;
     }
     const timer = window.setInterval(() => {
-      void handleRefreshLive();
+      void handleRefreshLive({ skipIfInFlight: true });
     }, refreshIntervalSec * 1000);
     return () => window.clearInterval(timer);
   }, [refreshIntervalSec, detail, handleRefreshLive]);
 
-  const handleStartClick = () => {
+  const handleStartSubmit = (e: React.FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    const { value, error } = parseWednesdayTopN(topNInput);
+    if (error != null || value == null) {
+      setTopNTouched(true);
+      setTopNError(error ?? `请输入 1 ~ ${MAX_WEDNESDAY_TOP_N} 的整数`);
+      topNInputRef.current?.focus();
+      return;
+    }
+    setTopNError(null);
     onStartRun?.({
       use_proxy: false,
+      top_n: value,
       week_monday: selectedWeekMonday || undefined,
     });
   };
 
+  const handleTopNChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const next = e.target.value;
+    setTopNInput(next);
+    if (topNError) {
+      const { error } = parseWednesdayTopN(next);
+      if (error == null) {
+        setTopNError(null);
+      }
+    }
+  };
+
+  const handleTopNBlur = () => {
+    if (!topNTouched && topNInput.trim() === String(DEFAULT_WEDNESDAY_TOP_N)) {
+      return;
+    }
+    setTopNTouched(true);
+    setTopNError(parseWednesdayTopN(topNInput).error);
+  };
+
+  const previewTopN = parseWednesdayTopN(topNInput).value ?? DEFAULT_WEDNESDAY_TOP_N;
   const isRunning = activeTask?.status === 'running';
   const isWednesdayTask = activeTask?.strategy === 'wednesday_see';
   const isWednesdayTaskRunning = isRunning && isWednesdayTask;
@@ -661,13 +750,15 @@ export const WednesdayWorkspace: React.FC<WednesdayWorkspaceProps> = ({
                 <span className="inline-flex items-center justify-center w-6 h-6 rounded-lg bg-brand/10 text-brand">
                   <Sparkles className="w-3.5 h-3.5" />
                 </span>
-                <h2 className="text-base font-semibold text-ink">周三见 · A 股成交额放大筛选</h2>
+                <h2 id={headingId} className="text-base font-semibold text-ink">
+                  周三见 · A 股成交额放大筛选
+                </h2>
                 <span className="px-2 py-0.5 rounded-full text-[11px] font-medium bg-canvas border border-hairline text-ink-secondary">
                   主板 + 创业板 + 科创板 · 剔除 ST / 北交所
                 </span>
               </div>
               <p className="text-xs text-ink-secondary">
-                每周一重置：提取周一成交金额 <strong className="text-ink">Top 1500</strong> 中
+                每周一重置：提取周一成交金额 <strong className="text-ink">Top {previewTopN}</strong> 中
                 <strong className="text-ink"> 周一最高价 &gt; 上一交易日最高价</strong> 且周内未停牌的标的作为
                 <strong className="text-ink"> 周一池</strong>，分别筛选
                 <strong className="text-ink"> 周二成交额 &gt; 周一</strong>、
@@ -676,47 +767,97 @@ export const WednesdayWorkspace: React.FC<WednesdayWorkspaceProps> = ({
             </div>
 
             {!isStatic && (
-              <div className="flex flex-wrap items-center gap-3">
-                {availableWeeks.length > 0 && (
-                  <label className="inline-flex items-center gap-1.5 text-xs text-ink-secondary">
-                    <Calendar className="w-3.5 h-3.5 text-ink-muted" />
-                    <span>基准周:</span>
-                    <select
-                      value={selectedWeekMonday}
-                      onChange={(e) => setSelectedWeekMonday(e.target.value)}
+              <form
+                aria-labelledby={headingId}
+                onSubmit={handleStartSubmit}
+                noValidate
+                className="flex flex-col items-end gap-1.5"
+              >
+                <div className="flex flex-wrap items-center gap-3">
+                  <div className="inline-flex items-center gap-1.5 text-xs text-ink-secondary">
+                    <label htmlFor={topNId} className="whitespace-nowrap">
+                      Top 股票数:
+                    </label>
+                    <input
+                      ref={topNInputRef}
+                      id={topNId}
+                      name="top_n"
+                      type="text"
+                      inputMode="numeric"
+                      pattern="[0-9]*"
+                      autoComplete="off"
+                      autoCorrect="off"
+                      autoCapitalize="none"
+                      spellCheck={false}
+                      enterKeyHint="done"
+                      required
                       disabled={isRunning}
-                      className="h-8 px-2.5 rounded-lg border border-control bg-canvas text-xs text-ink focus:outline-none focus:border-brand"
-                    >
-                      <option value="">最新完整周（默认）</option>
-                      {availableWeeks.map((w) => (
-                        <option key={w.week_monday} value={w.week_monday}>
-                          {w.label}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                )}
+                      value={topNInput}
+                      onChange={handleTopNChange}
+                      onBlur={handleTopNBlur}
+                      aria-invalid={topNError ? 'true' : undefined}
+                      aria-describedby={topNError ? topNErrorId : undefined}
+                      className={`h-8 w-24 px-2.5 rounded-lg border bg-canvas text-xs font-mono text-ink tabular-nums focus:outline-none ${
+                        topNError
+                          ? 'border-crimson focus:border-crimson'
+                          : 'border-control focus:border-brand'
+                      }`}
+                    />
+                  </div>
 
-                {isWednesdayTaskRunning ? (
-                  <button
-                    type="button"
-                    onClick={onCancelTask}
-                    className="inline-flex items-center gap-1.5 h-8 px-4 rounded-lg border border-crimson/40 bg-crimson/10 hover:bg-crimson/20 text-crimson text-xs font-medium transition-colors cursor-pointer"
+                  {availableWeeks.length > 0 && (
+                    <div className="inline-flex items-center gap-1.5 text-xs text-ink-secondary">
+                      <Calendar className="w-3.5 h-3.5 text-ink-muted" aria-hidden="true" />
+                      <label htmlFor={weekSelectId}>基准周:</label>
+                      <select
+                        id={weekSelectId}
+                        name="week_monday"
+                        value={selectedWeekMonday}
+                        onChange={(e) => setSelectedWeekMonday(e.target.value)}
+                        disabled={isRunning}
+                        className="h-8 px-2.5 rounded-lg border border-control bg-canvas text-xs text-ink focus:outline-none focus:border-brand"
+                      >
+                        <option value="">最新完整周（默认）</option>
+                        {availableWeeks.map((w) => (
+                          <option key={w.week_monday} value={w.week_monday}>
+                            {w.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
+
+                  {isWednesdayTaskRunning ? (
+                    <button
+                      type="button"
+                      onClick={onCancelTask}
+                      className="inline-flex items-center gap-1.5 h-8 px-4 rounded-lg border border-crimson/40 bg-crimson/10 hover:bg-crimson/20 text-crimson text-xs font-medium transition-colors cursor-pointer"
+                    >
+                      取消任务
+                    </button>
+                  ) : (
+                    <button
+                      type="submit"
+                      disabled={isRunning}
+                      className="inline-flex items-center gap-1.5 h-8 px-4 rounded-lg bg-brand hover:bg-brand/90 disabled:opacity-50 text-white text-xs font-medium transition-colors cursor-pointer"
+                    >
+                      <Play className="w-3.5 h-3.5" aria-hidden="true" />
+                      开始「周三见」筛选
+                    </button>
+                  )}
+                </div>
+
+                {topNError && (
+                  <span
+                    id={topNErrorId}
+                    role="status"
+                    aria-live="polite"
+                    className="text-[11px] text-crimson"
                   >
-                    取消任务
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    disabled={isRunning}
-                    onClick={handleStartClick}
-                    className="inline-flex items-center gap-1.5 h-8 px-4 rounded-lg bg-brand hover:bg-brand/90 disabled:opacity-50 text-white text-xs font-medium transition-colors cursor-pointer"
-                  >
-                    <Play className="w-3.5 h-3.5" />
-                    开始「周三见」筛选
-                  </button>
+                    {topNError}
+                  </span>
                 )}
-              </div>
+              </form>
             )}
           </div>
 
@@ -733,7 +874,7 @@ export const WednesdayWorkspace: React.FC<WednesdayWorkspaceProps> = ({
             <div className="max-w-md mx-auto space-y-2">
               <p className="text-sm font-medium text-ink">尚未运行「周三见」筛选</p>
               <p className="text-xs text-ink-muted">
-                点击右上角「开始『周三见』筛选」，系统将拉取全 A 股近期日线，从周一成交额 Top 1500 中筛出周一最高价高于前一交易日且未停牌的标的，并输出周二 &gt; 周一与周三 &gt; 周二的去重并集结果。
+                点击右上角「开始『周三见』筛选」，系统将拉取全 A 股近期日线，从周一成交额 Top {previewTopN} 中筛出周一最高价高于前一交易日且未停牌的标的，并输出周二 &gt; 周一与周三 &gt; 周二的去重并集结果。
               </p>
             </div>
           </section>

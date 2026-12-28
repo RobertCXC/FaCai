@@ -33,7 +33,23 @@ func (s *Server) mountP2Routes(r chi.Router) {
 	r.Post("/themes/{theme_id}/push-longbridge", s.handlePushThemeLongbridge)
 }
 
+type liteLiveQuoteDTO struct {
+	Price     float64 `json:"price"`
+	ChangePct float64 `json:"change_pct"`
+	Amount    float64 `json:"amount"`
+}
+
+func isTruthyQueryFlag(raw string) bool {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "1", "true", "yes":
+		return true
+	default:
+		return false
+	}
+}
+
 func (s *Server) handleLiveQuotes(w http.ResponseWriter, r *http.Request) {
+	lite := isTruthyQueryFlag(r.URL.Query().Get("lite"))
 	rawCodes := strings.TrimSpace(r.URL.Query().Get("codes"))
 	if rawCodes == "" {
 		writeJSON(w, http.StatusOK, map[string]any{
@@ -62,19 +78,38 @@ func (s *Server) handleLiveQuotes(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	items, err := s.market.FetchLiveQuotes(r.Context(), codes)
+	items, err := s.market.FetchLiveQuotesWithOptions(r.Context(), codes, market.LiveQuoteOptions{Lite: lite})
 	if err != nil {
 		writeMarketError(w, err)
 		return
 	}
 
-	quoteMap := make(map[string]market.LiveQuote, len(items))
 	source := "后端实时"
-	for i, q := range items {
-		quoteMap[q.Code] = q
-		if i == 0 && q.Source != "" {
+	for _, q := range items {
+		if q.Source != "" {
 			source = q.Source
+			break
 		}
+	}
+	if lite {
+		quoteMap := make(map[string]liteLiveQuoteDTO, len(items))
+		for _, q := range items {
+			quoteMap[q.Code] = liteLiveQuoteDTO{
+				Price:     q.Price,
+				ChangePct: q.ChangePct,
+				Amount:    q.Amount,
+			}
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"source": source,
+			"quotes": quoteMap,
+		})
+		return
+	}
+
+	quoteMap := make(map[string]market.LiveQuote, len(items))
+	for _, q := range items {
+		quoteMap[q.Code] = q
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"source": source,
@@ -88,6 +123,7 @@ func (s *Server) handleCreateWednesdayRun(w http.ResponseWriter, r *http.Request
 		var req struct {
 			UseProxy   *bool   `json:"use_proxy"`
 			Workers    *int    `json:"workers"`
+			TopN       *int    `json:"top_n"`
 			WeekMonday *string `json:"week_monday"`
 		}
 		if err := decodeJSONBody(r, &req); err != nil {
@@ -99,6 +135,13 @@ func (s *Server) handleCreateWednesdayRun(w http.ResponseWriter, r *http.Request
 		}
 		if req.Workers != nil {
 			params.Workers = *req.Workers
+		}
+		if req.TopN != nil {
+			if *req.TopN < 1 || *req.TopN > screener.WednesdayMaxTopN {
+				writeError(w, http.StatusBadRequest, fmt.Sprintf("top_n 必须在 [1, %d] 范围内", screener.WednesdayMaxTopN))
+				return
+			}
+			params.TopN = *req.TopN
 		}
 		if req.WeekMonday != nil {
 			params.WeekMonday = strings.TrimSpace(*req.WeekMonday)

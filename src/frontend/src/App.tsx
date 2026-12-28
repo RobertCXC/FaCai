@@ -401,12 +401,14 @@ export const App: React.FC = () => {
 
   const handleStartWednesdayRun = async (opts: {
     use_proxy: boolean;
+    top_n?: number;
     week_monday?: string;
   }) => {
     setErrorBanner(null);
     try {
       const task = await api.startWednesdayRun({
         use_proxy: opts.use_proxy,
+        top_n: opts.top_n,
         week_monday: opts.week_monday,
       });
       setActiveTask(task);

@@ -674,6 +674,12 @@ func (m *TaskManager) StartWednesdayTask(params screener.WednesdayParams) (*Task
 	if params.Workers < 1 || params.Workers > screener.WednesdayMaxWorkers {
 		return nil, fmt.Errorf("workers 必须在 [1, %d] 范围内", screener.WednesdayMaxWorkers)
 	}
+	if params.TopN == 0 {
+		params.TopN = screener.WednesdayTopN
+	}
+	if params.TopN < 1 || params.TopN > screener.WednesdayMaxTopN {
+		return nil, fmt.Errorf("top_n 必须在 [1, %d] 范围内", screener.WednesdayMaxTopN)
+	}
 
 	taskCtx, cancel := context.WithCancel(m.rootCtx)
 	m.mu.Lock()

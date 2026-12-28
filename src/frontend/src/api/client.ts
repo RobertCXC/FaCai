@@ -51,7 +51,7 @@ declare global {
 }
 
 export interface LiveQuotesProxyItem {
-  code: string;
+  code?: string;
   price: number;
   prev_close?: number | null;
   change_pct: number;
@@ -227,8 +227,17 @@ async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
   return resp.json() as Promise<T>;
 }
 
+const LIVE_QUOTE_PROXY_BATCH_SIZE = 240;
+const LIVE_QUOTE_PROXY_CONCURRENCY = 3;
+
+export interface FetchLiveQuotesProxyOptions {
+  lite?: boolean;
+  signal?: AbortSignal;
+}
+
 export async function fetchLiveQuotesProxy(
   codes: string[],
+  options: FetchLiveQuotesProxyOptions = {},
 ): Promise<LiveQuotesProxyResponse> {
   const normalized = Array.from(
     new Set(codes.map((c) => c.trim()).filter(Boolean)),
@@ -236,8 +245,52 @@ export async function fetchLiveQuotesProxy(
   if (normalized.length === 0) {
     return { source: 'none', quotes: {} };
   }
-  const qs = new URLSearchParams({ codes: normalized.join(',') });
-  return apiFetch<LiveQuotesProxyResponse>(`/api/quotes/live?${qs.toString()}`);
+
+  const batches: string[][] = [];
+  for (let i = 0; i < normalized.length; i += LIVE_QUOTE_PROXY_BATCH_SIZE) {
+    batches.push(normalized.slice(i, i + LIVE_QUOTE_PROXY_BATCH_SIZE));
+  }
+
+  const results: LiveQuotesProxyResponse[] = new Array(batches.length);
+  let nextIdx = 0;
+  const workerCount = Math.min(LIVE_QUOTE_PROXY_CONCURRENCY, batches.length);
+
+  const runWorker = async () => {
+    while (true) {
+      if (options.signal?.aborted) {
+        throw new DOMException('Aborted', 'AbortError');
+      }
+      const idx = nextIdx++;
+      if (idx >= batches.length) return;
+      const qs = new URLSearchParams({ codes: batches[idx].join(',') });
+      if (options.lite) {
+        qs.set('lite', '1');
+      }
+      results[idx] = await apiFetch<LiveQuotesProxyResponse>(
+        `/api/quotes/live?${qs.toString()}`,
+        options.signal ? { signal: options.signal } : undefined,
+      );
+    }
+  };
+
+  await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
+
+  const mergedQuotes: Record<string, LiveQuotesProxyItem> = {};
+  let source = '';
+  for (const res of results) {
+    if (!res) continue;
+    if (!source && res.source && res.source !== 'none') {
+      source = res.source;
+    }
+    if (res.quotes) {
+      Object.assign(mergedQuotes, res.quotes);
+    }
+  }
+
+  return {
+    source: source || '后端实时',
+    quotes: mergedQuotes,
+  };
 }
 
 export const api = {
@@ -496,6 +549,7 @@ export const api = {
   startWednesdayRun: (payload?: {
     use_proxy?: boolean;
     workers?: number;
+    top_n?: number;
     week_monday?: string;
   }) =>
     apiFetch<TaskStatus>('/api/wednesday/run', {

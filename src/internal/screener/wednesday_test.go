@@ -674,3 +674,79 @@ func TestWednesdayUnionAndSuspensions(t *testing.T) {
 	}
 }
 
+func TestRunWednesdayCustomTopN(t *testing.T) {
+	if def := DefaultWednesdayParams(); def.TopN != WednesdayTopN {
+		t.Fatalf("DefaultWednesdayParams().TopN=%d, want %d", def.TopN, WednesdayTopN)
+	}
+
+	idxBars := makeWedBars(1e11, 1e11, 1e11, 1e6, 1e6, 1e6, 3000, 3010, 3020, 3030)
+	snaps := make([]AShareCandidate, 0, 6)
+	dailyMap := make(map[string][]Bar, 6)
+	for i := range 6 {
+		code := fmt.Sprintf("6001%02d", i)
+		monAmt := float64(6-i) * 1e9
+		tueAmt := monAmt * 1.2
+		wedAmt := monAmt * 1.5
+		snaps = append(snaps, AShareCandidate{
+			Code:       code,
+			TXSymbol:   "sh" + code,
+			Name:       fmt.Sprintf("定制Top%d", i),
+			Board:      "沪主板",
+			AmountYuan: ptrFloat(wedAmt),
+		})
+		dailyMap[code] = makeWedBars(monAmt, tueAmt, wedAmt, 1e6, 1.2e6, 1.5e6, 10, 10.5, 10.8, 11.0)
+	}
+
+	provider := &fakeWednesdayProvider{
+		indexBars:   idxBars,
+		snapshots:   snaps,
+		snapshotSrc: "腾讯财经",
+		dailyMap:    dailyMap,
+	}
+
+	out, err := RunWednesdayScreening(context.Background(), provider, WednesdayParams{Workers: 2, TopN: 3}, nil)
+	if err != nil {
+		t.Fatalf("RunWednesdayScreening with TopN=3 failed: %v", err)
+	}
+	if out.Stats["monday_top_count"] != 3 {
+		t.Fatalf("monday_top_count=%v, want 3", out.Stats["monday_top_count"])
+	}
+	if out.Stats["pruned_count"] != 3 {
+		t.Fatalf("pruned_count=%v, want 3", out.Stats["pruned_count"])
+	}
+	if len(out.OverlapPool) != 3 {
+		t.Fatalf("overlap_pool len=%d, want 3", len(out.OverlapPool))
+	}
+
+	// Non-snapshot-pruned path (AmountYuan nil) still caps Monday ranking to TopN.
+	noSnapProvider := &fakeWednesdayProvider{
+		indexBars: idxBars,
+		snapshots: []AShareCandidate{
+			{Code: "600201", TXSymbol: "sh600201", Name: "甲", Board: "沪主板"},
+			{Code: "600202", TXSymbol: "sh600202", Name: "乙", Board: "沪主板"},
+			{Code: "600203", TXSymbol: "sh600203", Name: "丙", Board: "沪主板"},
+			{Code: "600204", TXSymbol: "sh600204", Name: "丁", Board: "沪主板"},
+		},
+		snapshotSrc: "腾讯财经",
+		dailyMap: map[string][]Bar{
+			"600201": makeWedBars(4e9, 5e9, 6e9, 1e6, 1.2e6, 1.5e6, 10, 10.5, 10.8, 11.0),
+			"600202": makeWedBars(3e9, 4e9, 5e9, 1e6, 1.2e6, 1.5e6, 10, 10.5, 10.8, 11.0),
+			"600203": makeWedBars(2e9, 3e9, 4e9, 1e6, 1.2e6, 1.5e6, 10, 10.5, 10.8, 11.0),
+			"600204": makeWedBars(1e9, 2e9, 3e9, 1e6, 1.2e6, 1.5e6, 10, 10.5, 10.8, 11.0),
+		},
+	}
+	out2, err := RunWednesdayScreening(context.Background(), noSnapProvider, WednesdayParams{Workers: 2, TopN: 2}, nil)
+	if err != nil {
+		t.Fatalf("RunWednesdayScreening without snapshot amounts TopN=2 failed: %v", err)
+	}
+	if out2.Stats["monday_top_count"] != 2 || len(out2.OverlapPool) != 2 {
+		t.Fatalf("expected monday_top_count=2 and overlap=2, got stats=%v len=%d", out2.Stats, len(out2.OverlapPool))
+	}
+	for _, r := range out2.OverlapPool {
+		if r["code"] != "600201" && r["code"] != "600202" {
+			t.Fatalf("unexpected stock outside Top 2: %v", r["code"])
+		}
+	}
+}
+
+

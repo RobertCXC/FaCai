@@ -191,8 +191,51 @@ func TestP2LiveQuotesWednesdayAndLongbridge(t *testing.T) {
 		t.Fatalf("unexpected /api/quotes/live response: status=%d %+v", resp.StatusCode, liveResp)
 	}
 
-	// 3. Wednesday run -> SSE -> latest -> get -> export csv/codes.
-	resp, err = http.Post(ts.URL+"/api/wednesday/run", "application/json", strings.NewReader(`{"workers":4}`))
+	// 2b. /api/quotes/live?lite=1 returns only price, change_pct, amount per item.
+	resp, err = http.Get(ts.URL + "/api/quotes/live?codes=600519&lite=1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var liteResp struct {
+		Source string                    `json:"source"`
+		Quotes map[string]map[string]any `json:"quotes"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&liteResp); err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	lq, ok := liteResp.Quotes["600519"]
+	if resp.StatusCode != http.StatusOK || !ok || len(lq) != 3 || lq["price"] != 1520.5 || lq["change_pct"] != 1.37 || lq["amount"] != float64(4567890123) {
+		t.Fatalf("unexpected /api/quotes/live?lite=1 response: status=%d %+v", resp.StatusCode, liteResp)
+	}
+
+	// 2c. /api/quotes/live rejects >300 codes per request (frontend chunks in batches of 240).
+	many := make([]string, 301)
+	for i := range many {
+		many[i] = fmt.Sprintf("600%03d", i)
+	}
+	resp, err = http.Get(ts.URL + "/api/quotes/live?codes=" + strings.Join(many, ","))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 for >300 codes, got %d", resp.StatusCode)
+	}
+
+	// 3. Wednesday run -> invalid top_n validation -> valid custom top_n -> SSE -> latest -> get -> export csv/codes.
+	for _, badBody := range []string{`{"top_n":0}`, `{"top_n":-5}`, `{"top_n":10001}`} {
+		resp, err = http.Post(ts.URL+"/api/wednesday/run", "application/json", strings.NewReader(badBody))
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusBadRequest {
+			t.Fatalf("POST /api/wednesday/run %s status=%d want 400", badBody, resp.StatusCode)
+		}
+	}
+
+	resp, err = http.Post(ts.URL+"/api/wednesday/run", "application/json", strings.NewReader(`{"workers":4,"top_n":500}`))
 	if err != nil {
 		t.Fatal(err)
 	}

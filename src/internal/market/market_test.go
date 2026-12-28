@@ -901,6 +901,66 @@ func TestFetchLiveQuotesTencentAndEastmoneyFallback(t *testing.T) {
 	if len(quotes) != 1 || quotes[0].Code != "000001" || quotes[0].Source != "东财实时" || quotes[0].Amount != 987654321 {
 		t.Fatalf("unexpected Eastmoney quote: %+v", quotes)
 	}
+
+	// Lite mode omits extra Eastmoney fields and backfills only missing codes when Tencent partially fails.
+	var seenEMFields string
+	var seenEMSecids []string
+	partialTxSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		rawQ := r.URL.RawQuery
+		if strings.Contains(rawQ, "sh600000") {
+			var sb strings.Builder
+			for i := 0; i < 60; i++ {
+				code := fmt.Sprintf("600%03d", i)
+				f := make([]string, 40)
+				f[2] = code
+				f[3] = "10.50"
+				f[32] = "1.20"
+				f[35] = "10.50/1000/1050000"
+				fmt.Fprintf(&sb, `v_sh%s="%s";`, code, strings.Join(f, "~"))
+			}
+			_, _ = w.Write([]byte(sb.String()))
+			return
+		}
+		w.WriteHeader(http.StatusBadGateway)
+	}))
+	defer partialTxSrv.Close()
+
+	liteEM := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seenEMFields = r.URL.Query().Get("fields")
+		seenEMSecids = append(seenEMSecids, r.URL.Query().Get("secids"))
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"data": map[string]any{
+				"diff": []map[string]any{
+					{"f12": "000001", "f2": 12.34, "f3": 2.5, "f6": 555666777.0},
+				},
+			},
+		})
+	}))
+	defer liteEM.Close()
+
+	codes := make([]string, 0, 61)
+	for i := 0; i < 60; i++ {
+		codes = append(codes, fmt.Sprintf("600%03d", i))
+	}
+	codes = append(codes, "000001") // falls into batch #2 which fails on Tencent
+
+	c3 := newTestClient(Endpoints{
+		TencentQuoteURL:   partialTxSrv.URL + "?q=",
+		EastmoneyUlistURL: liteEM.URL,
+	}, now, nil)
+	quotes, err = c3.FetchLiveQuotesWithOptions(ctx, codes, LiveQuoteOptions{Lite: true})
+	if err != nil {
+		t.Fatalf("unexpected partial fallback error: %v", err)
+	}
+	if seenEMFields != "f12,f2,f3,f6" {
+		t.Fatalf("expected lite Eastmoney fields f12,f2,f3,f6, got %q", seenEMFields)
+	}
+	if len(seenEMSecids) != 1 || seenEMSecids[0] != "0.000001" {
+		t.Fatalf("expected Eastmoney backfill only for missing 0.000001, got %v", seenEMSecids)
+	}
+	if len(quotes) != 61 || quotes[0].Code != "600000" || quotes[60].Code != "000001" || quotes[60].Amount != 555666777 {
+		t.Fatalf("unexpected merged partial quotes: len=%d first=%+v last=%+v", len(quotes), quotes[0], quotes[len(quotes)-1])
+	}
 }
 
 func TestFetchAShareIndexDaily(t *testing.T) {

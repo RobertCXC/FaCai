@@ -179,16 +179,51 @@ function fetchEastmoneyBatch(
   });
 }
 
+const STATIC_LIVE_BATCH_SIZE = 60;
+const STATIC_LIVE_CONCURRENCY = 4;
+
+async function mapWithConcurrency<T, R>(
+  items: T[],
+  concurrency: number,
+  worker: (item: T) => Promise<R>,
+  signal?: AbortSignal,
+): Promise<R[]> {
+  const results: R[] = new Array(items.length);
+  let nextIdx = 0;
+  const count = Math.min(concurrency, items.length);
+  await Promise.all(
+    Array.from({ length: count }, async () => {
+      while (true) {
+        if (signal?.aborted) {
+          throw new DOMException('Aborted', 'AbortError');
+        }
+        const idx = nextIdx++;
+        if (idx >= items.length) return;
+        results[idx] = await worker(items[idx]);
+      }
+    }),
+  );
+  return results;
+}
+
+export interface FetchLiveQuotesOptions {
+  signal?: AbortSignal;
+}
+
 export async function fetchLiveQuotes(
   items: Array<{ code: string; tx_symbol: string }>,
   useProxy: boolean = DEFAULT_USE_PROXY,
+  options: FetchLiveQuotesOptions = {},
 ): Promise<{ quotes: Record<string, LiveQuote>; source: string }> {
   if (items.length === 0) {
     return { quotes: {}, source: 'none' };
   }
 
   if (useProxy) {
-    const res = await fetchLiveQuotesProxy(items.map((it) => it.code));
+    const res = await fetchLiveQuotesProxy(
+      items.map((it) => it.code),
+      { lite: true, signal: options.signal },
+    );
     const quotes: Record<string, LiveQuote> = {};
     let fallbackSource = '';
     for (const [key, q] of Object.entries(res.quotes || {})) {
@@ -213,12 +248,15 @@ export async function fetchLiveQuotes(
     return { quotes, source: res.source || fallbackSource || '后端实时' };
   }
 
-  const batches = chunkArray(items, 60);
+  const batches = chunkArray(items, STATIC_LIVE_BATCH_SIZE);
   const quotes: Record<string, LiveQuote> = {};
 
   try {
-    const results = await Promise.all(
-      batches.map((batch) => fetchTencentBatch(batch.map((b) => b.tx_symbol))),
+    const results = await mapWithConcurrency(
+      batches,
+      STATIC_LIVE_CONCURRENCY,
+      (batch) => fetchTencentBatch(batch.map((b) => b.tx_symbol)),
+      options.signal,
     );
     for (const part of results) {
       Object.assign(quotes, part);
@@ -226,11 +264,19 @@ export async function fetchLiveQuotes(
     if (Object.keys(quotes).length > 0) {
       return { quotes, source: '腾讯实时' };
     }
-  } catch {
+  } catch (err: unknown) {
+    if (err instanceof DOMException && err.name === 'AbortError') {
+      throw err;
+    }
     // fallback to Eastmoney JSONP
   }
 
-  const emResults = await Promise.all(batches.map((batch) => fetchEastmoneyBatch(batch)));
+  const emResults = await mapWithConcurrency(
+    batches,
+    STATIC_LIVE_CONCURRENCY,
+    (batch) => fetchEastmoneyBatch(batch),
+    options.signal,
+  );
   for (const part of emResults) {
     Object.assign(quotes, part);
   }

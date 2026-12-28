@@ -192,6 +192,13 @@ type LiveQuote struct {
 	Source    string  `json:"source"`
 }
 
+// LiveQuoteOptions controls optional behavior for FetchLiveQuotesWithOptions.
+type LiveQuoteOptions struct {
+	// Lite requests only the minimal fields (code, price, change_pct, amount) from
+	// upstream sources that support field selection (e.g. Eastmoney ulist).
+	Lite bool
+}
+
 // HistoryFallback allows external brokers (e.g. Longbridge in P2) to supply US daily bars
 // when Yahoo v8 chart API fails, without introducing circular or third-party dependencies here.
 type HistoryFallback interface {

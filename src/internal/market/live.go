@@ -11,9 +11,13 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 )
 
-const liveQuoteBatchSize = 60
+const (
+	liveQuoteBatchSize      = 60
+	liveQuoteMaxConcurrency = 3
+)
 
 type liveCodeItem struct {
 	code6    string
@@ -24,6 +28,11 @@ type liveCodeItem struct {
 // FetchLiveQuotes fetches real-time A-share quotes using Tencent qt.gtimg.cn
 // with Eastmoney push2 ulist.np/get fallback, over the direct tcp4 A-share client.
 func (c *Client) FetchLiveQuotes(ctx context.Context, codes []string) ([]LiveQuote, error) {
+	return c.FetchLiveQuotesWithOptions(ctx, codes, LiveQuoteOptions{})
+}
+
+// FetchLiveQuotesWithOptions fetches real-time A-share quotes with optional field/mode settings.
+func (c *Client) FetchLiveQuotesWithOptions(ctx context.Context, codes []string, opts LiveQuoteOptions) ([]LiveQuote, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -57,19 +66,40 @@ func (c *Client) FetchLiveQuotes(ctx context.Context, codes []string) ([]LiveQuo
 	}
 
 	quotes, txErr := c.fetchLiveQuotesTencent(ctx, items)
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
 	if txErr == nil && len(quotes) > 0 {
 		return orderLiveQuotes(items, quotes), nil
 	}
-	if ctx.Err() != nil {
-		return nil, ctx.Err()
+
+	// If Tencent succeeded partially (some batches failed), only backfill missing items via Eastmoney.
+	fallbackItems := items
+	if len(quotes) > 0 {
+		missing := make([]liveCodeItem, 0, len(items)-len(quotes))
+		for _, it := range items {
+			if _, ok := quotes[it.code6]; !ok {
+				missing = append(missing, it)
+			}
+		}
+		if len(missing) == 0 {
+			return orderLiveQuotes(items, quotes), nil
+		}
+		fallbackItems = missing
 	}
 
-	quotes, emErr := c.fetchLiveQuotesEastmoney(ctx, items)
-	if emErr == nil && len(quotes) > 0 {
-		return orderLiveQuotes(items, quotes), nil
-	}
+	emQuotes, emErr := c.fetchLiveQuotesEastmoney(ctx, fallbackItems, opts)
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
+	}
+	if len(quotes) > 0 {
+		for k, v := range emQuotes {
+			quotes[k] = v
+		}
+		return orderLiveQuotes(items, quotes), nil
+	}
+	if emErr == nil && len(emQuotes) > 0 {
+		return orderLiveQuotes(items, emQuotes), nil
 	}
 
 	return nil, fmt.Errorf("未能获取到实时行情（tx=%v; em=%v）", txErr, emErr)
@@ -85,20 +115,91 @@ func orderLiveQuotes(items []liveCodeItem, byCode map[string]LiveQuote) []LiveQu
 	return out
 }
 
-func (c *Client) fetchLiveQuotesTencent(ctx context.Context, items []liveCodeItem) (map[string]LiveQuote, error) {
-	httpClient := c.ashareHTTP(c.ashareUseProxy)
-	out := make(map[string]LiveQuote, len(items))
-	var lastErr error
-
-	for start := 0; start < len(items); start += liveQuoteBatchSize {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		end := start + liveQuoteBatchSize
+func chunkLiveCodeItems(items []liveCodeItem, size int) [][]liveCodeItem {
+	if size <= 0 {
+		size = liveQuoteBatchSize
+	}
+	chunks := make([][]liveCodeItem, 0, (len(items)+size-1)/size)
+	for start := 0; start < len(items); start += size {
+		end := start + size
 		if end > len(items) {
 			end = len(items)
 		}
-		batch := items[start:end]
+		chunks = append(chunks, items[start:end])
+	}
+	return chunks
+}
+
+func runLiveQuoteBatches(
+	ctx context.Context,
+	items []liveCodeItem,
+	emptyErrMsg string,
+	fetchBatch func(context.Context, []liveCodeItem) (map[string]LiveQuote, error),
+) (map[string]LiveQuote, error) {
+	chunks := chunkLiveCodeItems(items, liveQuoteBatchSize)
+	results := make([]map[string]LiveQuote, len(chunks))
+	errs := make([]error, len(chunks))
+
+	workers := liveQuoteMaxConcurrency
+	if len(chunks) < workers {
+		workers = len(chunks)
+	}
+	if workers <= 1 {
+		for i, chunk := range chunks {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			results[i], errs[i] = fetchBatch(ctx, chunk)
+		}
+	} else {
+		jobs := make(chan int, len(chunks))
+		for i := range chunks {
+			jobs <- i
+		}
+		close(jobs)
+
+		var wg sync.WaitGroup
+		for w := 0; w < workers; w++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for idx := range jobs {
+					if ctx.Err() != nil {
+						return
+					}
+					results[idx], errs[idx] = fetchBatch(ctx, chunks[idx])
+				}
+			}()
+		}
+		wg.Wait()
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+	}
+
+	out := make(map[string]LiveQuote, len(items))
+	var firstErr error
+	for i := range chunks {
+		if errs[i] != nil && firstErr == nil {
+			firstErr = errs[i]
+		}
+		for k, v := range results[i] {
+			out[k] = v
+		}
+	}
+
+	if len(out) == 0 {
+		if firstErr != nil {
+			return nil, firstErr
+		}
+		return nil, errors.New(emptyErrMsg)
+	}
+	return out, firstErr
+}
+
+func (c *Client) fetchLiveQuotesTencent(ctx context.Context, items []liveCodeItem) (map[string]LiveQuote, error) {
+	httpClient := c.ashareHTTP(c.ashareUseProxy)
+	return runLiveQuoteBatches(ctx, items, "tencent live quotes returned empty", func(ctx context.Context, batch []liveCodeItem) (map[string]LiveQuote, error) {
 		syms := make([]string, len(batch))
 		for i, it := range batch {
 			syms[i] = it.txSymbol
@@ -114,30 +215,21 @@ func (c *Client) fetchLiveQuotesTencent(ctx context.Context, items []liveCodeIte
 
 		resp, err := httpClient.Do(req)
 		if err != nil {
-			lastErr = err
-			continue
+			return nil, err
 		}
 		body, readErr := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 		_ = resp.Body.Close()
 		if readErr != nil {
-			lastErr = readErr
-			continue
+			return nil, readErr
 		}
 		if resp.StatusCode != http.StatusOK {
-			lastErr = fmt.Errorf("tencent live quote HTTP %d", resp.StatusCode)
-			continue
+			return nil, fmt.Errorf("tencent live quote HTTP %d", resp.StatusCode)
 		}
 
-		parseTencentQuoteBody(body, out)
-	}
-
-	if len(out) == 0 {
-		if lastErr != nil {
-			return nil, lastErr
-		}
-		return nil, errors.New("tencent live quotes returned empty")
-	}
-	return out, nil
+		part := make(map[string]LiveQuote, len(batch))
+		parseTencentQuoteBody(body, part)
+		return part, nil
+	})
 }
 
 // parseTencentQuoteBody extracts ASCII numeric fields from Tencent qt.gtimg.cn responses
@@ -245,20 +337,14 @@ type eastmoneyUlistResp struct {
 	} `json:"data"`
 }
 
-func (c *Client) fetchLiveQuotesEastmoney(ctx context.Context, items []liveCodeItem) (map[string]LiveQuote, error) {
+func (c *Client) fetchLiveQuotesEastmoney(ctx context.Context, items []liveCodeItem, opts LiveQuoteOptions) (map[string]LiveQuote, error) {
 	httpClient := c.ashareHTTP(c.ashareUseProxy)
-	out := make(map[string]LiveQuote, len(items))
-	var lastErr error
+	fields := "f12,f2,f18,f3,f6,f15,f16,f17,f5"
+	if opts.Lite {
+		fields = "f12,f2,f3,f6"
+	}
 
-	for start := 0; start < len(items); start += liveQuoteBatchSize {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		end := start + liveQuoteBatchSize
-		if end > len(items) {
-			end = len(items)
-		}
-		batch := items[start:end]
+	return runLiveQuoteBatches(ctx, items, "eastmoney live quotes returned empty", func(ctx context.Context, batch []liveCodeItem) (map[string]LiveQuote, error) {
 		secids := make([]string, len(batch))
 		for i, it := range batch {
 			secids[i] = it.emSecID
@@ -266,7 +352,7 @@ func (c *Client) fetchLiveQuotesEastmoney(ctx context.Context, items []liveCodeI
 
 		q := url.Values{}
 		q.Set("fltt", "2")
-		q.Set("fields", "f12,f2,f18,f3,f6,f15,f16,f17,f5")
+		q.Set("fields", fields)
 		q.Set("secids", strings.Join(secids, ","))
 		reqURL := c.endpoints.EastmoneyUlistURL + "?" + q.Encode()
 
@@ -279,24 +365,22 @@ func (c *Client) fetchLiveQuotesEastmoney(ctx context.Context, items []liveCodeI
 
 		resp, err := httpClient.Do(req)
 		if err != nil {
-			lastErr = err
-			continue
+			return nil, err
 		}
 		if resp.StatusCode != http.StatusOK {
 			_ = resp.Body.Close()
-			lastErr = fmt.Errorf("eastmoney live quote HTTP %d", resp.StatusCode)
-			continue
+			return nil, fmt.Errorf("eastmoney live quote HTTP %d", resp.StatusCode)
 		}
 
 		var payload eastmoneyUlistResp
 		decErr := json.NewDecoder(resp.Body).Decode(&payload)
 		_ = resp.Body.Close()
 		if decErr != nil {
-			lastErr = decErr
-			continue
+			return nil, decErr
 		}
+		part := make(map[string]LiveQuote, len(batch))
 		if payload.Data == nil {
-			continue
+			return part, nil
 		}
 		for _, row := range payload.Data.Diff {
 			code := strings.TrimSpace(asString(row["f12"]))
@@ -304,34 +388,24 @@ func (c *Client) fetchLiveQuotesEastmoney(ctx context.Context, items []liveCodeI
 			if code == "" || !ok || price <= 0 {
 				continue
 			}
-			prevClose, _ := ParseFlexFloat(row["f18"])
 			changePct, _ := ParseFlexFloat(row["f3"])
 			amount, _ := ParseFlexFloat(row["f6"])
-			high, _ := ParseFlexFloat(row["f15"])
-			low, _ := ParseFlexFloat(row["f16"])
-			openPrice, _ := ParseFlexFloat(row["f17"])
-			volume, _ := ParseFlexFloat(row["f5"])
-
-			out[code] = LiveQuote{
+			item := LiveQuote{
 				Code:      code,
 				Price:     price,
-				PrevClose: prevClose,
 				ChangePct: changePct,
 				Amount:    amount,
-				High:      high,
-				Low:       low,
-				Open:      openPrice,
-				Volume:    volume,
 				Source:    "东财实时",
 			}
+			if !opts.Lite {
+				item.PrevClose, _ = ParseFlexFloat(row["f18"])
+				item.High, _ = ParseFlexFloat(row["f15"])
+				item.Low, _ = ParseFlexFloat(row["f16"])
+				item.Open, _ = ParseFlexFloat(row["f17"])
+				item.Volume, _ = ParseFlexFloat(row["f5"])
+			}
+			part[code] = item
 		}
-	}
-
-	if len(out) == 0 {
-		if lastErr != nil {
-			return nil, lastErr
-		}
-		return nil, errors.New("eastmoney live quotes returned empty")
-	}
-	return out, nil
+		return part, nil
+	})
 }

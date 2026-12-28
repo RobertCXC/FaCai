@@ -18,6 +18,7 @@ const (
 	WednesdayPrunePhase1Size     = 1500
 	WednesdayPruneMinUniverse    = 2000
 	WednesdayTopN                = 1500
+	WednesdayMaxTopN             = 10000
 	WednesdayDefaultWorkers      = 24
 	WednesdayMaxWorkers          = 32
 	WednesdayMaxCoreThemes       = 2
@@ -81,6 +82,7 @@ var DefaultWednesdayNoiseKeywords = []string{
 type WednesdayParams struct {
 	UseProxy   bool   `json:"use_proxy"`
 	Workers    int    `json:"workers"`
+	TopN       int    `json:"top_n"`
 	WeekMonday string `json:"week_monday"`
 	// NoiseKeywords replaces DefaultWednesdayNoiseKeywords when non-empty.
 	// When nil or empty, DefaultWednesdayNoiseKeywords is used.
@@ -94,6 +96,7 @@ type WednesdayParams struct {
 func DefaultWednesdayParams() WednesdayParams {
 	return WednesdayParams{
 		Workers: WednesdayDefaultWorkers,
+		TopN:    WednesdayTopN,
 	}
 }
 
@@ -189,6 +192,16 @@ func normalizeWednesdayWorkers(w int) int {
 		return WednesdayMaxWorkers
 	}
 	return w
+}
+
+func normalizeWednesdayTopN(topN int) int {
+	if topN <= 0 {
+		return WednesdayTopN
+	}
+	if topN > WednesdayMaxTopN {
+		return WednesdayMaxTopN
+	}
+	return topN
 }
 
 func safeEmit(emit ProgressFunc, stage string, progress float64, done, total, kept int, logLine string) {
@@ -698,6 +711,7 @@ func RunWednesdayScreening(
 	}
 
 	workers := normalizeWednesdayWorkers(params.Workers)
+	topNLimit := normalizeWednesdayTopN(params.TopN)
 	noiseKeywords := resolveWednesdayNoiseKeywords(params)
 	t0 := time.Now()
 
@@ -743,7 +757,7 @@ func RunWednesdayScreening(
 			snapAmtCount++
 		}
 	}
-	shouldCapBySnapshot := snapAmtCount >= max(1, int(float64(totalUniverse)*0.5)) && totalUniverse > WednesdayTopN
+	shouldCapBySnapshot := snapAmtCount >= max(1, int(float64(totalUniverse)*0.5)) && totalUniverse > topNLimit
 
 	type extractedEntry struct {
 		item AShareCandidate
@@ -752,7 +766,7 @@ func RunWednesdayScreening(
 		wed  *wednesdayDayMetrics
 	}
 
-	extracted := make([]extractedEntry, 0, min(totalUniverse, WednesdayTopN))
+	extracted := make([]extractedEntry, 0, min(totalUniverse, topNLimit))
 	klineOK := 0
 	klineFail := 0
 	doneCount := 0
@@ -861,7 +875,7 @@ func RunWednesdayScreening(
 			}
 			return sortedUniverse[i].Code < sortedUniverse[j].Code
 		})
-		target := sortedUniverse[:WednesdayTopN]
+		target := sortedUniverse[:topNLimit]
 		prunedCount = totalUniverse - len(target)
 
 		safeEmit(emit, "并发拉取周内日线", 15.0, 0, len(target), 0,
@@ -884,7 +898,7 @@ func RunWednesdayScreening(
 	}
 
 	safeEmit(emit, "筛选周一池与最终结果", 95.0, doneCount, max(1, doneCount), 0,
-		"正在按周一成交金额排序取 Top 1500，筛选周一最高价 > 上一交易日最高价，剔除停牌后匹配周二 > 周一与周三 > 周二的并集结果...")
+		fmt.Sprintf("正在按周一成交金额排序取 Top %d，筛选周一最高价 > 上一交易日最高价，剔除停牌后匹配周二 > 周一与周三 > 周二的并集结果...", topNLimit))
 
 	sort.SliceStable(extracted, func(i, j int) bool {
 		if extracted[i].mon.amount != extracted[j].mon.amount {
@@ -893,15 +907,15 @@ func RunWednesdayScreening(
 		return extracted[i].item.Code < extracted[j].item.Code
 	})
 
-	topN := min(len(extracted), WednesdayTopN)
-	top1500 := extracted[:topN]
+	topN := min(len(extracted), topNLimit)
+	topCandidates := extracted[:topN]
 
 	mondayPoolCount := 0
 	tuesdayRaw := make([]map[string]any, 0)
 	wednesdayRaw := make([]map[string]any, 0)
 	overlapRaw := make([]map[string]any, 0)
 
-	for i, entry := range top1500 {
+	for i, entry := range topCandidates {
 		rank := i + 1
 		if !entry.mon.hasHigh || !entry.mon.hasPrevHigh || entry.mon.high <= entry.mon.prevHigh {
 			continue
@@ -975,7 +989,7 @@ func RunWednesdayScreening(
 	duration := RoundHalfEven(time.Since(t0).Seconds(), 2)
 	safeEmit(emit, "完成", 100.0, totalUniverse, totalUniverse, len(overlapPool),
 		fmt.Sprintf("周三见筛选完成：周一 Top %d → 周一池 %d 只 → 最终入选 %d 只（剪枝跳过 %d 只，耗时 %.2fs）。",
-			len(top1500), mondayPoolCount, len(overlapPool), prunedCount, duration))
+			len(topCandidates), mondayPoolCount, len(overlapPool), prunedCount, duration))
 
 	stats := CleanMap(map[string]any{
 		"universe_count":       totalUniverse,
@@ -983,7 +997,7 @@ func RunWednesdayScreening(
 		"pruned_count":         prunedCount,
 		"kline_ok":             klineOK,
 		"kline_fail":           klineFail,
-		"monday_top_count":     len(top1500),
+		"monday_top_count":     len(topCandidates),
 		"monday_pool_count":    mondayPoolCount,
 		"tuesday_pool_count":   len(tuesdayPool),
 		"wednesday_pool_count": len(wednesdayPool),
