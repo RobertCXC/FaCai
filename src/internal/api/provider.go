@@ -229,7 +229,3 @@ func (p *tuesdayProvider) FetchTopTurnoverSnapshots(ctx context.Context, topN in
 	}
 	return snapshotsToCandidates(rows), src, nil
 }
-
-func (p *tuesdayProvider) FetchIntradayCumAmounts(ctx context.Context, code string, targetDate string, useProxy bool) ([]float64, string, error) {
-	return p.client.FetchAShareIntradayCumAmounts(ctx, code, targetDate, useProxy)
-}

@@ -134,15 +134,13 @@ function toStockRowFromMatched(r: TuesdayMatchedRow): StockRow {
 
 type MatchedSortKey =
   | 'taxonomy'
-  | 'tue_vs_mon_same_time_ratio'
+  | 'tue_vs_mon_full_ratio'
   | 'diff_amount'
   | 'tue_cum_amount'
-  | 'mon_same_time_amount'
-  | 'tue_vs_mon_full_ratio'
+  | 'mon_amount'
   | 'tue_price'
   | 'tue_change_pct'
   | 'mon_amount_rank'
-  | 'mon_amount'
   | 'mcap_yi';
 
 type CandidateSortKey =
@@ -160,17 +158,17 @@ function marketStateBadge(state: TuesdayMarketState | null, tueDate: string, asO
   switch (state) {
     case 'trading':
       return {
-        label: `周二盘中实时 · 对标时刻 ${asOfTime || '--:--'}`,
+        label: `周二盘中实时 · 行情时刻 ${asOfTime || '--:--'}`,
         cls: 'bg-emerald/10 text-emerald border-emerald/30',
       };
     case 'closed':
       return {
-        label: `周二已收盘 · 对标 ${asOfTime || '15:00'}`,
+        label: `周二已收盘 · ${asOfTime || '15:00'}`,
         cls: 'bg-brand/10 text-brand border-brand/30',
       };
     case 'historical_closed':
       return {
-        label: `历史周二归档（${tueDate}）· 对标 ${asOfTime || '15:00'}`,
+        label: `历史周二归档（${tueDate}）· ${asOfTime || '15:00'}`,
         cls: 'bg-canvas text-ink-secondary border-hairline',
       };
     case 'pre_market':
@@ -214,7 +212,7 @@ export const TuesdayWorkspace: React.FC<TuesdayWorkspaceProps> = ({
   const [refreshError, setRefreshError] = useState<string | null>(null);
   const [refreshIntervalSec, setRefreshIntervalSec] = useState<0 | 10 | 30 | 60>(0);
   const [matchedSearch, setMatchedSearch] = useState('');
-  const [matchedSortKey, setMatchedSortKey] = useState<MatchedSortKey>('tue_vs_mon_same_time_ratio');
+  const [matchedSortKey, setMatchedSortKey] = useState<MatchedSortKey>('tue_vs_mon_full_ratio');
   const [matchedSortAsc, setMatchedSortAsc] = useState(false);
   const [matchedExportError, setMatchedExportError] = useState<string | null>(null);
   const [selectedMatchedCodes, setSelectedMatchedCodes] = useState<Set<string>>(new Set());
@@ -263,7 +261,7 @@ export const TuesdayWorkspace: React.FC<TuesdayWorkspaceProps> = ({
       });
     } catch (err: unknown) {
       if (refreshReqRef.current.id !== reqId) return;
-      setRefreshError(err instanceof Error ? err.message : '周二同期对比刷新失败');
+      setRefreshError(err instanceof Error ? err.message : '周二成交额对比刷新失败');
     } finally {
       if (refreshReqRef.current.id === reqId) {
         refreshReqRef.current.inFlight = false;
@@ -381,7 +379,7 @@ export const TuesdayWorkspace: React.FC<TuesdayWorkspaceProps> = ({
       if (matchedSortKey === 'taxonomy') {
         const cmp = compareStockTaxonomy(a, b, matchedSortAsc);
         if (cmp !== 0) return cmp;
-        return (b.tue_vs_mon_same_time_ratio ?? 0) - (a.tue_vs_mon_same_time_ratio ?? 0);
+        return (b.tue_vs_mon_full_ratio ?? 0) - (a.tue_vs_mon_full_ratio ?? 0);
       }
       const va = a[matchedSortKey];
       const vb = b[matchedSortKey];
@@ -538,7 +536,7 @@ export const TuesdayWorkspace: React.FC<TuesdayWorkspaceProps> = ({
                   <Flame className="w-3.5 h-3.5" />
                 </span>
                 <h2 id={headingId} className="text-base font-semibold text-ink">
-                  周二见 · 周一冻结候选池 &amp; 周二同期放量实时精选
+                  周二见 · 周一冻结候选池 &amp; 周二超周一放量实时精选
                 </h2>
                 <span className="px-2 py-0.5 rounded-full text-[11px] font-medium bg-canvas border border-hairline text-ink-secondary">
                   主板 + 创业板 + 科创板 · 剔除 ST / 北交所 · 前复权口径
@@ -548,7 +546,7 @@ export const TuesdayWorkspace: React.FC<TuesdayWorkspaceProps> = ({
                 1) 每周一收盘后取全 A 股周一全天成交额 <strong className="text-ink">Top {previewTopN}</strong>，保留{' '}
                 <strong className="text-ink">周一最高价 ≤ 上周最后交易日最高价</strong> 形成冻结候选池（周二不重算 Top {previewTopN}）；
                 2) 周二交易时段内动态刷新筛选{' '}
-                <strong className="text-ink">周二截至当前累计成交额 ＞ 周一同期累计成交额</strong> 的标的。
+                <strong className="text-ink">周二当日成交金额 ＞ 周一池标的日总成交金额</strong> 的标的进入周二池。
               </p>
             </div>
 
@@ -652,7 +650,7 @@ export const TuesdayWorkspace: React.FC<TuesdayWorkspaceProps> = ({
             <div className="max-w-lg mx-auto space-y-2">
               <p className="text-sm font-medium text-ink">尚未生成「周二见」冻结候选池</p>
               <p className="text-xs text-ink-muted leading-relaxed">
-                周一收盘后点击右上角「生成 / 冻结周二候选池」，系统将从全 A 股周一全天成交额 Top {previewTopN} 中筛选「周一最高价 ≤ 上周最后交易日最高价」并冻结周一分时累计成交额曲线；周二交易时段即可独立刷新对比同期成交额。
+                周一收盘后点击右上角「生成 / 冻结周二候选池」，系统将从全 A 股周一全天成交额 Top {previewTopN} 中筛选「周一最高价 ≤ 上周最后交易日最高价」形成冻结候选池；周二盘中即可独立刷新筛选当日成交金额大于周一总成交额的标的。
               </p>
             </div>
           </section>
@@ -680,18 +678,18 @@ export const TuesdayWorkspace: React.FC<TuesdayWorkspaceProps> = ({
                   <span className="text-xs font-normal text-ink-muted ml-1">只</span>
                 </div>
                 <div className="text-[11px] text-ink-muted">
-                  Top {stats.monday_top_count ?? detail.top_n} 中 周一高 ≤ 前高（分时曲线 {stats.curves_ok ?? '-'} 只）
+                  Top {stats.monday_top_count ?? detail.top_n} 中 周一高 ≤ 前高
                 </div>
               </div>
 
               <div className="bg-surface border border-brand/40 rounded-xl p-3">
-                <div className="text-[11px] text-brand font-medium">窗口二 · 周二同期放量精选</div>
+                <div className="text-[11px] text-brand font-medium">窗口二 · 周二池（超周一总额）</div>
                 <div className="text-lg font-bold text-brand mt-0.5 tabular-nums">
                   {matchedRows.length}
                   <span className="text-xs font-normal ml-1">只</span>
                 </div>
                 <div className="text-[11px] text-ink-muted tabular-nums">
-                  {asOfTime ? `对标时刻 ${asOfTime}（周二累计 > 周一同期）` : '待周二开盘实时筛选'}
+                  {asOfTime ? `行情时刻 ${asOfTime}（周二当日额 > 周一总额）` : '待周二开盘实时筛选'}
                 </div>
               </div>
 
@@ -712,7 +710,7 @@ export const TuesdayWorkspace: React.FC<TuesdayWorkspaceProps> = ({
                 <div className="space-y-1">
                   <div className="flex items-center gap-2 flex-wrap">
                     <h3 className="text-sm font-semibold text-ink">
-                      窗口二 · 周二同期放量动态精选（{matchedRows.length} 只）
+                      窗口二 · 周二超周一总成交额动态精选（{matchedRows.length} 只）
                     </h3>
                     {stateBadge && (
                       <span
@@ -723,7 +721,7 @@ export const TuesdayWorkspace: React.FC<TuesdayWorkspaceProps> = ({
                     )}
                   </div>
                   <p className="text-xs text-ink-muted">
-                    仅在冻结候选池（{detail.candidate_pool.length} 只）中动态对比：周二截至当前累计成交额 ＞ 该股周一同期累计成交额
+                    仅在冻结候选池（{detail.candidate_pool.length} 只）中动态筛选：周二当日成交金额 ＞ 该股周一总成交金额
                     {refreshedAt ? ` · ${quoteSource || '实时'}更新于 ${refreshedAt}` : ''}
                   </p>
                 </div>
@@ -736,7 +734,7 @@ export const TuesdayWorkspace: React.FC<TuesdayWorkspaceProps> = ({
                     className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg bg-brand/10 hover:bg-brand/20 border border-brand/30 text-xs font-medium text-brand disabled:opacity-50 transition-colors cursor-pointer"
                   >
                     <RefreshCw className={`w-3.5 h-3.5 ${refreshLoading ? 'animate-spin' : ''}`} />
-                    {refreshLoading ? '刷新中...' : '刷新同期对比'}
+                    {refreshLoading ? '刷新中...' : '刷新实时对比'}
                   </button>
                   <select
                     value={refreshIntervalSec}
@@ -813,8 +811,8 @@ export const TuesdayWorkspace: React.FC<TuesdayWorkspaceProps> = ({
               {filteredMatched.length === 0 ? (
                 <div className="py-10 text-center text-xs text-ink-muted border border-dashed border-hairline rounded-lg">
                   {marketState === 'pre_market'
-                    ? `周二（${detail.tue_date}）尚未进入交易时段，09:25 集合竞价后可点击「刷新同期对比」动态筛选。`
-                    : '当前时刻暂无满足「周二累计成交额 > 周一同期累计成交额」的候选标的'}
+                    ? `周二（${detail.tue_date}）尚未进入交易时段，09:25 集合竞价后可点击「刷新实时对比」动态筛选。`
+                    : '当前时刻暂无满足「周二当日成交金额 > 周一总成交金额」的候选标的'}
                 </div>
               ) : (
                 <div className="overflow-x-auto max-h-[520px] overflow-y-auto border border-hairline rounded-lg">
@@ -858,31 +856,25 @@ export const TuesdayWorkspace: React.FC<TuesdayWorkspaceProps> = ({
                           onClick={() => handleMatchedSort('tue_cum_amount')}
                           className="py-2 px-2.5 font-medium text-right cursor-pointer hover:text-ink select-none text-brand"
                         >
-                          周二累计额{matchedSortKey === 'tue_cum_amount' ? (matchedSortAsc ? ' ↑' : ' ↓') : ''}
-                        </th>
-                        <th
-                          onClick={() => handleMatchedSort('mon_same_time_amount')}
-                          className="py-2 px-2.5 font-medium text-right cursor-pointer hover:text-ink select-none"
-                        >
-                          周一同期额{matchedSortKey === 'mon_same_time_amount' ? (matchedSortAsc ? ' ↑' : ' ↓') : ''}
-                        </th>
-                        <th
-                          onClick={() => handleMatchedSort('tue_vs_mon_same_time_ratio')}
-                          className="py-2 px-2.5 font-medium text-right cursor-pointer hover:text-ink select-none text-brand"
-                        >
-                          同期比{matchedSortKey === 'tue_vs_mon_same_time_ratio' ? (matchedSortAsc ? ' ↑' : ' ↓') : ''}
-                        </th>
-                        <th
-                          onClick={() => handleMatchedSort('diff_amount')}
-                          className="py-2 px-2.5 font-medium text-right cursor-pointer hover:text-ink select-none"
-                        >
-                          增量{matchedSortKey === 'diff_amount' ? (matchedSortAsc ? ' ↑' : ' ↓') : ''}
+                          周二当日额{matchedSortKey === 'tue_cum_amount' ? (matchedSortAsc ? ' ↑' : ' ↓') : ''}
                         </th>
                         <th
                           onClick={() => handleMatchedSort('mon_amount')}
                           className="py-2 px-2.5 font-medium text-right cursor-pointer hover:text-ink select-none"
                         >
-                          周一全天额{matchedSortKey === 'mon_amount' ? (matchedSortAsc ? ' ↑' : ' ↓') : ''}
+                          周一总成交额{matchedSortKey === 'mon_amount' ? (matchedSortAsc ? ' ↑' : ' ↓') : ''}
+                        </th>
+                        <th
+                          onClick={() => handleMatchedSort('tue_vs_mon_full_ratio')}
+                          className="py-2 px-2.5 font-medium text-right cursor-pointer hover:text-ink select-none text-brand"
+                        >
+                          超周一量比{matchedSortKey === 'tue_vs_mon_full_ratio' ? (matchedSortAsc ? ' ↑' : ' ↓') : ''}
+                        </th>
+                        <th
+                          onClick={() => handleMatchedSort('diff_amount')}
+                          className="py-2 px-2.5 font-medium text-right cursor-pointer hover:text-ink select-none"
+                        >
+                          超额增量{matchedSortKey === 'diff_amount' ? (matchedSortAsc ? ' ↑' : ' ↓') : ''}
                         </th>
                         <th
                           onClick={() => handleMatchedSort('mon_amount_rank')}
@@ -951,18 +943,15 @@ export const TuesdayWorkspace: React.FC<TuesdayWorkspaceProps> = ({
                               {formatAmountYuan(row.tue_cum_amount)}
                             </td>
                             <td className="py-2 px-2.5 text-right tabular-nums text-ink-secondary">
-                              {formatAmountYuan(row.mon_same_time_amount)}
+                              {formatAmountYuan(row.mon_amount)}
                             </td>
                             <td className="py-2 px-2.5 text-right tabular-nums font-bold text-brand bg-brand/5">
-                              {row.tue_vs_mon_same_time_ratio != null
-                                ? `${row.tue_vs_mon_same_time_ratio.toFixed(2)}x`
-                                : '∞'}
+                              {row.tue_vs_mon_full_ratio != null
+                                ? `${row.tue_vs_mon_full_ratio.toFixed(2)}x`
+                                : '-'}
                             </td>
                             <td className="py-2 px-2.5 text-right tabular-nums text-ink-secondary">
                               {formatSignedAmountYuan(row.diff_amount)}
-                            </td>
-                            <td className="py-2 px-2.5 text-right tabular-nums text-ink-secondary">
-                              {formatAmountYuan(row.mon_amount)}
                             </td>
                             <td className="py-2 px-2.5 text-right tabular-nums text-ink-secondary">
                               #{row.mon_amount_rank}

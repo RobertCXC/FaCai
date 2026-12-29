@@ -55,14 +55,6 @@ func (fakeTuesdayAPIProvider) FetchDaily(_ context.Context, code string, _ int, 
 	}, "fake-tue", nil
 }
 
-func (fakeTuesdayAPIProvider) FetchIntradayCumAmounts(_ context.Context, _ string, _ string, _ bool) ([]float64, string, error) {
-	curve := make([]float64, screener.TuesdayMinuteSlots)
-	for i := range curve {
-		curve[i] = float64(i+1) * 1e7 // slot 60 (10:30) = 6.1e8, slot 240 (15:00) = 2.41e9
-	}
-	return curve, "tx_day", nil
-}
-
 func (fakeTuesdayAPIProvider) FetchCoreConcepts(_ context.Context, _ string, _ bool) ([]string, error) {
 	return []string{"白酒概念"}, nil
 }
@@ -103,8 +95,8 @@ func TestTuesdayEndpointsFreezeRefreshAndIsolationFromWednesday(t *testing.T) {
 		fields[32] = "1.13"
 		fields[33] = "1520.00"
 		fields[34] = "1495.00"
-		fields[35] = "1515.00/12000/1200000000" // 1.2B > 0.61B Monday 10:30!
-		fields[37] = "120000.00"
+		fields[35] = "1515.00/12000/4500000000" // 4.5B > 4.0B Monday full-day!
+		fields[37] = "450000.00"
 		_, _ = fmt.Fprintf(w, `v_sh600519="%s";`, strings.Join(fields, "~"))
 	}))
 	defer quoteUpstream.Close()
@@ -249,10 +241,6 @@ func TestTuesdayRefreshWithChiRouterAndDeterministicClock(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	curve := make([]float64, screener.TuesdayMinuteSlots)
-	for i := range curve {
-		curve[i] = float64(i+1) * 1e7 // slot 60 (10:30) = 6.1e8
-	}
 	runID, err := database.SaveTuesdayRun(ctx, db.TuesdayRunInput{
 		WeekMonday:    "2026-12-28",
 		PrevTradeDate: "2026-12-25",
@@ -263,10 +251,6 @@ func TestTuesdayRefreshWithChiRouterAndDeterministicClock(t *testing.T) {
 			{"code": "600519", "name": "贵州茅台", "board": "沪主板", "industry": "白酒", "core_themes": []string{"白酒概念"}, "mon_amount_rank": 1, "mon_amount": 2.41e9, "mon_high": 1500.0, "prev_high": 1510.0},
 			{"code": "688981", "name": "中芯国际", "board": "科创板", "mon_amount_rank": 2, "mon_amount": 2.41e9, "mon_high": 110.0, "prev_high": 112.0},
 		},
-		Curves: map[string][]float64{
-			"600519": curve,
-			"688981": curve,
-		},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -274,9 +258,11 @@ func TestTuesdayRefreshWithChiRouterAndDeterministicClock(t *testing.T) {
 
 	quoteUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		f1 := make([]string, 45)
-		f1[0], f1[1], f1[2], f1[3], f1[30], f1[32], f1[35], f1[37] = "1", "MOUTAI", "600519", "1515.00", "20261229103000", "1.13", "1515/100/1200000000", "120000"
+		// 600519: 2.60B > 2.41B Monday full-day -> MATCHED!
+		f1[0], f1[1], f1[2], f1[3], f1[30], f1[32], f1[35], f1[37] = "1", "MOUTAI", "600519", "1515.00", "20261229103000", "1.13", "1515/100/2600000000", "260000"
 		f2 := make([]string, 45)
-		f2[0], f2[1], f2[2], f2[3], f2[30], f2[32], f2[35], f2[37] = "1", "SMIC", "688981", "109.00", "20261229103000", "-0.50", "109/100/300000000", "30000"
+		// 688981: 1.20B <= 2.41B Monday full-day -> NOT MATCHED!
+		f2[0], f2[1], f2[2], f2[3], f2[30], f2[32], f2[35], f2[37] = "1", "SMIC", "688981", "109.00", "20261229103000", "-0.50", "109/100/1200000000", "120000"
 		_, _ = fmt.Fprintf(w, `v_sh600519="%s";v_sh688981="%s";`, strings.Join(f1, "~"), strings.Join(f2, "~"))
 	}))
 	defer quoteUpstream.Close()

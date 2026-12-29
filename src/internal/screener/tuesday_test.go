@@ -14,7 +14,6 @@ type fakeTuesdayProvider struct {
 	snapshots         []AShareCandidate
 	snapshotSrc       string
 	dailyMap          map[string][]Bar
-	curvesMap         map[string][]float64
 	conceptsMap       map[string][]string
 	topTurnoverCalls  int
 	fullSnapshotCalls int
@@ -50,23 +49,11 @@ func (f *fakeTuesdayProvider) FetchDaily(_ context.Context, code string, _ int, 
 	return f.dailyMap[code], "tx", nil
 }
 
-func (f *fakeTuesdayProvider) FetchIntradayCumAmounts(_ context.Context, code string, _ string, _ bool) ([]float64, string, error) {
-	return f.curvesMap[code], "tx_day", nil
-}
-
 func (f *fakeTuesdayProvider) FetchCoreConcepts(_ context.Context, code string, _ bool) ([]string, error) {
 	return f.conceptsMap[code], nil
 }
 
 func tuePtrF(v float64) *float64 { return &v }
-
-func makeLinearCurve(total float64) []float64 {
-	c := make([]float64, TuesdayMinuteSlots)
-	for i := 0; i < TuesdayMinuteSlots; i++ {
-		c[i] = RoundHalfEven(total*float64(i+1)/float64(TuesdayMinuteSlots), 2)
-	}
-	return c
-}
 
 func TestTuesdayWeekResolutionAndHolidaySkipping(t *testing.T) {
 	sh := shanghaiLocFixed()
@@ -170,10 +157,6 @@ func TestTuesdayFreezeAndLiveComparison(t *testing.T) {
 				{Date: "2026-12-28", Open: 207, High: 210, Low: 204, Close: 206, Volume: 1e5, Amount: 2e9},
 			},
 		},
-		curvesMap: map[string][]float64{
-			"600519": makeLinearCurve(5e9),
-			"688981": makeLinearCurve(4e9),
-		},
 	}
 
 	out, err := RunTuesdayFreezeWithClock(context.Background(), prov, TuesdayParams{
@@ -223,24 +206,30 @@ func TestTuesdayFreezeAndLiveComparison(t *testing.T) {
 
 	// Case A: Pre-market on Tuesday 09:20 -> pre_market, empty matched.
 	tuePre := time.Date(2026, 12, 29, 9, 20, 0, 0, sh)
-	resPre := EvaluateTuesdayLive(roundTrippedPool, out.Curves, out.TueDate, map[string]TuesdayLiveQuote{}, tuePre)
+	resPre := EvaluateTuesdayLive(roundTrippedPool, out.TueDate, map[string]TuesdayLiveQuote{}, tuePre)
 	if resPre.MarketState != "pre_market" || len(resPre.MatchedPool) != 0 {
 		t.Fatalf("expected pre_market empty, got %+v", resPre)
 	}
 
-	// Case B: Tuesday 10:30 (slot 60: 61/241 of Monday = ~1.265B for 600519, ~1.012B for 688981).
-	// 600519 has 2.0B (> 1.265B) -> MATCH!
-	// 688981 has 0.9B (<= 1.012B) -> NOT MATCHED!
+	// Case B: Tuesday 10:30 intraday: compare Tuesday cumulative turnover directly against Monday full-day total.
+	// 600519 has 5.5B (> 5.0B Monday total) -> MATCH!
+	// 688981 has 3.5B (even though > 10:30 same-time, <= 4.0B Monday total) -> NOT MATCHED!
 	tueIntraday := time.Date(2026, 12, 29, 10, 30, 0, 0, sh)
-	resMid := EvaluateTuesdayLive(roundTrippedPool, out.Curves, out.TueDate, map[string]TuesdayLiveQuote{
-		"600519": {Code: "600519", Price: 1510, ChangePct: 0.8, Amount: 2.0e9, Time: "20261229103000"},
-		"688981": {Code: "688981", Price: 109, ChangePct: 0.9, Amount: 0.9e9, Time: "20261229102945"},
+	resMid := EvaluateTuesdayLive(roundTrippedPool, out.TueDate, map[string]TuesdayLiveQuote{
+		"600519": {Code: "600519", Price: 1510, ChangePct: 0.8, Amount: 5.5e9, Time: "20261229103000"},
+		"688981": {Code: "688981", Price: 109, ChangePct: 0.9, Amount: 3.5e9, Time: "20261229102945"},
 	}, tueIntraday)
 	if resMid.MarketState != "trading" || resMid.AsOfTime != "10:30" || resMid.MatchedCount != 1 {
 		t.Fatalf("unexpected intraday live result: %+v", resMid)
 	}
 	if resMid.MatchedPool[0]["code"] != "600519" {
 		t.Fatalf("expected 600519 matched, got %v", resMid.MatchedPool[0]["code"])
+	}
+	if ratio, _ := mapOptFloat(resMid.MatchedPool[0], "tue_vs_mon_full_ratio"); ratio != 1.1 {
+		t.Fatalf("expected tue_vs_mon_full_ratio=1.1, got %#v", resMid.MatchedPool[0]["tue_vs_mon_full_ratio"])
+	}
+	if diff, _ := mapOptFloat(resMid.MatchedPool[0], "diff_amount"); diff != 5e8 {
+		t.Fatalf("expected diff_amount=5e8, got %#v", resMid.MatchedPool[0]["diff_amount"])
 	}
 	if resMid.MatchedPool[0]["industry"] != "白酒" {
 		t.Fatalf("expected matched 600519 industry 白酒, got %#v", resMid.MatchedPool[0]["industry"])
@@ -249,9 +238,26 @@ func TestTuesdayFreezeAndLiveComparison(t *testing.T) {
 		t.Fatalf("expected matched 600519 core_themes [高端消费 核心资产], got %#v", gotThemes)
 	}
 
+	// Case B2: Exact equality (4.0B == 4.0B) must NOT match; strictly > only. Also verify ratio desc sort.
+	resBoth := EvaluateTuesdayLive(roundTrippedPool, out.TueDate, map[string]TuesdayLiveQuote{
+		"600519": {Code: "600519", Price: 1510, ChangePct: 0.8, Amount: 5.5e9, Time: "20261229103000"}, // 1.10x
+		"688981": {Code: "688981", Price: 109, ChangePct: 0.9, Amount: 4.0e9, Time: "20261229103000"},  // 1.00x -> excluded!
+	}, tueIntraday)
+	if resBoth.MatchedCount != 1 || resBoth.MatchedPool[0]["code"] != "600519" {
+		t.Fatalf("expected exact tie 4.0B excluded, got %+v", resBoth)
+	}
+
+	resSorted := EvaluateTuesdayLive(roundTrippedPool, out.TueDate, map[string]TuesdayLiveQuote{
+		"600519": {Code: "600519", Price: 1510, ChangePct: 0.8, Amount: 5.5e9, Time: "20261229103000"}, // 1.10x
+		"688981": {Code: "688981", Price: 112, ChangePct: 2.0, Amount: 6.0e9, Time: "20261229103000"}, // 1.50x -> ranks first!
+	}, tueIntraday)
+	if resSorted.MatchedCount != 2 || resSorted.MatchedPool[0]["code"] != "688981" || resSorted.MatchedPool[1]["code"] != "600519" {
+		t.Fatalf("expected 688981 (1.5x) before 600519 (1.1x), got %+v", resSorted.MatchedPool)
+	}
+
 	// Case C: Stale quote date from Monday (suspended on Tuesday) must NOT match.
-	resStale := EvaluateTuesdayLive(roundTrippedPool, out.Curves, out.TueDate, map[string]TuesdayLiveQuote{
-		"600519": {Code: "600519", Price: 1498, ChangePct: 0, Amount: 5.0e9, Time: "20261228150000"},
+	resStale := EvaluateTuesdayLive(roundTrippedPool, out.TueDate, map[string]TuesdayLiveQuote{
+		"600519": {Code: "600519", Price: 1498, ChangePct: 0, Amount: 6.0e9, Time: "20261228150000"},
 	}, tueIntraday)
 	if resStale.MatchedCount != 0 {
 		t.Fatalf("expected stale Monday quote excluded, got %+v", resStale)
@@ -288,9 +294,6 @@ func TestTuesdayNonMondayFallsBackToHistoricalDaily(t *testing.T) {
 				{Date: "2026-12-28", Open: 204, High: 208, Low: 200, Close: 206, Volume: 1e5, Amount: 2e9}, // Mon #3 -> outside TopN=2!
 				{Date: "2026-12-29", Open: 206, High: 215, Low: 205, Close: 214, Volume: 2e5, Amount: 8e9},
 			},
-		},
-		curvesMap: map[string][]float64{
-			"600519": makeLinearCurve(6e9),
 		},
 	}
 

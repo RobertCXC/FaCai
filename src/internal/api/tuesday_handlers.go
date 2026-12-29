@@ -172,7 +172,7 @@ func (s *Server) handleRefreshTuesdayRun(w http.ResponseWriter, r *http.Request)
 		writeError(w, http.StatusInternalServerError, "数据库未初始化")
 		return
 	}
-	detail, curves, err := s.opts.DB.GetTuesdayRunWithCurves(r.Context(), runID)
+	detail, err := s.opts.DB.GetTuesdayRun(r.Context(), runID)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -243,7 +243,7 @@ func (s *Server) handleRefreshTuesdayRun(w http.ResponseWriter, r *http.Request)
 			"quoted_count":    0,
 			"matched_count":   0,
 			"matched_pool":    []map[string]any{},
-			"message":         "今日周二 09:25 集合竞价完成后开始与周一同期累计成交额对比",
+			"message":         "今日周二 09:25 集合竞价完成后开始对比周二当日成交额与周一总成交额",
 		})
 		return
 	}
@@ -277,7 +277,7 @@ func (s *Server) handleRefreshTuesdayRun(w http.ResponseWriter, r *http.Request)
 		}
 	}
 
-	liveRes := screener.EvaluateTuesdayLive(detail.CandidatePool, curves, detail.TueDate, quoteMap, shNow)
+	liveRes := screener.EvaluateTuesdayLive(detail.CandidatePool, detail.TueDate, quoteMap, shNow)
 
 	if err := s.opts.DB.UpdateTuesdayMatched(r.Context(), detail.ID, liveRes.MatchedPool, liveRes.AsOfTime, liveRes.RefreshedAt); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())

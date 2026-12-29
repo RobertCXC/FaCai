@@ -10,7 +10,7 @@ import (
 	"time"
 )
 
-// Tuesday ("周二见") A-share frozen Monday candidate pool & Tuesday intraday turnover breakout constants.
+// Tuesday ("周二见") A-share frozen Monday candidate pool & Tuesday turnover breakout constants.
 const (
 	TuesdayIndexCode      = "sh000001"
 	TuesdayIndexDays      = 60
@@ -19,7 +19,6 @@ const (
 	TuesdayMaxTopN        = 10000
 	TuesdayDefaultWorkers = 32
 	TuesdayMaxWorkers     = 48
-	TuesdayCurveWorkers   = 24
 	TuesdayMinuteSlots    = 241
 )
 
@@ -46,7 +45,6 @@ type TuesdayProvider interface {
 	FetchTopTurnoverSnapshots(ctx context.Context, topN int, useProxy bool) ([]AShareCandidate, string, error)
 	FetchFullSnapshots(ctx context.Context, useProxy bool) ([]AShareCandidate, string, error)
 	FetchDaily(ctx context.Context, code string, limit int, useProxy bool) ([]Bar, string, error)
-	FetchIntradayCumAmounts(ctx context.Context, code string, targetDate string, useProxy bool) ([]float64, string, error)
 }
 
 // TuesdayLiveQuote represents a single live quote snapshot passed into EvaluateTuesdayLive.
@@ -58,7 +56,7 @@ type TuesdayLiveQuote struct {
 	Time      string
 }
 
-// TuesdayFreezeOutput holds the frozen Monday candidate pool, Monday intraday curves,
+// TuesdayFreezeOutput holds the frozen Monday candidate pool
 // and (if the target Tuesday already closed) the closing matched pool.
 type TuesdayFreezeOutput struct {
 	WeekMonday     string               `json:"week_monday"`
@@ -78,7 +76,7 @@ type TuesdayFreezeOutput struct {
 }
 
 // TuesdayLiveResult holds the result of dynamically comparing Tuesday cumulative turnover
-// against Monday same-time cumulative turnover on the frozen candidate pool.
+// against Monday full-day total turnover on the frozen candidate pool.
 type TuesdayLiveResult struct {
 	TueDate        string           `json:"tue_date"`
 	MarketState    string           `json:"market_state"`
@@ -383,7 +381,6 @@ func buildTuesdayCandidateRecord(
 		"mon_change_pct":  monChg,
 		"mon_amount":      RoundHalfEven(mon.amount, 0),
 		"mcap_yi":         mcapYi,
-		"has_curve":       false,
 		"core_themes":     []string{},
 	})
 }
@@ -393,8 +390,8 @@ func buildTuesdayCandidateRecord(
 //  2. Fetch full-market A-share universe (Main/ChiNext/STAR, excluding ST/delisted/suspended/IPO N,C).
 //  3. Rank by Monday full-day turnover amount descending and take Top N (default 2500).
 //  4. Retain stocks satisfying mon_high <= prev_high (QFQ) to form the frozen Tuesday candidate pool.
-//  5. Fetch Monday intraday 1-minute cumulative turnover curves for every candidate.
-//  6. If the target Tuesday already closed, also materialize the 15:00 closing comparison in MatchedPool.
+//  5. Enrich candidates with core concepts (when provider implements ConceptProvider).
+//  6. If the target Tuesday already closed, materialize the closing comparison (tue_amount > mon_amount) in MatchedPool.
 func RunTuesdayFreezeWithClock(
 	ctx context.Context,
 	provider TuesdayProvider,
@@ -620,7 +617,7 @@ func RunTuesdayFreezeWithClock(
 			fmt.Sprintf("已直取成交额 Top %d（剔除 ST/北交所/停牌等 %d 只且不补足，保留 %d 只），并发拉取前复权日线比对前高...",
 				rawTopCount, excludedInTopCount, len(target)))
 
-		topEntries, klineOK, klineFail, err = fetchDailyBatch(target, "拉取前复权高点对比", 14.0, 46.0)
+		topEntries, klineOK, klineFail, err = fetchDailyBatch(target, "拉取前复权高点对比", 14.0, 62.0)
 		if err != nil {
 			return nil, err
 		}
@@ -671,7 +668,7 @@ func RunTuesdayFreezeWithClock(
 		safeEmit(emit, "并发拉取历史周一前复权日线", 12.0, 0, len(target), 0,
 			fmt.Sprintf("全市场待还原 %d 只（数据源：%s），并发拉取近 %d 日前复权 K 线...", len(target), snapshotSource, TuesdayKlineDays))
 
-		allExtracted, okCnt, failCnt, fetchErr := fetchDailyBatch(target, "并发拉取历史周一前复权日线", 12.0, 48.0)
+		allExtracted, okCnt, failCnt, fetchErr := fetchDailyBatch(target, "并发拉取历史周一前复权日线", 12.0, 64.0)
 		if fetchErr != nil {
 			return nil, fetchErr
 		}
@@ -701,7 +698,7 @@ func RunTuesdayFreezeWithClock(
 		return nil, ErrCancelled
 	}
 
-	safeEmit(emit, "筛选冻结周二候选池", 62.0, len(target), len(target), 0,
+	safeEmit(emit, "筛选冻结周二候选池", 78.0, len(target), len(target), 0,
 		fmt.Sprintf("正在从 Top %d 有效池（%d 只）中保留「周一最高价 ≤ 上周最后交易日(%s)最高价」的标的...", rawTopCount, len(topEntries), prevDate))
 
 	candidatePool := make([]map[string]any, 0, len(topEntries)/2+1)
@@ -725,90 +722,7 @@ func RunTuesdayFreezeWithClock(
 		candidateEntries = append(candidateEntries, entry)
 	}
 
-	curves := make(map[string][]float64, len(candidatePool))
-	curvesOK := 0
-	curvesFail := 0
 	if len(candidatePool) > 0 {
-		safeEmit(emit, "缓存周一分时累计曲线", 65.0, 0, len(candidatePool), len(candidatePool),
-			fmt.Sprintf("周二候选池已锁定 %d 只，正在拉取并冻结各标的周一(%s)分时累计成交额曲线...", len(candidatePool), monDate))
-
-		type curveResult struct {
-			code  string
-			curve []float64
-			err   error
-		}
-		workerCtx, cancelWorkers := context.WithCancel(ctx)
-		defer cancelWorkers()
-
-		jobs := make(chan string, len(candidatePool))
-		for _, row := range candidatePool {
-			if c, _ := row["code"].(string); c != "" {
-				jobs <- c
-			}
-		}
-		close(jobs)
-
-		cWorkers := min(min(TuesdayCurveWorkers, workers), len(candidatePool))
-		resultsCh := make(chan curveResult, len(candidatePool))
-		var wg sync.WaitGroup
-		for range cWorkers {
-			wg.Go(func() {
-				for code := range jobs {
-					if workerCtx.Err() != nil {
-						return
-					}
-					curve, _, cErr := provider.FetchIntradayCumAmounts(workerCtx, code, monDate, params.UseProxy)
-					if workerCtx.Err() != nil {
-						return
-					}
-					resultsCh <- curveResult{code: code, curve: curve, err: cErr}
-				}
-			})
-		}
-
-		go func() {
-			wg.Wait()
-			close(resultsCh)
-		}()
-
-		done := 0
-		cancelled := false
-		for res := range resultsCh {
-			if ctx.Err() != nil {
-				cancelWorkers()
-				cancelled = true
-				continue
-			}
-			done++
-			if res.err == nil && len(res.curve) == TuesdayMinuteSlots && res.curve[TuesdayMinuteSlots-1] > 0 {
-				curves[res.code] = res.curve
-				curvesOK++
-			} else {
-				curvesFail++
-			}
-
-			if done%50 == 0 || done == len(candidatePool) {
-				pct := RoundHalfEven(65.0+20.0*float64(done)/float64(len(candidatePool)), 1)
-				line := ""
-				if done%200 == 0 || done == len(candidatePool) {
-					line = fmt.Sprintf("分时曲线进度 %d/%d（已冻结 %d，缺失 %d）", done, len(candidatePool), curvesOK, curvesFail)
-				}
-				safeEmit(emit, "缓存周一分时累计曲线", pct, done, len(candidatePool), curvesOK, line)
-			}
-		}
-
-		wg.Wait()
-		if cancelled || ctx.Err() != nil {
-			return nil, ErrCancelled
-		}
-
-		for _, row := range candidatePool {
-			code, _ := row["code"].(string)
-			if _, ok := curves[code]; ok {
-				row["has_curve"] = true
-			}
-		}
-
 		if cp, ok := provider.(ConceptProvider); ok {
 			uniqueCodes := make([]string, 0, len(candidatePool))
 			seenCodes := make(map[string]struct{}, len(candidatePool))
@@ -824,11 +738,11 @@ func RunTuesdayFreezeWithClock(
 				}
 			}
 			if len(uniqueCodes) > 0 {
-				safeEmit(emit, "提取核心主题", 85.0, 0, len(uniqueCodes), len(candidatePool),
+				safeEmit(emit, "提取核心主题", 80.0, 0, len(uniqueCodes), len(candidatePool),
 					fmt.Sprintf("正在为 %d 只候选标的补全核心概念/主题（东财 F10）...", len(uniqueCodes)))
 				conceptsByCode, cErr := fetchCoreConceptsForCodes(ctx, cp, uniqueCodes, workers, params.UseProxy, func(done, total int) {
 					if done%50 == 0 || done == total {
-						pct := RoundHalfEven(85.0+13.0*float64(done)/float64(total), 1)
+						pct := RoundHalfEven(80.0+18.0*float64(done)/float64(total), 1)
 						line := ""
 						if done%200 == 0 || done == total {
 							line = fmt.Sprintf("核心概念进度 %d/%d", done, total)
@@ -873,12 +787,6 @@ func RunTuesdayFreezeWithClock(
 				Amount:    entry.tue.amount,
 				Time:      tueCompact + "150000",
 			}
-			// If a historical minute curve wasn't available, slot 240 equals mon_amount.
-			if _, hasCurve := curves[entry.item.Code]; !hasCurve {
-				fallbackCurve := make([]float64, TuesdayMinuteSlots)
-				fallbackCurve[TuesdayMinuteSlots-1] = entry.mon.amount
-				curves[entry.item.Code] = fallbackCurve
-			}
 		}
 		evalTime := shNow
 		if tueDate < todayStr {
@@ -886,7 +794,7 @@ func RunTuesdayFreezeWithClock(
 				evalTime = parsed
 			}
 		}
-		liveRes := EvaluateTuesdayLive(candidatePool, curves, tueDate, quotes, evalTime)
+		liveRes := EvaluateTuesdayLive(candidatePool, tueDate, quotes, evalTime)
 		matchedPool = liveRes.MatchedPool
 		lastAsOfTime = liveRes.AsOfTime
 	}
@@ -898,8 +806,8 @@ func RunTuesdayFreezeWithClock(
 	duration := RoundHalfEven(time.Since(t0).Seconds(), 2)
 
 	safeEmit(emit, "完成", 100.0, len(candidatePool), len(candidatePool), len(candidatePool),
-		fmt.Sprintf("周二见候选池冻结完成：Top %d（剔除 %d 只后留 %d 只，不补足）→ 候选池 %d 只（分时曲线 %d 只，耗时 %.2fs）。",
-			rawTopCount, excludedInTopCount, len(topEntries), len(candidatePool), curvesOK, duration))
+		fmt.Sprintf("周二见候选池冻结完成：Top %d（剔除 %d 只后留 %d 只，不补足）→ 候选池 %d 只（耗时 %.2fs）。",
+			rawTopCount, excludedInTopCount, len(topEntries), len(candidatePool), duration))
 
 	stats := CleanMap(map[string]any{
 		"is_monday_direct":      isMondayDirect,
@@ -910,8 +818,6 @@ func RunTuesdayFreezeWithClock(
 		"kline_fail":            klineFail,
 		"monday_top_count":      len(topEntries),
 		"candidate_count":       len(candidatePool),
-		"curves_ok":             curvesOK,
-		"curves_fail":           curvesFail,
 		"matched_count":         len(matchedPool),
 		"top_n":                 topNLimit,
 	})
@@ -928,7 +834,7 @@ func RunTuesdayFreezeWithClock(
 		Stats:          stats,
 		AvailableWeeks: availableWeeks,
 		CandidatePool:  candidatePool,
-		Curves:         curves,
+		Curves:         map[string][]float64{},
 		MatchedPool:    matchedPool,
 		LastAsOfTime:   lastAsOfTime,
 	}, nil
@@ -946,10 +852,9 @@ func RunTuesdayFreeze(
 
 // EvaluateTuesdayLive evaluates Window 2 on the frozen Tuesday candidate pool:
 // selects stocks whose Tuesday cumulative turnover up to current time strictly exceeds
-// their Monday cumulative turnover up to the exact same intraday minute.
+// their Monday full-day total turnover (mon_amount).
 func EvaluateTuesdayLive(
 	candidatePool []map[string]any,
-	curves map[string][]float64,
 	tueDate string,
 	quotes map[string]TuesdayLiveQuote,
 	now time.Time,
@@ -1041,42 +946,31 @@ func EvaluateTuesdayLive(
 			}
 		}
 
-		curve := curves[code]
-		if len(curve) != TuesdayMinuteSlots || curve[TuesdayMinuteSlots-1] <= 0 {
+		monFullAmt, okMon := mapOptFloat(row, "mon_amount")
+		if !okMon || monFullAmt <= 0 {
 			continue
 		}
-		monSameTimeAmt := curve[slot]
-		if !(q.Amount > monSameTimeAmt) {
+		if !(q.Amount > monFullAmt) {
 			continue
 		}
 
-		monFullAmt, _ := mapOptFloat(row, "mon_amount")
-		var sameTimeRatio any
-		if monSameTimeAmt > 0 {
-			sameTimeRatio = RoundHalfEven(q.Amount/monSameTimeAmt, 2)
-		}
-		var vsMonFullRatio any
-		if monFullAmt > 0 {
-			vsMonFullRatio = RoundHalfEven(q.Amount/monFullAmt, 2)
-		}
+		vsMonFullRatio := RoundHalfEven(q.Amount/monFullAmt, 2)
 
 		item := clonePoolRow(row, extractStringSlice(row["core_themes"]))
 		item["tue_price"] = RoundHalfEven(q.Price, 2)
 		item["tue_change_pct"] = RoundHalfEven(q.ChangePct, 2)
 		item["tue_cum_amount"] = RoundHalfEven(q.Amount, 0)
-		item["mon_same_time_amount"] = RoundHalfEven(monSameTimeAmt, 0)
-		item["diff_amount"] = RoundHalfEven(q.Amount-monSameTimeAmt, 0)
-		item["tue_vs_mon_same_time_ratio"] = sameTimeRatio
+		item["diff_amount"] = RoundHalfEven(q.Amount-monFullAmt, 0)
 		item["tue_vs_mon_full_ratio"] = vsMonFullRatio
 		item["as_of_time"] = asOfTime
 		matched = append(matched, CleanMap(item))
 	}
 
 	sort.SliceStable(matched, func(i, j int) bool {
-		ri, oki := mapOptFloat(matched[i], "tue_vs_mon_same_time_ratio")
-		rj, okj := mapOptFloat(matched[j], "tue_vs_mon_same_time_ratio")
+		ri, oki := mapOptFloat(matched[i], "tue_vs_mon_full_ratio")
+		rj, okj := mapOptFloat(matched[j], "tue_vs_mon_full_ratio")
 		if oki != okj {
-			return !oki // rows with nil ratio (monSameTimeAmt == 0) rank first as infinite ratio
+			return oki
 		}
 		if oki && okj && ri != rj {
 			return ri > rj

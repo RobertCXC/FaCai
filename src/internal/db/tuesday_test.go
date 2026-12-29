@@ -56,16 +56,16 @@ func TestTuesdaySaveGetUpdateMatchedListDeleteAndExport(t *testing.T) {
 	// Update matched pool (Window 2) and confirm frozen CandidatePool & Curves remain intact.
 	matched := []map[string]any{
 		{
-			"code":                       "600519",
-			"name":                       "贵州茅台",
-			"board":                      "沪主板",
-			"as_of_time":                 "10:15",
-			"tue_price":                  1512.0,
-			"tue_change_pct":             1.2,
-			"tue_cum_amount":             1.5e9,
-			"mon_same_time_amount":       1.0e9,
-			"tue_vs_mon_same_time_ratio": 1.5,
-			"diff_amount":                5e8,
+			"code":                  "600519",
+			"name":                  "贵州茅台",
+			"board":                 "沪主板",
+			"as_of_time":            "10:15",
+			"tue_price":             1512.0,
+			"tue_change_pct":        1.2,
+			"tue_cum_amount":        5.5e9,
+			"mon_amount":            5.0e9,
+			"tue_vs_mon_full_ratio": 1.1,
+			"diff_amount":           5e8,
 		},
 	}
 	if err := d.UpdateTuesdayMatched(ctx, id, matched, "10:15", "10:15:02"); err != nil {
@@ -99,7 +99,7 @@ func TestTuesdaySaveGetUpdateMatchedListDeleteAndExport(t *testing.T) {
 
 	// CSV + Codes export
 	csvBytes, err := FormatTuesdayCSV(got.MatchedPool, "matched")
-	if err != nil || !bytes.HasPrefix(csvBytes, []byte(utf8BOM)) || !strings.Contains(string(csvBytes), "tue_vs_mon_same_time_ratio") {
+	if err != nil || !bytes.HasPrefix(csvBytes, []byte(utf8BOM)) || !strings.Contains(string(csvBytes), "tue_vs_mon_full_ratio") {
 		t.Fatalf("unexpected matched CSV: err=%v %q", err, string(csvBytes))
 	}
 	candCSV, err := FormatTuesdayCSV(got.CandidatePool, "candidate")

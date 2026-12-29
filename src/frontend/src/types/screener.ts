@@ -684,9 +684,9 @@ export interface TuesdayMatchedRow extends TuesdayCandidateRow {
   tue_price: number;
   tue_change_pct: number | null;
   tue_cum_amount: number;
-  mon_same_time_amount: number;
+  mon_same_time_amount?: number;
   diff_amount: number;
-  tue_vs_mon_same_time_ratio: number | null;
+  tue_vs_mon_same_time_ratio?: number | null;
   tue_vs_mon_full_ratio: number | null;
   as_of_time: string;
 }
