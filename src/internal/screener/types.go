@@ -24,7 +24,7 @@ const (
 	WeeklyUSRange         = "2y"
 )
 
-// Market identifiers unified across the Go codebase (see doc/migration-decisions.md).
+// Market identifiers unified across the Go codebase (see doc/architecture.md and doc/api-contract.md).
 const (
 	MarketAShare = "ashare"
 	MarketUS     = "us"
