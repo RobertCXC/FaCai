@@ -133,7 +133,7 @@ export const AddToThemeModal: React.FC<AddToThemeModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-zinc-900/30 flex items-center justify-center p-4"
+      className="fixed inset-0 z-[60] bg-zinc-900/30 flex items-center justify-center p-4"
       onClick={onClose}
       role="dialog"
       aria-modal="true"

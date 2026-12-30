@@ -202,11 +202,10 @@ func cleanAndSortBars(bars []Bar) []Bar {
 }
 
 func buildKlineData(market, symbol, interval, source string, bars []Bar) *KlineData {
-	work := bars
+	daily := cleanAndSortBars(bars)
+	work := daily
 	if interval == "weekly" {
-		work = ResampleToWeekly(bars)
-	} else {
-		work = cleanAndSortBars(bars)
+		work = ResampleToWeekly(daily)
 	}
 
 	candles := make([]CandlePoint, 0, len(work))
@@ -248,12 +247,20 @@ func buildKlineData(market, symbol, interval, source string, bars []Bar) *KlineD
 		maMap[fmt.Sprintf("ma%d", w)] = pts
 	}
 
-	var latestClose, stopLoss *float64
+	var latestClose, latestAmount, stopLoss *float64
 	if len(closes) > 0 {
 		lc := roundToEven(closes[len(closes)-1], 2)
 		sl := roundToEven(lc*0.93, 2)
 		latestClose = &lc
 		stopLoss = &sl
+	}
+	if market == MarketAShare && len(daily) > 0 {
+		if amt := daily[len(daily)-1].Amount; !isInvalidFloat(amt) && amt > 0 {
+			la := roundToEven(amt, 2)
+			if la > 0 {
+				latestAmount = &la
+			}
+		}
 	}
 
 	return &KlineData{
@@ -264,6 +271,7 @@ func buildKlineData(market, symbol, interval, source string, bars []Bar) *KlineD
 		Candles:      candles,
 		MA:           maMap,
 		LatestClose:  latestClose,
+		LatestAmount: latestAmount,
 		StopLoss7Pct: stopLoss,
 	}
 }
@@ -282,10 +290,14 @@ func cloneKlineData(src *KlineData) *KlineData {
 		ma[k] = cp
 	}
 
-	var lc, sl *float64
+	var lc, la, sl *float64
 	if src.LatestClose != nil {
 		v := *src.LatestClose
 		lc = &v
+	}
+	if src.LatestAmount != nil {
+		v := *src.LatestAmount
+		la = &v
 	}
 	if src.StopLoss7Pct != nil {
 		v := *src.StopLoss7Pct
@@ -300,6 +312,7 @@ func cloneKlineData(src *KlineData) *KlineData {
 		Candles:      candles,
 		MA:           ma,
 		LatestClose:  lc,
+		LatestAmount: la,
 		StopLoss7Pct: sl,
 	}
 }

@@ -377,6 +377,7 @@ export interface KlineResponse {
   candles: CandlePoint[];
   ma: Record<string, MaPoint[]>;
   latest_close: number | null;
+  latest_amount?: number | null;
   stop_loss_7pct: number | null;
 }
 

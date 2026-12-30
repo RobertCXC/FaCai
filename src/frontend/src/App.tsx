@@ -992,6 +992,20 @@ export const App: React.FC = () => {
           }}
           asOf={klineTarget.asOf}
           colorScheme={colorScheme}
+          disableKeyboard={Boolean(pendingThemeStocks)}
+          onAddToTheme={() => {
+            const sym = String(klineTarget.stock.code || klineTarget.stock.symbol || '').trim();
+            if (!sym) return;
+            setPendingThemeStocks({
+              market: klineTarget.market,
+              stocks: [
+                {
+                  symbol: sym,
+                  name: String(klineTarget.stock.name || ''),
+                },
+              ],
+            });
+          }}
           onClose={() => setKlineTarget(null)}
           onInspectAppearance={() => {
             const current = klineTarget;
@@ -1066,6 +1080,7 @@ export const App: React.FC = () => {
             }
           }}
           onNavigateToTheme={(targetMarket, targetThemeId) => {
+            setKlineTarget(null);
             setThemeTarget({ market: targetMarket, themeId: targetThemeId });
             setActiveTab('themes');
           }}

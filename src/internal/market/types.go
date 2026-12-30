@@ -174,6 +174,7 @@ type KlineData struct {
 	Candles      []CandlePoint        `json:"candles"`
 	MA           map[string][]MaPoint `json:"ma"`
 	LatestClose  *float64             `json:"latest_close"`
+	LatestAmount *float64             `json:"latest_amount,omitempty"`
 	StopLoss7Pct *float64             `json:"stop_loss_7pct"`
 }
 

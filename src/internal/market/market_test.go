@@ -765,11 +765,17 @@ func TestGetKlineDailyWeeklyMAsAndCache(t *testing.T) {
 	now := time.Date(2026, 4, 20, 16, 0, 0, 0, shanghaiLoc)
 
 	// Build 60 consecutive weekdays of bars starting 2026-01-05 (Monday).
+	// Use distinct amounts on the last week so weekly LatestAmount proves it takes
+	// the last daily bar's amount rather than the weekly sum.
 	var rawRows [][]any
 	d := time.Date(2026, 1, 5, 0, 0, 0, 0, time.UTC)
 	price := 100.0
 	for len(rawRows) < 60 {
 		if d.Weekday() != time.Saturday && d.Weekday() != time.Sunday {
+			amtWan := "1000.0"
+			if len(rawRows) == 59 {
+				amtWan = "2345.6"
+			}
 			rawRows = append(rawRows, []any{
 				d.Format("2006-01-02"),
 				fmt.Sprintf("%.2f", price),
@@ -779,7 +785,7 @@ func TestGetKlineDailyWeeklyMAsAndCache(t *testing.T) {
 				"1000",
 				map[string]any{},
 				"1.0",
-				"1000.0",
+				amtWan,
 			})
 			price += 1.0
 		}
@@ -817,14 +823,27 @@ func TestGetKlineDailyWeeklyMAsAndCache(t *testing.T) {
 	if daily.LatestClose == nil || *daily.LatestClose != 160.0 {
 		t.Fatalf("expected latest_close=160.0, got %v", daily.LatestClose)
 	}
+	const wantLatestAmt = 23456000.0
+	if daily.LatestAmount == nil || *daily.LatestAmount != wantLatestAmt {
+		t.Fatalf("expected daily latest_amount=%v, got %v", wantLatestAmt, daily.LatestAmount)
+	}
 	expectedSL := roundToEven(160.0*0.93, 2)
 	if daily.StopLoss7Pct == nil || *daily.StopLoss7Pct != expectedSL {
 		t.Fatalf("expected stop_loss_7pct=%v, got %v", expectedSL, daily.StopLoss7Pct)
 	}
 
-	// Second call hits klineCache.
-	if _, err := c.GetKline(ctx, MarketAShare, "600519", "daily"); err != nil || hits.Load() != 1 {
+	// Second call hits klineCache and returns an independent clone.
+	cachedDaily, err := c.GetKline(ctx, MarketAShare, "600519", "daily")
+	if err != nil || hits.Load() != 1 {
 		t.Fatalf("expected kline cache hit, got hits=%d err=%v", hits.Load(), err)
+	}
+	if cachedDaily.LatestAmount == nil || *cachedDaily.LatestAmount != wantLatestAmt {
+		t.Fatalf("expected cached daily latest_amount=%v, got %v", wantLatestAmt, cachedDaily.LatestAmount)
+	}
+	*cachedDaily.LatestAmount = 1
+	cachedDailyAgain, err := c.GetKline(ctx, MarketAShare, "600519", "daily")
+	if err != nil || cachedDailyAgain.LatestAmount == nil || *cachedDailyAgain.LatestAmount != wantLatestAmt {
+		t.Fatalf("expected cloneKlineData to isolate cached latest_amount=%v, got %v", wantLatestAmt, cachedDailyAgain.LatestAmount)
 	}
 
 	// Weekly resampling: 60 weekdays == 12 exact W-FRI weeks.
@@ -835,11 +854,50 @@ func TestGetKlineDailyWeeklyMAsAndCache(t *testing.T) {
 	if len(weekly.Candles) != 12 {
 		t.Fatalf("expected 12 weekly candles, got %d", len(weekly.Candles))
 	}
+	if weekly.LatestAmount == nil || *weekly.LatestAmount != wantLatestAmt {
+		t.Fatalf("expected weekly latest_amount=%v (last daily bar), got %v", wantLatestAmt, weekly.LatestAmount)
+	}
 	if len(weekly.MA["ma5"]) != 8 || len(weekly.MA["ma10"]) != 3 {
 		t.Fatalf("unexpected weekly MA lengths: ma5=%d ma10=%d", len(weekly.MA["ma5"]), len(weekly.MA["ma10"]))
 	}
 	if weekly.MA["ma40"] == nil || len(weekly.MA["ma40"]) != 0 {
 		t.Fatalf("expected non-nil empty weekly ma40 slice, got %#v", weekly.MA["ma40"])
+	}
+}
+
+func TestBuildKlineDataLatestAmountGuards(t *testing.T) {
+	bars := []Bar{
+		{Date: "2026-04-17", Open: 10, High: 11, Low: 9, Close: 10.5, Volume: 1000, Amount: 12345678.9},
+		{Date: "2026-04-20", Open: 10.5, High: 11.5, Low: 10, Close: 11, Volume: 2000, Amount: 0},
+	}
+
+	// Latest daily bar has Amount == 0 -> LatestAmount must be nil and omitted from JSON.
+	zeroData := buildKlineData(MarketAShare, "600519", "daily", "test", bars)
+	if zeroData.LatestAmount != nil {
+		t.Fatalf("expected nil LatestAmount when last bar amount=0, got %v", *zeroData.LatestAmount)
+	}
+	rawZero, err := json.Marshal(zeroData)
+	if err != nil {
+		t.Fatalf("marshal zeroData: %v", err)
+	}
+	if strings.Contains(string(rawZero), "latest_amount") {
+		t.Fatalf("expected latest_amount omitted from JSON, got %s", string(rawZero))
+	}
+
+	// US market -> LatestAmount must be nil even when bar Amount > 0.
+	usBars := []Bar{
+		{Date: "2026-04-20", Open: 100, High: 102, Low: 99, Close: 101, Volume: 5000, Amount: 505000},
+	}
+	usData := buildKlineData(MarketUS, "AAPL", "daily", "test", usBars)
+	if usData.LatestAmount != nil {
+		t.Fatalf("expected nil LatestAmount for US market, got %v", *usData.LatestAmount)
+	}
+	rawUS, err := json.Marshal(usData)
+	if err != nil {
+		t.Fatalf("marshal usData: %v", err)
+	}
+	if strings.Contains(string(rawUS), "latest_amount") {
+		t.Fatalf("expected latest_amount omitted for US market, got %s", string(rawUS))
 	}
 }
 

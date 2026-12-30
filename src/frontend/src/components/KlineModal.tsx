@@ -6,6 +6,7 @@ import {
   ChevronLeft,
   ChevronRight,
   ExternalLink,
+  FolderPlus,
   Keyboard,
   Loader2,
   Lock,
@@ -20,6 +21,7 @@ import {
   WEEKLY_KLINE_MA_CONFIG,
 } from '../styles/tokens';
 import { getMoveDirectionColors } from '../utils/colorScheme';
+import { formatAmountYuan } from '../utils/format';
 import type {
   AppearanceStats,
   ColorScheme,
@@ -101,6 +103,8 @@ interface KlineModalProps {
   colorScheme: ColorScheme;
   onClose: () => void;
   onInspectAppearance?: () => void;
+  onAddToTheme?: () => void;
+  disableKeyboard?: boolean;
   staticKlineLoader?: (interval: KlineIntervalType, stock?: StockRow) => Promise<KlineResponse>;
   externalUrl?: string;
   externalLabel?: string;
@@ -117,6 +121,8 @@ export const KlineModal: React.FC<KlineModalProps> = ({
   colorScheme,
   onClose,
   onInspectAppearance,
+  onAddToTheme,
+  disableKeyboard = false,
   staticKlineLoader,
   externalUrl,
   externalLabel = '外部行情',
@@ -323,6 +329,7 @@ export const KlineModal: React.FC<KlineModalProps> = ({
   }, [canNavigate, stocks, resolvedIndex, listLength, loading, market, symbol, interval, staticKlineLoader]);
 
   useEffect(() => {
+    if (disableKeyboard) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         onClose();
@@ -352,7 +359,7 @@ export const KlineModal: React.FC<KlineModalProps> = ({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [onClose, canNavigate, handleGoPrev, handleGoNext, handleZoom]);
+  }, [disableKeyboard, onClose, canNavigate, handleGoPrev, handleGoNext, handleZoom]);
 
   useEffect(() => {
     if (!data || !chartContainerRef.current) return;
@@ -513,6 +520,13 @@ export const KlineModal: React.FC<KlineModalProps> = ({
   const hasClose = typeof stock.close === 'number' && Number.isFinite(stock.close);
   const hasChangePct =
     typeof stock.change_pct === 'number' && Number.isFinite(stock.change_pct);
+  const hasLatestAmount =
+    market === 'ashare' &&
+    !loading &&
+    !error &&
+    typeof data?.latest_amount === 'number' &&
+    Number.isFinite(data.latest_amount) &&
+    data.latest_amount > 0;
   const chg = hasChangePct ? Number(stock.change_pct) : 0;
   const { upText, downText } = getMoveDirectionColors(colorScheme);
   const chgClass = chg > 0 ? upText : chg < 0 ? downText : 'text-ink-secondary';
@@ -602,6 +616,17 @@ export const KlineModal: React.FC<KlineModalProps> = ({
               )}
               <span className="hidden sm:inline">锁定缩放</span>
             </button>
+            {onAddToTheme && (
+              <button
+                type="button"
+                onClick={onAddToTheme}
+                title="加入细分领域自选"
+                className="inline-flex items-center gap-1 h-7 px-2.5 rounded-lg border border-control bg-surface hover:bg-row-hover text-[11px] font-medium text-ink-secondary hover:text-ink transition-colors cursor-pointer"
+              >
+                <FolderPlus className="w-3.5 h-3.5" aria-hidden="true" />
+                加入题材
+              </button>
+            )}
             {externalUrl && (
               <a
                 href={externalUrl}
@@ -690,6 +715,14 @@ export const KlineModal: React.FC<KlineModalProps> = ({
               <span className="font-sans text-ink-muted">涨跌：</span>
               <strong className={`font-semibold ${chgClass}`}>
                 {chg > 0 ? `+${chg.toFixed(2)}%` : `${chg.toFixed(2)}%`}
+              </strong>
+            </span>
+          )}
+          {hasLatestAmount && (
+            <span>
+              <span className="font-sans text-ink-muted">成交额：</span>
+              <strong className="text-ink font-semibold">
+                {formatAmountYuan(data!.latest_amount)}
               </strong>
             </span>
           )}
