@@ -461,7 +461,7 @@ func (s *Server) handleRefreshWednesdayRun(w http.ResponseWriter, r *http.Reques
 }
 
 // handleQuoteConcepts returns filtered A-share core concept tags (max 3 per stock)
-// via Eastmoney F10 CoreConception, backed by an in-memory per-server cache.
+// via Eastmoney F10 CoreConception, backed by market.Client's shared bounded TTL cache.
 func (s *Server) handleQuoteConcepts(w http.ResponseWriter, r *http.Request) {
 	rawCodes := strings.TrimSpace(r.URL.Query().Get("codes"))
 	if rawCodes == "" {
@@ -496,58 +496,51 @@ func (s *Server) handleQuoteConcepts(w http.ResponseWriter, r *http.Request) {
 	}
 
 	out := make(map[string][]string, len(requested))
-	type missingItem struct {
-		reqKey   string
-		cacheKey string
-	}
-	missing := make([]missingItem, 0)
-
-	s.conceptsMu.RLock()
+	code6ByReq := make(map[string]string, len(requested))
+	uniqueCode6 := make([]string, 0, len(requested))
+	seenCode6 := make(map[string]struct{}, len(requested))
 	for _, reqCode := range requested {
 		code6, _, _, normErr := market.NormalizeAShareCode(reqCode)
 		if normErr != nil {
 			out[reqCode] = []string{}
 			continue
 		}
-		if cached, ok := s.conceptsCache[code6]; ok {
-			copied := make([]string, len(cached))
-			copy(copied, cached)
-			out[reqCode] = copied
-			continue
+		code6ByReq[reqCode] = code6
+		if _, dup := seenCode6[code6]; !dup {
+			seenCode6[code6] = struct{}{}
+			uniqueCode6 = append(uniqueCode6, code6)
 		}
-		missing = append(missing, missingItem{reqKey: reqCode, cacheKey: code6})
 	}
-	s.conceptsMu.RUnlock()
 
-	if len(missing) > 0 && s.market != nil {
+	if len(uniqueCode6) > 0 && s.market != nil {
 		type fetchRes struct {
-			item     missingItem
+			code6    string
 			concepts []string
 		}
-		jobs := make(chan missingItem, len(missing))
-		for _, m := range missing {
-			jobs <- m
+		jobs := make(chan string, len(uniqueCode6))
+		for _, c6 := range uniqueCode6 {
+			jobs <- c6
 		}
 		close(jobs)
 
-		workers := min(8, len(missing))
-		resCh := make(chan fetchRes, len(missing))
+		workers := min(8, len(uniqueCode6))
+		resCh := make(chan fetchRes, len(uniqueCode6))
 		var wg sync.WaitGroup
 		for range workers {
 			wg.Go(func() {
-				for m := range jobs {
+				for code6 := range jobs {
 					if r.Context().Err() != nil {
 						return
 					}
 					reqCtx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
-					raw, fErr := s.market.FetchCoreConcepts(reqCtx, m.cacheKey, false)
+					raw, fErr := s.market.FetchCoreConcepts(reqCtx, code6, false)
 					cancel()
 					if fErr != nil || len(raw) == 0 {
-						resCh <- fetchRes{item: m, concepts: []string{}}
+						resCh <- fetchRes{code6: code6, concepts: []string{}}
 						continue
 					}
 					filtered := screener.FilterWednesdayConcepts(raw, nil, 3)
-					resCh <- fetchRes{item: m, concepts: filtered}
+					resCh <- fetchRes{code6: code6, concepts: filtered}
 				}
 			})
 		}
@@ -556,16 +549,17 @@ func (s *Server) handleQuoteConcepts(w http.ResponseWriter, r *http.Request) {
 			close(resCh)
 		}()
 
-		s.conceptsMu.Lock()
+		byCode6 := make(map[string][]string, len(uniqueCode6))
 		for res := range resCh {
-			out[res.item.reqKey] = res.concepts
-			if len(res.concepts) > 0 {
-				copied := make([]string, len(res.concepts))
-				copy(copied, res.concepts)
-				s.conceptsCache[res.item.cacheKey] = copied
+			byCode6[res.code6] = res.concepts
+		}
+		for reqCode, code6 := range code6ByReq {
+			if concepts, ok := byCode6[code6]; ok {
+				copied := make([]string, len(concepts))
+				copy(copied, concepts)
+				out[reqCode] = copied
 			}
 		}
-		s.conceptsMu.Unlock()
 	}
 
 	for _, reqCode := range requested {

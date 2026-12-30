@@ -27,6 +27,9 @@ const (
 	defaultKlineCacheTTL    = 600 * time.Second
 	defaultLookupCacheTTL   = 300 * time.Second
 	defaultCalendarCacheTTL = 10 * time.Minute
+	defaultConceptsCacheTTL = 24 * time.Hour
+	defaultConceptsEmptyTTL = 10 * time.Minute
+	defaultConceptsCacheMax = 8192
 
 	defaultTencentRankURL     = "https://proxy.finance.qq.com/cgi/cgi-bin/rank/hs/getBoardRankList"
 	defaultTencentKlineURL    = "https://proxy.finance.qq.com/ifzqgtimg/appstock/app/newfqkline/get"
@@ -311,9 +314,10 @@ type Client struct {
 	ashareDailyCache    *ashareDailyCache[string, cachedBars]
 	ashareIntradayCache *TTLCache[string, cachedIntradayCurve]
 	usDailyCache        *TTLCache[string, cachedUSHistory]
-	klineCache       *TTLCache[string, *KlineData]
-	lookupCache      *TTLCache[string, *StockLookup]
-	calendarCache    *TTLCache[string, []string]
+	klineCache          *TTLCache[string, *KlineData]
+	lookupCache         *TTLCache[string, *StockLookup]
+	calendarCache       *TTLCache[string, []string]
+	conceptsCache       *TTLCache[string, []string]
 }
 
 // NewClient constructs a market Client with explicit transport policies and default TTL caches.
@@ -360,6 +364,8 @@ func NewClient(opts ClientOptions) *Client {
 	lookupCache.nowFn = nowFn
 	calendarCache := NewTTLCache[string, []string](defaultCalendarCacheTTL)
 	calendarCache.nowFn = nowFn
+	conceptsCache := NewBoundedTTLCache[string, []string](defaultConceptsCacheTTL, defaultConceptsCacheMax)
+	conceptsCache.nowFn = nowFn
 
 	return &Client{
 		ashareUseProxy: opts.AShareUseProxy,
@@ -375,16 +381,17 @@ func NewClient(opts ClientOptions) *Client {
 			Timeout:   usTimeout,
 			Transport: usTr,
 		},
-		usFallback:       opts.USFallback,
-		endpoints:        opts.Endpoints.withDefaults(),
-		nowFn:            nowFn,
-		sleepFn:          sleepFn,
+		usFallback:          opts.USFallback,
+		endpoints:           opts.Endpoints.withDefaults(),
+		nowFn:               nowFn,
+		sleepFn:             sleepFn,
 		ashareDailyCache:    newAShareDailyCache[string, cachedBars](),
 		ashareIntradayCache: intradayCache,
 		usDailyCache:        usDailyCache,
-		klineCache:       klineCache,
-		lookupCache:      lookupCache,
-		calendarCache:    calendarCache,
+		klineCache:          klineCache,
+		lookupCache:         lookupCache,
+		calendarCache:       calendarCache,
+		conceptsCache:       conceptsCache,
 	}
 }
 

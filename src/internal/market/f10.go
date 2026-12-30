@@ -18,6 +18,7 @@ type f10CoreConceptionResp struct {
 }
 
 // FetchCoreConcepts queries Eastmoney F10 CoreConception/PageAjax for raw board/concept names.
+// Results are shared across all callers via a bounded in-memory TTL cache (24h positive, 10m empty).
 // Errors and non-200 responses degrade gracefully to an empty slice without failing callers
 // (unless ctx itself is cancelled).
 func (c *Client) FetchCoreConcepts(ctx context.Context, code string, useProxy bool) ([]string, error) {
@@ -28,6 +29,12 @@ func (c *Client) FetchCoreConcepts(ctx context.Context, code string, useProxy bo
 	if err != nil {
 		return []string{}, nil
 	}
+	if c.conceptsCache != nil {
+		if cached, ok := c.conceptsCache.Get(code6); ok {
+			return cloneStringSlice(cached), nil
+		}
+	}
+
 	txUpper := strings.ToUpper(prefixed) + code6
 	baseURL := c.endpoints.EastmoneyF10URL
 	if baseURL == "" {
@@ -50,16 +57,19 @@ func (c *Client) FetchCoreConcepts(ctx context.Context, code string, useProxy bo
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
+		c.cacheCoreConcepts(code6, []string{})
 		return []string{}, nil
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
+		c.cacheCoreConcepts(code6, []string{})
 		return []string{}, nil
 	}
 
 	var payload f10CoreConceptionResp
 	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
+		c.cacheCoreConcepts(code6, []string{})
 		return []string{}, nil
 	}
 	out := make([]string, 0, len(payload.SSBK))
@@ -69,5 +79,23 @@ func (c *Client) FetchCoreConcepts(ctx context.Context, code string, useProxy bo
 			out = append(out, name)
 		}
 	}
-	return out, nil
+	c.cacheCoreConcepts(code6, out)
+	return cloneStringSlice(out), nil
+}
+
+func (c *Client) cacheCoreConcepts(code6 string, concepts []string) {
+	if c.conceptsCache == nil {
+		return
+	}
+	ttl := defaultConceptsEmptyTTL
+	if len(concepts) > 0 {
+		ttl = defaultConceptsCacheTTL
+	}
+	c.conceptsCache.SetWithTTL(code6, cloneStringSlice(concepts), ttl)
+}
+
+func cloneStringSlice(in []string) []string {
+	out := make([]string, len(in))
+	copy(out, in)
+	return out
 }

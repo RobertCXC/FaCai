@@ -24,6 +24,7 @@ const (
 	taskStatusCancelled = "cancelled"
 
 	maxTaskLogs       = 100
+	maxFinishedTasks  = 50
 	sseSubscriberBuf  = 64
 	sseKeepAliveEvery = 15 * time.Second
 )
@@ -54,6 +55,7 @@ type TaskStatus struct {
 }
 
 type taskEntry struct {
+	seq            uint64
 	taskID         string
 	market         string
 	strategy       string
@@ -135,6 +137,8 @@ type TaskManager struct {
 	shanghaiLoc       *time.Location
 	tasks             map[string]*taskEntry
 	activeTaskID      string
+	nextSeq           uint64
+	maxHistoryTasks   int
 	subscribers       map[string]map[chan TaskStatus]struct{}
 	wg                sync.WaitGroup
 }
@@ -165,9 +169,10 @@ func NewTaskManager(rootCtx context.Context, database *db.DB, provider screener.
 		rootCtx:     rootCtx,
 		db:          database,
 		provider:    provider,
-		shanghaiLoc: shanghaiLoc,
-		tasks:       make(map[string]*taskEntry),
-		subscribers: make(map[string]map[chan TaskStatus]struct{}),
+		shanghaiLoc:     shanghaiLoc,
+		tasks:           make(map[string]*taskEntry),
+		maxHistoryTasks: maxFinishedTasks,
+		subscribers:     make(map[string]map[chan TaskStatus]struct{}),
 	}
 }
 
@@ -312,7 +317,9 @@ func (m *TaskManager) reserveTaskSlotLocked(market, strategy string, isBatch boo
 	for _, s := range strategies {
 		counts[s] = 0
 	}
+	m.nextSeq++
 	e := &taskEntry{
+		seq:            m.nextSeq,
 		taskID:         id,
 		market:         market,
 		strategy:       strategy,
@@ -328,7 +335,57 @@ func (m *TaskManager) reserveTaskSlotLocked(market, strategy string, isBatch boo
 	}
 	m.tasks[id] = e
 	m.activeTaskID = id
+	m.pruneFinishedTasksLocked()
 	return e, nil
+}
+
+func (m *TaskManager) pruneFinishedTasksLocked() {
+	limit := m.maxHistoryTasks
+	if limit <= 0 {
+		limit = maxFinishedTasks
+	}
+	var finished []*taskEntry
+	for _, entry := range m.tasks {
+		if entry == nil || entry.status == taskStatusRunning || entry.taskID == m.activeTaskID {
+			continue
+		}
+		finished = append(finished, entry)
+	}
+	if len(finished) <= limit {
+		return
+	}
+	slices.SortFunc(finished, func(a, b *taskEntry) int {
+		var ta, tb time.Time
+		if a.finishedAt != nil {
+			ta = *a.finishedAt
+		} else {
+			ta = a.startedAt
+		}
+		if b.finishedAt != nil {
+			tb = *b.finishedAt
+		} else {
+			tb = b.startedAt
+		}
+		if ta.Before(tb) {
+			return -1
+		}
+		if ta.After(tb) {
+			return 1
+		}
+		if a.seq < b.seq {
+			return -1
+		}
+		if a.seq > b.seq {
+			return 1
+		}
+		return 0
+	})
+	evictCount := len(finished) - limit
+	for i := range evictCount {
+		old := finished[i]
+		delete(m.tasks, old.taskID)
+		delete(m.subscribers, old.taskID)
+	}
 }
 
 // StartSingleTask validates parameters and starts a single-strategy screening task in the background.
@@ -478,6 +535,7 @@ func (m *TaskManager) runSingleWorker(ctx context.Context, e *taskEntry, ap scre
 	if m.activeTaskID == e.taskID {
 		m.activeTaskID = ""
 	}
+	m.pruneFinishedTasksLocked()
 	m.mu.Unlock()
 	m.broadcast(e.taskID)
 }
@@ -670,6 +728,7 @@ func (m *TaskManager) runBatchWorker(ctx context.Context, e *taskEntry, strategi
 	if m.activeTaskID == e.taskID {
 		m.activeTaskID = ""
 	}
+	m.pruneFinishedTasksLocked()
 	m.mu.Unlock()
 	m.broadcast(e.taskID)
 }
@@ -808,6 +867,7 @@ func (m *TaskManager) runWednesdayWorker(ctx context.Context, wedProv screener.W
 	if m.activeTaskID == e.taskID {
 		m.activeTaskID = ""
 	}
+	m.pruneFinishedTasksLocked()
 	m.mu.Unlock()
 	m.broadcast(e.taskID)
 }
@@ -938,6 +998,7 @@ func (m *TaskManager) runTuesdayWorker(ctx context.Context, tueProv screener.Tue
 	if m.activeTaskID == e.taskID {
 		m.activeTaskID = ""
 	}
+	m.pruneFinishedTasksLocked()
 	m.mu.Unlock()
 	m.broadcast(e.taskID)
 }
@@ -968,6 +1029,7 @@ func (m *TaskManager) finishTaskWithError(e *taskEntry, err error) {
 	if m.activeTaskID == e.taskID {
 		m.activeTaskID = ""
 	}
+	m.pruneFinishedTasksLocked()
 	m.mu.Unlock()
 	m.broadcast(e.taskID)
 }

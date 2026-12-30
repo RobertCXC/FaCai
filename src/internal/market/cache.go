@@ -1,6 +1,7 @@
 package market
 
 import (
+	"container/list"
 	"sync"
 	"time"
 )
@@ -9,23 +10,38 @@ type cacheEntry[V any] struct {
 	val       V
 	expiresAt time.Time
 	hasExpiry bool
+	elem      *list.Element
 }
 
-// TTLCache is a generic, thread-safe in-memory cache with per-entry expiration.
+// TTLCache is a generic, thread-safe in-memory cache with per-entry expiration
+// and an optional maximum entry capacity (FIFO eviction after pruning expired entries).
 type TTLCache[K comparable, V any] struct {
 	mu         sync.RWMutex
 	defaultTTL time.Duration
+	maxEntries int
 	nowFn      func() time.Time
 	items      map[K]cacheEntry[V]
+	order      *list.List
 }
 
-// NewTTLCache creates a TTLCache with the given default TTL.
+// NewTTLCache creates an unbounded TTLCache with the given default TTL.
 // A non-positive defaultTTL means entries written with Set do not expire automatically.
 func NewTTLCache[K comparable, V any](defaultTTL time.Duration) *TTLCache[K, V] {
+	return NewBoundedTTLCache[K, V](defaultTTL, 0)
+}
+
+// NewBoundedTTLCache creates a TTLCache capped at maxEntries (<= 0 means unbounded).
+func NewBoundedTTLCache[K comparable, V any](defaultTTL time.Duration, maxEntries int) *TTLCache[K, V] {
+	var order *list.List
+	if maxEntries > 0 {
+		order = list.New()
+	}
 	return &TTLCache[K, V]{
 		defaultTTL: defaultTTL,
+		maxEntries: maxEntries,
 		nowFn:      time.Now,
 		items:      make(map[K]cacheEntry[V]),
+		order:      order,
 	}
 }
 
@@ -34,6 +50,21 @@ func (c *TTLCache[K, V]) now() time.Time {
 		return c.nowFn()
 	}
 	return time.Now()
+}
+
+func (c *TTLCache[K, V]) deleteLocked(key K, entry cacheEntry[V]) {
+	delete(c.items, key)
+	if c.order != nil && entry.elem != nil {
+		c.order.Remove(entry.elem)
+	}
+}
+
+func (c *TTLCache[K, V]) pruneExpiredLocked(now time.Time) {
+	for k, entry := range c.items {
+		if entry.hasExpiry && !now.Before(entry.expiresAt) {
+			c.deleteLocked(k, entry)
+		}
+	}
 }
 
 // Get returns the cached value and true if present and not expired.
@@ -50,7 +81,7 @@ func (c *TTLCache[K, V]) Get(key K) (V, bool) {
 		c.mu.Lock()
 		// Re-check under write lock so a concurrent Set is not clobbered.
 		if cur, still := c.items[key]; still && cur.hasExpiry && !now.Before(cur.expiresAt) {
-			delete(c.items, key)
+			c.deleteLocked(key, cur)
 		}
 		c.mu.Unlock()
 		var zero V
@@ -67,12 +98,34 @@ func (c *TTLCache[K, V]) Set(key K, val V) {
 // SetWithTTL stores val under key with an explicit TTL.
 // A non-positive TTL stores the entry without time-based expiration.
 func (c *TTLCache[K, V]) SetWithTTL(key K, val V, ttl time.Duration) {
+	now := c.now()
 	entry := cacheEntry[V]{val: val}
 	if ttl > 0 {
-		entry.expiresAt = c.now().Add(ttl)
+		entry.expiresAt = now.Add(ttl)
 		entry.hasExpiry = true
 	}
 	c.mu.Lock()
+	if cur, exists := c.items[key]; exists {
+		if c.order != nil && cur.elem != nil {
+			c.order.MoveToBack(cur.elem)
+			entry.elem = cur.elem
+		}
+		c.items[key] = entry
+		c.mu.Unlock()
+		return
+	}
+	if c.maxEntries > 0 && len(c.items) >= c.maxEntries {
+		c.pruneExpiredLocked(now)
+		for len(c.items) >= c.maxEntries && c.order != nil && c.order.Len() > 0 {
+			front := c.order.Front()
+			oldKey := front.Value.(K)
+			c.order.Remove(front)
+			delete(c.items, oldKey)
+		}
+	}
+	if c.order != nil {
+		entry.elem = c.order.PushBack(key)
+	}
 	c.items[key] = entry
 	c.mu.Unlock()
 }
@@ -80,7 +133,9 @@ func (c *TTLCache[K, V]) SetWithTTL(key K, val V, ttl time.Duration) {
 // Delete removes key from the cache if present.
 func (c *TTLCache[K, V]) Delete(key K) {
 	c.mu.Lock()
-	delete(c.items, key)
+	if entry, ok := c.items[key]; ok {
+		c.deleteLocked(key, entry)
+	}
 	c.mu.Unlock()
 }
 
@@ -88,6 +143,9 @@ func (c *TTLCache[K, V]) Delete(key K) {
 func (c *TTLCache[K, V]) Clear() {
 	c.mu.Lock()
 	clear(c.items)
+	if c.order != nil {
+		c.order.Init()
+	}
 	c.mu.Unlock()
 }
 
@@ -95,11 +153,7 @@ func (c *TTLCache[K, V]) Clear() {
 func (c *TTLCache[K, V]) Len() int {
 	now := c.now()
 	c.mu.Lock()
-	for k, entry := range c.items {
-		if entry.hasExpiry && !now.Before(entry.expiresAt) {
-			delete(c.items, k)
-		}
-	}
+	c.pruneExpiredLocked(now)
 	n := len(c.items)
 	c.mu.Unlock()
 	return n
