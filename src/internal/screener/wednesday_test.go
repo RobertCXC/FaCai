@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 type fakeWednesdayProvider struct {
@@ -147,7 +148,7 @@ func TestWednesdayTradingWeekResolution(t *testing.T) {
 	}
 
 	// No complete weeks returns error.
-	if _, _, _, _, err := resolveWednesdayWeek([]Bar{{Date: "2026-12-14", Close: 3000}, {Date: "2026-12-15", Close: 3010}}, ""); err == nil {
+	if _, _, _, _, err := resolveWednesdayWeek([]Bar{{Date: "2026-12-14", Close: 3000}, {Date: "2026-12-17", Close: 3010}}, ""); err == nil {
 		t.Fatal("expected error when no complete Mon-Tue-Wed week exists")
 	}
 }
@@ -748,5 +749,99 @@ func TestRunWednesdayCustomTopN(t *testing.T) {
 		}
 	}
 }
+
+func TestWednesdayLiveThreeWindowsAndUnion(t *testing.T) {
+	sh := shanghaiLocFixed()
+	origNow := wednesdayNow
+	wednesdayNow = func() time.Time {
+		return time.Date(2026, 12, 21, 16, 0, 0, 0, sh)
+	}
+	defer func() { wednesdayNow = origNow }()
+
+	idxBars := []Bar{
+		{Date: "2026-12-18", Close: 3000},
+		{Date: "2026-12-21", Close: 3010},
+	}
+	provider := &fakeWednesdayProvider{
+		indexBars: idxBars,
+		snapshots: []AShareCandidate{
+			{Code: "600001", TXSymbol: "sh600001", Name: "周一甲", Board: "沪主板", Industry: "白酒"},
+			{Code: "600002", TXSymbol: "sh600002", Name: "周一乙", Board: "沪主板", Industry: "银行"},
+			{Code: "600003", TXSymbol: "sh600003", Name: "周一丙", Board: "沪主板", Industry: "芯片"},
+		},
+		snapshotSrc: "腾讯财经",
+		dailyMap: map[string][]Bar{
+			"600001": {
+				{Date: "2026-12-18", High: 10.0, Close: 9.8, Volume: 1000, Amount: 1e8},
+				{Date: "2026-12-21", High: 10.5, Close: 10.2, Volume: 2000, Amount: 5e8},
+			},
+			"600002": {
+				{Date: "2026-12-18", High: 20.0, Close: 19.5, Volume: 1000, Amount: 1e8},
+				{Date: "2026-12-21", High: 20.5, Close: 20.2, Volume: 2000, Amount: 4e8},
+			},
+			"600003": {
+				{Date: "2026-12-18", High: 30.0, Close: 29.5, Volume: 1000, Amount: 1e8},
+				{Date: "2026-12-21", High: 29.8, Close: 29.6, Volume: 2000, Amount: 6e8}, // mon_high <= prev_high
+			},
+		},
+		conceptsMap: map[string][]string{
+			"600001": {"融资融券", "白酒概念"},
+			"600002": {"股份制银行"},
+		},
+	}
+
+	out, err := RunWednesdayScreening(context.Background(), provider, WednesdayParams{Workers: 2}, nil)
+	if err != nil {
+		t.Fatalf("Monday freeze failed: %v", err)
+	}
+	if out.MonDate != "2026-12-21" || out.TueDate != "2026-12-22" || out.WedDate != "2026-12-23" {
+		t.Fatalf("unexpected week dates: %+v", out)
+	}
+	if out.Window2Frozen || out.Window3Frozen {
+		t.Fatalf("expected Window2Frozen=false and Window3Frozen=false on Monday, got %v/%v", out.Window2Frozen, out.Window3Frozen)
+	}
+	if len(out.CandidatePool) != 2 {
+		t.Fatalf("candidate_pool len=%d, want 2 (600003 failed mon_high > prev_high)", len(out.CandidatePool))
+	}
+	if len(out.TuesdayPool) != 0 || len(out.WednesdayPool) != 0 || len(out.OverlapPool) != 0 {
+		t.Fatalf("expected empty Tuesday/Wednesday/Overlap on Monday")
+	}
+	if len(provider.conceptCalls) != 2 {
+		t.Fatalf("expected concepts fetched for 2 frozen candidates on Monday, got %v", provider.conceptCalls)
+	}
+
+	// Tuesday intraday: 600001 tue_amount (7e8) > mon (5e8) -> hits Window 2; 600002 (3e8 <= 4e8) misses Window 2.
+	tueQuotes := map[string]TuesdayLiveQuote{
+		"600001": {Code: "600001", Price: 10.8, ChangePct: 5.88, Amount: 7e8, Time: "20261222143000"},
+		"600002": {Code: "600002", Price: 20.1, ChangePct: -0.5, Amount: 3e8, Time: "20261222143000"},
+	}
+	tueRes := EvaluateWednesdayLive(out.CandidatePool, "tue", out.TueDate, tueQuotes, time.Date(2026, 12, 22, 14, 30, 0, 0, sh))
+	if tueRes.MarketState != "trading" || len(tueRes.Pool) != 1 || tueRes.Pool[0]["code"] != "600001" {
+		t.Fatalf("unexpected Tuesday Window 2 result: %+v", tueRes)
+	}
+	// Apply patches onto candidates as DB UpdateWednesdayWindow2 would.
+	for _, cand := range out.CandidatePool {
+		code, _ := cand["code"].(string)
+		for k, v := range tueRes.Patches[code] {
+			cand[k] = v
+		}
+	}
+
+	// Wednesday close: 600001 wed (6e8 <= 7e8) misses Window 3; 600002 wed (5e8 > 3e8) hits Window 3.
+	wedQuotes := map[string]TuesdayLiveQuote{
+		"600001": {Code: "600001", Price: 10.9, ChangePct: 0.93, Amount: 6e8, Time: "20261223150000"},
+		"600002": {Code: "600002", Price: 21.0, ChangePct: 4.48, Amount: 5e8, Time: "20261223150000"},
+	}
+	wedRes := EvaluateWednesdayLive(out.CandidatePool, "wed", out.WedDate, wedQuotes, time.Date(2026, 12, 23, 15, 5, 0, 0, sh))
+	if wedRes.MarketState != "closed" || len(wedRes.Pool) != 1 || wedRes.Pool[0]["code"] != "600002" {
+		t.Fatalf("unexpected Wednesday Window 3 result: %+v", wedRes)
+	}
+
+	union := BuildWednesdayUnion(tueRes.Pool, wedRes.Pool)
+	if len(union) != 2 {
+		t.Fatalf("union len=%d, want 2 (600001 from W2 + 600002 from W3)", len(union))
+	}
+}
+
 
 

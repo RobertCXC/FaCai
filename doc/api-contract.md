@@ -64,6 +64,7 @@
 | `GET` | `/api/stocks/lookup` | 校验并查询股票基础信息（`?market=ashare\|us&symbol=...`） |
 | `GET` | `/api/stocks/appearances` | 查询标的近 N 个交易日上榜历史（`?market=ashare\|us&symbol=...&as_of=...&days=30`，`days` 范围 `[1,365]`） |
 | `GET` | `/api/quotes/live` | A 股实时行情代理（`?codes=600519,000001` 上限 300 只；`?lite=1\|true\|yes` 返回仅含 `price` / `change_pct` / `amount` 的精简载荷） |
+| `GET` | `/api/quotes/concepts` | 批量查询 A 股核心概念/主题（`?codes=600519.SH,000001.SZ` 上限 100 只，过滤噪声概念并返回每只最多 3 个标签，带进程内缓存） |
 
 ### 2.5 「周二见」接口
 
@@ -74,19 +75,20 @@
 | `GET` | `/api/tuesday/runs` | 列出历史「周二见」记录（`?limit=50`） |
 | `GET` | `/api/tuesday/{run_id}` | 获取指定「周二见」记录详情（自动富化自建题材） |
 | `DELETE` | `/api/tuesday/{run_id}` | 删除指定「周二见」记录 |
-| `POST` | `/api/tuesday/{run_id}/refresh` | 刷新窗口二对标结果：拉取候选池 `lite` 实时行情，计算 `tue_amount > mon_amount` 命中池并落库（盘前返回 `pre_market`，历史交易日返回 `historical_closed`） |
-| `GET` | `/api/tuesday/{run_id}/export` | 导出「周二见」池：`?pool=matched\|candidate`、`?format=csv\|codes` |
+| `POST` | `/api/tuesday/{run_id}/refresh` | 周二盘中对比 `tue_amount > mon_amount` 更新窗口二并在收盘冻结；周三盘中遍历窗口二剩余标的按「周三日内最高价 > 周二全天最高价（前复权、不看成交额）」原子移入独立窗口三并移出窗口二，周三收盘后锁定停止转移（剩余标的保留至新周记录覆盖） |
+| `GET` | `/api/tuesday/{run_id}/export` | 导出「周二见」池：`?pool=window3\|matched\|candidate`、`?format=csv\|codes` |
 
 ### 2.6 「周三见」接口
 
 | 方法 | 路径 | 说明 |
 | :--- | :--- | :--- |
-| `POST` | `/api/wednesday/run` | 启动「周三见」筛选任务（`202 Accepted`，可选 `use_proxy`、`workers`、`top_n` `[1,10000]`、`week_monday`） |
-| `GET` | `/api/wednesday/latest` | 获取最新一次「周三见」记录（无记录返回 `null`） |
+| `POST` | `/api/wednesday/run` | 启动「周三见」筛选/冻结任务（`202 Accepted`，可选 `use_proxy`、`workers`、`top_n` `[1,10000]`、`week_monday`；进行中周先冻结窗口一候选池，已收盘历史周直接产出全量三窗口与并集） |
+| `GET` | `/api/wednesday/latest` | 获取最新一次「周三见」记录（自动富化自建题材；无记录返回 `null`） |
 | `GET` | `/api/wednesday/runs` | 列出历史「周三见」记录（`?limit=50`） |
-| `GET` | `/api/wednesday/{run_id}` | 获取指定「周三见」详情 |
+| `GET` | `/api/wednesday/{run_id}` | 获取指定「周三见」详情（自动富化自建题材） |
+| `POST` | `/api/wednesday/{run_id}/refresh` | 分阶段刷新三窗口：周二盘中实时更新窗口二（`tue_amount > mon_amount`）并于收盘冻结；周三盘中实时更新窗口三（`wed_amount > tue_amount`），周三收盘后冻结并对窗口二 ∪ 窗口三去重合并写入 `overlap_pool` |
 | `DELETE` | `/api/wednesday/{run_id}` | 删除指定「周三见」记录 |
-| `GET` | `/api/wednesday/{run_id}/export` | 导出「周三见」结果：`?pool=overlap\|tuesday\|wednesday`、`?format=csv\|codes` |
+| `GET` | `/api/wednesday/{run_id}/export` | 导出「周三见」结果：`?pool=overlap\|tuesday\|wednesday\|candidate`、`?format=csv\|codes` |
 
 ### 2.7 题材复盘与导入
 

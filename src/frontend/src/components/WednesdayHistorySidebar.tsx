@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import {
   Clock,
   History,
+  Lock,
   PanelLeftClose,
   PanelLeftOpen,
   Trash2,
@@ -81,7 +82,7 @@ export const WednesdayHistorySidebar: React.FC<WednesdayHistorySidebarProps> = (
       <div className="flex-1 overflow-y-auto p-2.5 space-y-1.5">
         {runs.length === 0 ? (
           <div className="text-center py-10 px-4 text-xs text-ink-muted leading-relaxed">
-            暂无历史记录，请在右侧点击「开始『周三见』筛选」生成首份结果。
+            暂无历史记录，请在右侧点击「生成 / 冻结周三见候选池」建立首份记录。
           </div>
         ) : (
           runs.map((run) => {
@@ -118,17 +119,18 @@ export const WednesdayHistorySidebar: React.FC<WednesdayHistorySidebarProps> = (
                       active ? 'text-brand' : 'text-ink-secondary'
                     }`}
                   >
-                    {run.overlap_count} 只
+                    并:{run.overlap_count}
                   </span>
                 </div>
 
-                <div className="flex items-center gap-1.5 mb-1.5 text-[10px] font-mono tabular-nums text-ink-secondary">
+                <div className="flex flex-wrap items-center gap-1.5 mb-1.5 text-[10px] font-mono tabular-nums text-ink-secondary">
                   <span
-                    className={`px-1.5 py-0.5 rounded ${
+                    className={`inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded ${
                       active ? 'bg-white/80 text-ink-secondary' : 'bg-subtle text-ink-secondary'
                     }`}
                   >
-                    周一池 {run.monday_pool_count}
+                    <Lock className="w-2.5 h-2.5" />
+                    池 {run.monday_pool_count}
                   </span>
                   <span
                     className={`px-1.5 py-0.5 rounded ${
@@ -137,6 +139,17 @@ export const WednesdayHistorySidebar: React.FC<WednesdayHistorySidebarProps> = (
                   >
                     二 {run.tuesday_count} / 三 {run.wednesday_count}
                   </span>
+                  {(run.wed_last_as_of_time || run.tue_last_as_of_time) && (
+                    <span
+                      className={`px-1.5 py-0.5 rounded ${
+                        active ? 'bg-white/80 text-brand' : 'bg-subtle text-ink-secondary'
+                      }`}
+                    >
+                      {run.wed_last_as_of_time
+                        ? `三 ${run.wed_last_as_of_time}`
+                        : `二 ${run.tue_last_as_of_time}`}
+                    </span>
+                  )}
                 </div>
 
                 <div className="flex items-center justify-between text-[11px] text-ink-muted font-mono tabular-nums">
@@ -145,7 +158,7 @@ export const WednesdayHistorySidebar: React.FC<WednesdayHistorySidebarProps> = (
                     {formatShortTime(run.created_at)}
                   </span>
                   <span>
-                    {run.duration_sec > 0 ? `${run.duration_sec.toFixed(1)}s` : '已保存'}
+                    {run.duration_sec > 0 ? `${run.duration_sec.toFixed(1)}s` : '已冻结'}
                   </span>
                 </div>
 

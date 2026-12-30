@@ -29,7 +29,11 @@ func (c *Client) FetchCoreConcepts(ctx context.Context, code string, useProxy bo
 		return []string{}, nil
 	}
 	txUpper := strings.ToUpper(prefixed) + code6
-	targetURL := defaultEastmoneyF10URL + "?code=" + url.QueryEscape(txUpper)
+	baseURL := c.endpoints.EastmoneyF10URL
+	if baseURL == "" {
+		baseURL = defaultEastmoneyF10URL
+	}
+	targetURL := baseURL + "?code=" + url.QueryEscape(txUpper)
 
 	reqCtx, cancel := context.WithTimeout(ctx, 6*time.Second)
 	defer cancel()

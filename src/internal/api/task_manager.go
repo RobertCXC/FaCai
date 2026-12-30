@@ -755,19 +755,35 @@ func (m *TaskManager) runWednesdayWorker(ctx context.Context, wedProv screener.W
 		if srcStr != "" {
 			srcPtr = &srcStr
 		}
+		tueAsOf := ""
+		wedAsOf := ""
+		if out.Window2Frozen {
+			tueAsOf = "15:00"
+		}
+		if out.Window3Frozen {
+			wedAsOf = "15:00"
+		}
 		pCtx, pCancel := m.persistContext()
 		wedRunID, err = m.db.SaveWednesdayRun(pCtx, db.WednesdayRunInput{
-			WeekMonday:     out.WeekMonday,
-			MonDate:        out.MonDate,
-			TueDate:        out.TueDate,
-			WedDate:        out.WedDate,
-			DataSource:     srcPtr,
-			DurationSec:    out.DurationSec,
-			Stats:          out.Stats,
-			AvailableWeeks: out.AvailableWeeks,
-			OverlapPool:    out.OverlapPool,
-			TuesdayPool:    out.TuesdayPool,
-			WednesdayPool:  out.WednesdayPool,
+			WeekMonday:         out.WeekMonday,
+			PrevTradeDate:      out.PrevTradeDate,
+			MonDate:            out.MonDate,
+			TueDate:            out.TueDate,
+			WedDate:            out.WedDate,
+			TopN:               out.TopN,
+			DataSource:         srcPtr,
+			DurationSec:        out.DurationSec,
+			FrozenAt:           out.FrozenAt,
+			Stats:              out.Stats,
+			AvailableWeeks:     out.AvailableWeeks,
+			CandidatePool:      out.CandidatePool,
+			OverlapPool:        out.OverlapPool,
+			TuesdayPool:        out.TuesdayPool,
+			WednesdayPool:      out.WednesdayPool,
+			Window2Frozen:      out.Window2Frozen,
+			Window3Frozen:      out.Window3Frozen,
+			TueLastAsOfTime:    tueAsOf,
+			WedLastAsOfTime:    wedAsOf,
 		})
 		pCancel()
 		if err != nil {

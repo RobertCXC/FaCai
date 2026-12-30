@@ -220,6 +220,7 @@ type Endpoints struct {
 	YahooChartBaseURL  string
 	TencentQuoteURL    string
 	EastmoneyUlistURL  string
+	EastmoneyF10URL    string
 }
 
 func (e Endpoints) withDefaults() Endpoints {
@@ -256,6 +257,9 @@ func (e Endpoints) withDefaults() Endpoints {
 	}
 	if e.EastmoneyUlistURL == "" {
 		e.EastmoneyUlistURL = defaultEastmoneyUlistURL
+	}
+	if e.EastmoneyF10URL == "" {
+		e.EastmoneyF10URL = defaultEastmoneyF10URL
 	}
 	return e
 }

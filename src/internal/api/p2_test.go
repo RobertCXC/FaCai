@@ -410,3 +410,185 @@ func TestWednesdayProviderFetchIndexDailySH000001(t *testing.T) {
 		t.Fatalf("unexpected bars=%d param=%s", len(bars), gotParam)
 	}
 }
+
+func TestWednesdayRefreshThreeWindowsAndConceptsAPI(t *testing.T) {
+	ctx := context.Background()
+	database, err := db.Open(ctx, filepath.Join(t.TempDir(), "wed_refresh.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = database.Close() }()
+
+	sh, _ := time.LoadLocation("Asia/Shanghai")
+	curNow := time.Date(2026, 12, 22, 9, 10, 0, 0, sh) // Tue pre-market
+
+	quoteAmounts := map[string]float64{
+		"600001": 6e8,
+		"600002": 3e8,
+	}
+	quoteUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/plain; charset=gbk")
+		writeLine := func(code, px, chg, amtYuan string) {
+			fields := make([]string, 45)
+			fields[0] = "1"
+			fields[1] = "TEST"
+			fields[2] = code
+			fields[3] = px
+			fields[4] = "10.00"
+			fields[5] = "10.10"
+			fields[6] = "10000"
+			fields[30] = curNow.Format("20060102150405")
+			fields[32] = chg
+			fields[33] = "11.00"
+			fields[34] = "9.90"
+			fields[35] = fmt.Sprintf("%s/10000/%s", px, amtYuan)
+			_, _ = fmt.Fprintf(w, "v_sh%s=\"%s\";\n", code, strings.Join(fields, "~"))
+		}
+		writeLine("600001", "10.80", "5.88", fmt.Sprintf("%.0f", quoteAmounts["600001"]))
+		writeLine("600002", "20.10", "-0.50", fmt.Sprintf("%.0f", quoteAmounts["600002"]))
+	}))
+	defer quoteUpstream.Close()
+
+	f10Calls := 0
+	f10Srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		f10Calls++
+		code := r.URL.Query().Get("code")
+		if code == "SH600519" {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"ssbk": []map[string]string{
+					{"BOARD_NAME": "融资融券"},
+					{"BOARD_NAME": "白酒概念"},
+					{"BOARD_NAME": "贵州板块"},
+					{"BOARD_NAME": "酿酒行业"},
+				},
+			})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"ssbk": []any{}})
+	}))
+	defer f10Srv.Close()
+
+	mkt := market.NewClient(market.ClientOptions{
+		Endpoints: market.Endpoints{
+			TencentQuoteURL: quoteUpstream.URL + "/q=",
+			EastmoneyF10URL: f10Srv.URL,
+		},
+	})
+	ts := httptest.NewServer(NewHandler(Options{
+		Mode:    config.ModeServer,
+		RootCtx: ctx,
+		DB:      database,
+		Market:  mkt,
+		NowFn:   func() time.Time { return curNow },
+	}))
+	defer ts.Close()
+
+	runID, err := database.SaveWednesdayRun(ctx, db.WednesdayRunInput{
+		WeekMonday:    "2026-12-21",
+		PrevTradeDate: "2026-12-18",
+		MonDate:       "2026-12-21",
+		TueDate:       "2026-12-22",
+		WedDate:       "2026-12-23",
+		TopN:          1500,
+		FrozenAt:      "2026-12-21 15:05:00",
+		Stats:         map[string]any{"monday_pool_count": 2},
+		CandidatePool: []map[string]any{
+			{"code": "600001", "symbol": "600001.SH", "tx_symbol": "sh600001", "name": "甲股", "board": "沪主板", "mon_amount_rank": 1, "mon_amount": 5e8, "mon_close": 10.2, "mon_high": 10.5, "prev_high": 10.0, "core_themes": []string{"算力"}},
+			{"code": "600002", "symbol": "600002.SH", "tx_symbol": "sh600002", "name": "乙股", "board": "沪主板", "mon_amount_rank": 2, "mon_amount": 4e8, "mon_close": 20.2, "mon_high": 20.5, "prev_high": 20.0, "core_themes": []string{"存储芯片"}},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	postRefresh := func() map[string]any {
+		resp, reqErr := http.Post(fmt.Sprintf("%s/api/wednesday/%d/refresh", ts.URL, runID), "application/json", nil)
+		if reqErr != nil {
+			t.Fatal(reqErr)
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			body, _ := io.ReadAll(resp.Body)
+			t.Fatalf("refresh status=%d body=%s", resp.StatusCode, body)
+		}
+		var out map[string]any
+		if dErr := json.NewDecoder(resp.Body).Decode(&out); dErr != nil {
+			t.Fatal(dErr)
+		}
+		return out
+	}
+
+	// 1. Tue pre-market -> Window 2 & 3 empty, not frozen
+	r1 := postRefresh()
+	if r1["market_state"] != "pre_market" || r1["window2_frozen"] != false || int(r1["candidate_count"].(float64)) != 2 {
+		t.Fatalf("unexpected pre_market response: %+v", r1)
+	}
+
+	// 2. Tue intraday (14:00): 600001 (6e8 > 5e8) enters Window 2; not frozen yet
+	curNow = time.Date(2026, 12, 22, 14, 0, 0, 0, sh)
+	r2 := postRefresh()
+	if r2["market_state"] != "tue_trading" || r2["window2_frozen"] != false || int(r2["tuesday_count"].(float64)) != 1 {
+		t.Fatalf("unexpected tue_trading response: %+v", r2)
+	}
+
+	// 3. Tue close (15:05): Window 2 freezes at final Tuesday turnover (600001=7e8, 600002=3e8)
+	curNow = time.Date(2026, 12, 22, 15, 5, 0, 0, sh)
+	quoteAmounts["600001"] = 7e8
+	r3 := postRefresh()
+	if r3["market_state"] != "tue_closed" || r3["window2_frozen"] != true || r3["window3_frozen"] != false || int(r3["tuesday_count"].(float64)) != 1 {
+		t.Fatalf("unexpected tue_closed response: %+v", r3)
+	}
+
+	// 4. Wed intraday (11:00): 600001 (6e8 <= 7e8) misses Window 3; 600002 (5e8 > 3e8) enters Window 3; Window 2 stays untouched!
+	curNow = time.Date(2026, 12, 23, 11, 0, 0, 0, sh)
+	quoteAmounts["600001"] = 6e8
+	quoteAmounts["600002"] = 5e8
+	r4 := postRefresh()
+	if r4["market_state"] != "wed_trading" || r4["window2_frozen"] != true || r4["window3_frozen"] != false ||
+		int(r4["tuesday_count"].(float64)) != 1 || int(r4["wednesday_count"].(float64)) != 1 || int(r4["overlap_count"].(float64)) != 0 {
+		t.Fatalf("unexpected wed_trading response: %+v", r4)
+	}
+
+	// 5. Wed close (15:05): Window 3 freezes & Overlap becomes deduplicated union (600001 ∪ 600002 = 2)
+	curNow = time.Date(2026, 12, 23, 15, 5, 0, 0, sh)
+	r5 := postRefresh()
+	if r5["market_state"] != "wed_closed" || r5["window3_frozen"] != true || int(r5["overlap_count"].(float64)) != 2 {
+		t.Fatalf("unexpected wed_closed response: %+v", r5)
+	}
+
+	// 6. Export candidate CSV works
+	resp, err := http.Get(fmt.Sprintf("%s/api/wednesday/%d/export?pool=candidate&format=csv", ts.URL, runID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	csvBody, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(csvBody), "600002") {
+		t.Fatalf("unexpected candidate export: status=%d body=%s", resp.StatusCode, string(csvBody))
+	}
+
+	// 7. /api/quotes/concepts filters noise & caches by code6
+	resp, err = http.Get(ts.URL + "/api/quotes/concepts?codes=600519.SH,000001.SZ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cResp struct {
+		Concepts map[string][]string `json:"concepts"`
+	}
+	_ = json.NewDecoder(resp.Body).Decode(&cResp)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || len(cResp.Concepts["600519.SH"]) != 2 || cResp.Concepts["600519.SH"][0] != "白酒概念" {
+		t.Fatalf("unexpected concepts response: status=%d %+v", resp.StatusCode, cResp)
+	}
+	callsBefore := f10Calls
+	resp, err = http.Get(ts.URL + "/api/quotes/concepts?codes=600519")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = json.NewDecoder(resp.Body).Decode(&cResp)
+	_ = resp.Body.Close()
+	if len(cResp.Concepts["600519"]) != 2 || f10Calls != callsBefore {
+		t.Fatalf("expected concepts cache hit for 600519, calls before=%d after=%d", callsBefore, f10Calls)
+	}
+}
+

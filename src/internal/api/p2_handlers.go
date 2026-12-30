@@ -16,14 +16,16 @@ import (
 )
 
 func (s *Server) mountP2Routes(r chi.Router) {
-	// Real-time A-share quote proxy for local server / Wails desktop (avoids JSONP/CORS/Referer issues).
+	// Real-time A-share quote proxy & core concept lookup for local server / Wails desktop.
 	r.Get("/quotes/live", s.handleLiveQuotes)
+	r.Get("/quotes/concepts", s.handleQuoteConcepts)
 
 	// Wednesday ("周三见") weekly amount breakout endpoints.
 	r.Post("/wednesday/run", s.handleCreateWednesdayRun)
 	r.Get("/wednesday/latest", s.handleGetLatestWednesday)
 	r.Get("/wednesday/runs", s.handleListWednesdayRuns)
 	r.Get("/wednesday/{run_id}", s.handleGetWednesdayRun)
+	r.Post("/wednesday/{run_id}/refresh", s.handleRefreshWednesdayRun)
 	r.Delete("/wednesday/{run_id}", s.handleDeleteWednesdayRun)
 	r.Get("/wednesday/{run_id}/export", s.handleExportWednesdayRun)
 
@@ -177,6 +179,10 @@ func (s *Server) handleGetLatestWednesday(w http.ResponseWriter, r *http.Request
 		writeNullJSON(w)
 		return
 	}
+	if err := s.opts.DB.EnrichWednesdayDetailThemes(r.Context(), detail); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
 	writeJSON(w, http.StatusOK, detail)
 }
 
@@ -217,6 +223,10 @@ func (s *Server) handleGetWednesdayRun(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "周三见记录不存在")
 		return
 	}
+	if err := s.opts.DB.EnrichWednesdayDetailThemes(r.Context(), detail); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
 	writeJSON(w, http.StatusOK, detail)
 }
 
@@ -255,8 +265,8 @@ func (s *Server) handleExportWednesdayRun(w http.ResponseWriter, r *http.Request
 	if format == "" {
 		format = "csv"
 	}
-	if pool != "overlap" && pool != "tuesday" && pool != "wednesday" {
-		writeError(w, http.StatusBadRequest, "pool 仅支持 overlap、tuesday 或 wednesday")
+	if pool != "overlap" && pool != "tuesday" && pool != "wednesday" && pool != "candidate" {
+		writeError(w, http.StatusBadRequest, "pool 仅支持 overlap、tuesday、wednesday 或 candidate")
 		return
 	}
 	if format != "csv" && format != "codes" {
@@ -272,6 +282,7 @@ func (s *Server) handleExportWednesdayRun(w http.ResponseWriter, r *http.Request
 		writeError(w, http.StatusNotFound, "周三见记录不存在")
 		return
 	}
+	_ = s.opts.DB.EnrichWednesdayDetailThemes(r.Context(), detail)
 
 	var rows []map[string]any
 	switch pool {
@@ -281,6 +292,8 @@ func (s *Server) handleExportWednesdayRun(w http.ResponseWriter, r *http.Request
 		rows = detail.TuesdayPool
 	case "wednesday":
 		rows = detail.WednesdayPool
+	case "candidate":
+		rows = detail.CandidatePool
 	}
 	if format == "codes" {
 		content := db.FormatWednesdayCodes(rows)
@@ -288,7 +301,7 @@ func (s *Server) handleExportWednesdayRun(w http.ResponseWriter, r *http.Request
 		writeDownload(w, "text/plain; charset=utf-8", filename, content)
 		return
 	}
-	csvBytes, err := db.FormatWednesdayCSV(rows)
+	csvBytes, err := db.FormatWednesdayPoolCSV(rows, pool)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return

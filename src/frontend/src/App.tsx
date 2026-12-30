@@ -676,6 +676,7 @@ export const App: React.FC = () => {
       {activeTab === 'themes' ? (
         <ThemeReviewWorkspace
           initialTarget={themeTarget}
+          colorScheme={colorScheme}
           onConsumeInitialTarget={() => setThemeTarget(null)}
           onInspectAppearance={(target) =>
             setAppearanceTarget({
@@ -732,8 +733,13 @@ export const App: React.FC = () => {
                       ? {
                           ...item,
                           matched_count: updated.matched_pool.length,
+                          window3_count: updated.window3_pool.length,
+                          window2_frozen: updated.window2_frozen,
+                          window3_frozen: updated.window3_frozen,
                           last_as_of_time: updated.last_as_of_time,
                           last_refreshed_at: updated.last_refreshed_at,
+                          wed_last_as_of_time: updated.wed_last_as_of_time,
+                          wed_last_refreshed_at: updated.wed_last_refreshed_at,
                         }
                       : item,
                   ),
@@ -775,6 +781,33 @@ export const App: React.FC = () => {
               onStartRun={handleStartWednesdayRun}
               onCancelTask={handleCancelRun}
               onDismissTask={() => setActiveTask(null)}
+              onAddStocksToTheme={(stocks) =>
+                setPendingThemeStocks({
+                  market: 'ashare',
+                  stocks,
+                })
+              }
+              onDetailUpdated={(updated) => {
+                setWednesdayDetail(updated);
+                setWednesdayRuns((prev) =>
+                  prev.map((item) =>
+                    item.id === updated.id
+                      ? {
+                          ...item,
+                          tuesday_count: updated.tuesday_pool.length,
+                          wednesday_count: updated.wednesday_pool.length,
+                          overlap_count: updated.overlap_pool.length,
+                          window2_frozen: updated.window2_frozen,
+                          window3_frozen: updated.window3_frozen,
+                          tue_last_as_of_time: updated.tue_last_as_of_time,
+                          tue_last_refreshed_at: updated.tue_last_refreshed_at,
+                          wed_last_as_of_time: updated.wed_last_as_of_time,
+                          wed_last_refreshed_at: updated.wed_last_refreshed_at,
+                        }
+                      : item,
+                  ),
+                );
+              }}
               onOpenKline={(stock, list, index) =>
                 setKlineTarget({ market: 'ashare', stock, list, index })
               }

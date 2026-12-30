@@ -123,6 +123,13 @@ type WednesdayOutput struct {
 	OverlapPool    []map[string]any `json:"overlap_pool"`
 	TuesdayPool    []map[string]any `json:"tuesday_pool"`
 	WednesdayPool  []map[string]any `json:"wednesday_pool"`
+	// CandidatePool is the frozen Monday pool (Window 1): Top N by Monday turnover with mon_high > prev_high.
+	CandidatePool []map[string]any `json:"candidate_pool"`
+	PrevTradeDate string           `json:"prev_trade_date"`
+	TopN          int              `json:"top_n"`
+	FrozenAt      string           `json:"frozen_at"`
+	Window2Frozen bool             `json:"window2_frozen"`
+	Window3Frozen bool             `json:"window3_frozen"`
 }
 
 // IsWednesdayNoiseTheme reports whether a concept/industry tag should be filtered out.
@@ -235,6 +242,20 @@ func normalizeWednesdayAmount(code string, bar Bar) float64 {
 	return 0
 }
 
+// wednesdayNow is overridable in tests.
+var wednesdayNow = time.Now
+
+// wednesdayDaySettled reports whether the A-share session of date (YYYY-MM-DD) has closed
+// (strictly before today, or today at/after 15:00 Asia/Shanghai).
+func wednesdayDaySettled(date string) bool {
+	now := wednesdayNow().In(shanghaiLocFixed())
+	today := now.Format("2006-01-02")
+	if date < today {
+		return true
+	}
+	return date == today && now.Hour()*60+now.Minute() >= 15*60
+}
+
 type wednesdayWeekKey struct {
 	year int
 	week int
@@ -312,11 +333,51 @@ func resolveWednesdayWeekContext(bars []Bar, requestedMonday string) (monDate, t
 		return complete[i].key.week > complete[j].key.week
 	})
 
-	if len(complete) == 0 {
+	// An in-progress week (Monday closed, Tuesday/Wednesday not fully traded yet) is eligible so the
+	// Monday candidate pool can be frozen and then refreshed live on Tuesday / Wednesday.
+	var partial *wednesdayWeekEntry
+	for _, entry := range weeks {
+		if entry.monDate == "" || (entry.tueDate != "" && entry.wedDate != "") {
+			continue
+		}
+		if len(complete) > 0 && (entry.key.year < complete[0].key.year ||
+			(entry.key.year == complete[0].key.year && entry.key.week <= complete[0].key.week)) {
+			continue
+		}
+		if partial == nil || entry.monDate > partial.monDate {
+			cp := *entry
+			partial = &cp
+		}
+	}
+	if partial != nil {
+		monT, _ := time.Parse("2006-01-02", partial.monDate)
+		missingTue, missingWed := partial.tueDate == "", partial.wedDate == ""
+		if partial.tueDate == "" {
+			partial.tueDate = monT.AddDate(0, 0, 1).Format("2006-01-02")
+		}
+		if partial.wedDate == "" {
+			partial.wedDate = monT.AddDate(0, 0, 2).Format("2006-01-02")
+		}
+		// Missing days must still be in the future; otherwise it is a holiday-shortened week.
+		if (missingTue && partial.tueDate <= latestMarketDate) || (missingWed && partial.wedDate <= latestMarketDate) {
+			partial = nil
+		}
+	}
+
+	if len(complete) == 0 && partial == nil {
 		return "", "", "", nil, "", fmt.Errorf("近期交易日历中暂无包含完整周一至周三的交易周。")
 	}
 
-	availableWeeks = make([]map[string]any, 0, len(complete))
+	availableWeeks = make([]map[string]any, 0, len(complete)+1)
+	if partial != nil {
+		availableWeeks = append(availableWeeks, CleanMap(map[string]any{
+			"week_monday": partial.monDate,
+			"mon_date":    partial.monDate,
+			"tue_date":    partial.tueDate,
+			"wed_date":    partial.wedDate,
+			"label":       fmt.Sprintf("%s ~ %s（进行中）", partial.monDate, partial.wedDate),
+		}))
+	}
 	for _, w := range complete {
 		availableWeeks = append(availableWeeks, CleanMap(map[string]any{
 			"week_monday": w.monDate,
@@ -327,8 +388,18 @@ func resolveWednesdayWeekContext(bars []Bar, requestedMonday string) (monDate, t
 		}))
 	}
 
-	target := complete[0]
+	var target wednesdayWeekEntry
+	if partial != nil {
+		target = *partial
+	} else {
+		target = complete[0]
+	}
 	req := strings.TrimSpace(requestedMonday)
+	if req != "" && partial != nil && partial.monDate == req {
+		req = ""
+	} else if req != "" && partial != nil && len(complete) > 0 {
+		target = complete[0]
+	}
 	if req != "" {
 		found := false
 		for _, w := range complete {
@@ -474,7 +545,7 @@ func buildWednesdayPoolRecord(
 	mon *wednesdayDayMetrics,
 	tue *wednesdayDayMetrics,
 	wed *wednesdayDayMetrics,
-	monDate, tueDate, wedDate string,
+	prevDate, monDate, tueDate, wedDate string,
 	inTue, inWed bool,
 ) map[string]any {
 	code := item.Code
@@ -487,13 +558,19 @@ func buildWednesdayPoolRecord(
 	monAmt := mon.amount
 	var tueAmt any
 	var wedAmt any
+	var tuePrice any
+	var wedPrice any
 	var tueRatio any
+	var wedVsTueRatio any
 	var wedRatio any
 	var tueChg any
 	var wedChg any
 
 	if tue != nil {
 		tueAmt = RoundHalfEven(tue.amount, 0)
+		if tue.close > 0 {
+			tuePrice = RoundHalfEven(tue.close, 2)
+		}
 		if monAmt > 0 {
 			tueRatio = RoundHalfEven(tue.amount/monAmt, 2)
 		}
@@ -503,8 +580,14 @@ func buildWednesdayPoolRecord(
 	}
 	if wed != nil {
 		wedAmt = RoundHalfEven(wed.amount, 0)
+		if wed.close > 0 {
+			wedPrice = RoundHalfEven(wed.close, 2)
+		}
 		if monAmt > 0 {
 			wedRatio = RoundHalfEven(wed.amount/monAmt, 2)
+		}
+		if tue != nil && tue.amount > 0 {
+			wedVsTueRatio = RoundHalfEven(wed.amount/tue.amount, 2)
 		}
 		if wed.changePct != nil {
 			wedChg = *wed.changePct
@@ -522,6 +605,10 @@ func buildWednesdayPoolRecord(
 	var monHigh any
 	if mon.hasHigh {
 		monHigh = RoundHalfEven(mon.high, 2)
+	}
+	var highDiffPct any
+	if mon.hasHigh && mon.hasPrevHigh && mon.prevHigh > 0 {
+		highDiffPct = RoundHalfEven((mon.high/mon.prevHigh-1.0)*100.0, 2)
 	}
 
 	latest := mon
@@ -546,18 +633,26 @@ func buildWednesdayPoolRecord(
 		"tx_symbol":         txSym,
 		"name":              item.Name,
 		"board":             item.Board,
+		"industry":          strings.TrimSpace(item.Industry),
 		"close":             RoundHalfEven(latest.close, 2),
 		"change_pct":        latestChg,
+		"prev_trade_date":   prevDate,
 		"mon_date":          monDate,
 		"tue_date":          tueDate,
 		"wed_date":          wedDate,
 		"mon_amount_rank":   rank,
 		"prev_high":         prevHigh,
 		"mon_high":          monHigh,
+		"high_diff_pct":     highDiffPct,
+		"mon_close":         RoundHalfEven(mon.close, 2),
 		"mon_amount":        RoundHalfEven(monAmt, 0),
+		"tue_price":         tuePrice,
+		"tue_close":         tuePrice,
 		"tue_amount":        tueAmt,
+		"wed_price":         wedPrice,
 		"wed_amount":        wedAmt,
 		"tue_vs_mon_ratio":  tueRatio,
+		"wed_vs_tue_ratio":  wedVsTueRatio,
 		"wed_vs_mon_ratio":  wedRatio,
 		"mon_change_pct":    monChg,
 		"tue_change_pct":    tueChg,
@@ -743,8 +838,17 @@ func RunWednesdayScreening(
 		return nil, fmt.Errorf("未能获取到任何 A 股市场快照数据，请检查网络连接。")
 	}
 
+	prevTradeDate := ""
+	for _, b := range sortBarsByDate(idxBars) {
+		if b.Date < monDate {
+			prevTradeDate = b.Date
+		}
+	}
+
 	universe := filterWednesdayUniverse(rawRows)
 	totalUniverse := len(universe)
+	tueSettled := wednesdayDaySettled(tueDate)
+	wedSettled := tueSettled && wednesdayDaySettled(wedDate)
 	isCurrentWednesday := latestMarketDate != "" && wedDate == latestMarketDate
 	klineDays := WednesdayKlineDays
 	if isCurrentWednesday {
@@ -834,8 +938,13 @@ func RunWednesdayScreening(
 					klineOK++
 					monM := extractWednesdayDayMetrics(res.item.Code, sortedBars, monDate)
 					if monM != nil && monM.amount > 0 {
-						tueM := extractWednesdayDayMetrics(res.item.Code, sortedBars, tueDate)
-						wedM := extractWednesdayDayMetrics(res.item.Code, sortedBars, wedDate)
+						var tueM, wedM *wednesdayDayMetrics
+						if tueSettled {
+							tueM = extractWednesdayDayMetrics(res.item.Code, sortedBars, tueDate)
+						}
+						if wedSettled {
+							wedM = extractWednesdayDayMetrics(res.item.Code, sortedBars, wedDate)
+						}
 						extracted = append(extracted, extractedEntry{
 							item: res.item,
 							mon:  monM,
@@ -911,6 +1020,7 @@ func RunWednesdayScreening(
 	topCandidates := extracted[:topN]
 
 	mondayPoolCount := 0
+	candidateRaw := make([]map[string]any, 0)
 	tuesdayRaw := make([]map[string]any, 0)
 	wednesdayRaw := make([]map[string]any, 0)
 	overlapRaw := make([]map[string]any, 0)
@@ -920,18 +1030,18 @@ func RunWednesdayScreening(
 		if !entry.mon.hasHigh || !entry.mon.hasPrevHigh || entry.mon.high <= entry.mon.prevHigh {
 			continue
 		}
-		// Any stock suspended on Tuesday or Wednesday (missing bar or non-positive turnover amount)
-		// does not participate in the pools.
-		if entry.tue == nil || entry.tue.amount <= 0 || entry.wed == nil || entry.wed.amount <= 0 {
+		// A stock suspended on an already-closed Tuesday / Wednesday (missing bar or non-positive
+		// turnover amount) does not participate. Days that are not closed yet stay pending.
+		if tueSettled && (entry.tue == nil || entry.tue.amount <= 0) {
+			continue
+		}
+		if wedSettled && (entry.wed == nil || entry.wed.amount <= 0) {
 			continue
 		}
 		mondayPoolCount++
 
-		inTue := entry.tue.amount > entry.mon.amount
-		inWed := entry.wed.amount > entry.tue.amount
-		if !inTue && !inWed {
-			continue
-		}
+		inTue := entry.tue != nil && entry.tue.amount > entry.mon.amount
+		inWed := entry.tue != nil && entry.wed != nil && entry.wed.amount > entry.tue.amount
 
 		rec := buildWednesdayPoolRecord(
 			entry.item,
@@ -939,12 +1049,17 @@ func RunWednesdayScreening(
 			entry.mon,
 			entry.tue,
 			entry.wed,
+			prevTradeDate,
 			monDate,
 			tueDate,
 			wedDate,
 			inTue,
 			inWed,
 		)
+		candidateRaw = append(candidateRaw, rec)
+		if !inTue && !inWed {
+			continue
+		}
 		if inTue {
 			tuesdayRaw = append(tuesdayRaw, rec)
 		}
@@ -960,10 +1075,14 @@ func RunWednesdayScreening(
 	sortPoolByRatio(overlapRaw, []string{"wed_vs_mon_ratio", "tue_vs_mon_ratio"})
 
 	themeMap := map[string][]string{}
-	if len(overlapRaw) > 0 {
-		safeEmit(emit, "提取核心主题", 97.0, totalUniverse, totalUniverse, len(overlapRaw),
-			fmt.Sprintf("正在为 %d 只最终入选标的提取最硬核心主题/概念（每只最多 %d 个）...", len(overlapRaw), WednesdayMaxCoreThemes))
-		themeMap, err = fetchOverlapCoreConcepts(ctx, provider, overlapRaw, workers, params.UseProxy, noiseKeywords)
+	conceptTargets := overlapRaw
+	if !wedSettled && len(candidateRaw) > 0 {
+		conceptTargets = candidateRaw
+	}
+	if len(conceptTargets) > 0 {
+		safeEmit(emit, "提取核心主题", 97.0, totalUniverse, totalUniverse, len(conceptTargets),
+			fmt.Sprintf("正在为 %d 只标的提取核心主题/概念（每只最多 %d 个）...", len(conceptTargets), WednesdayMaxCoreThemes))
+		themeMap, err = fetchOverlapCoreConcepts(ctx, provider, conceptTargets, workers, params.UseProxy, noiseKeywords)
 		if err != nil {
 			return nil, err
 		}
@@ -982,6 +1101,7 @@ func RunWednesdayScreening(
 		return out
 	}
 
+	candidatePool := materializePool(candidateRaw)
 	tuesdayPool := materializePool(tuesdayRaw)
 	wednesdayPool := materializePool(wednesdayRaw)
 	overlapPool := materializePool(overlapRaw)
@@ -1002,6 +1122,7 @@ func RunWednesdayScreening(
 		"tuesday_pool_count":   len(tuesdayPool),
 		"wednesday_pool_count": len(wednesdayPool),
 		"overlap_count":        len(overlapPool),
+		"top_n":                topNLimit,
 	})
 
 	return &WednesdayOutput{
@@ -1016,5 +1137,11 @@ func RunWednesdayScreening(
 		OverlapPool:    overlapPool,
 		TuesdayPool:    tuesdayPool,
 		WednesdayPool:  wednesdayPool,
+		CandidatePool:  candidatePool,
+		PrevTradeDate:  prevTradeDate,
+		TopN:           topNLimit,
+		FrozenAt:       time.Now().In(shanghaiLocFixed()).Format("2006-01-02 15:04:05"),
+		Window2Frozen:  tueSettled,
+		Window3Frozen:  wedSettled,
 	}, nil
 }

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   Archive,
@@ -14,6 +14,7 @@ import {
   PanelLeftOpen,
   Pencil,
   Plus,
+  RefreshCw,
   Search,
   Send,
   ShieldAlert,
@@ -24,7 +25,9 @@ import {
   X,
 } from 'lucide-react';
 import { api, openExternalURL } from '../api/client';
+import { fetchLiveQuotes, type LiveQuote } from '../utils/liveQuotes';
 import { AppearanceBadge } from './AppearanceBadge';
+import { StockThemeCell } from './StockThemeCell';
 import { ThemeImportModal } from './ThemeImportModal';
 import { ThemeMindMap } from './ThemeMindMap';
 import {
@@ -32,6 +35,7 @@ import {
   RECOGNITION_OPTIONS,
   RELEVANCE_OPTIONS,
   type CharacterType,
+  type ColorScheme,
   type LongbridgeStatus,
   type RecognitionType,
   type RelevanceType,
@@ -45,6 +49,7 @@ import {
 
 interface ThemeReviewWorkspaceProps {
   initialTarget?: { market: ThemeMarketType; themeId: number } | null;
+  colorScheme?: ColorScheme;
   onConsumeInitialTarget?: () => void;
   onInspectAppearance?: (target: {
     market: ThemeMarketType;
@@ -57,6 +62,25 @@ interface ThemeReviewWorkspaceProps {
     list: StockRow[],
     index: number,
   ) => void;
+}
+
+function normalizeAshareCode6(symbol: string): string {
+  const s = symbol.trim().toUpperCase();
+  const m = s.match(/(\d{6})/);
+  return m ? m[1] : s.split('.')[0];
+}
+
+function toAshareTxSymbol(code6: string): string {
+  if (code6.startsWith('6') || code6.startsWith('5')) return `sh${code6}`;
+  if (code6.startsWith('8') || code6.startsWith('4') || code6.startsWith('9')) return `bj${code6}`;
+  return `sz${code6}`;
+}
+
+function formatAmountYuanShort(amountYuan: number | null | undefined): string {
+  if (amountYuan == null || !Number.isFinite(amountYuan) || amountYuan <= 0) return '—';
+  if (amountYuan >= 1e8) return `${(amountYuan / 1e8).toFixed(2)}亿`;
+  if (amountYuan >= 1e4) return `${Math.round(amountYuan / 1e4).toLocaleString()}万`;
+  return `${Math.round(amountYuan).toLocaleString()}元`;
 }
 
 function formatDateTime(iso: string): string {
@@ -95,6 +119,7 @@ const RECOGNITION_STYLE: Record<RecognitionType, string> = {
 
 export const ThemeReviewWorkspace: React.FC<ThemeReviewWorkspaceProps> = ({
   initialTarget,
+  colorScheme = 'cn',
   onConsumeInitialTarget,
   onInspectAppearance,
   onOpenKline,
@@ -154,6 +179,21 @@ export const ThemeReviewWorkspace: React.FC<ThemeReviewWorkspaceProps> = ({
   const [pushResult, setPushResult] = useState<ThemePushLongbridgeResponse | null>(null);
 
   const [bannerError, setBannerError] = useState<string | null>(null);
+
+  // A-share core concepts + live trading quotes
+  const [conceptsMap, setConceptsMap] = useState<Record<string, string[]>>({});
+  const conceptsLoadingRef = useRef<Set<string>>(new Set());
+  const [liveQuotes, setLiveQuotes] = useState<Record<string, LiveQuote>>({});
+  const [liveLoading, setLiveLoading] = useState(false);
+  const [liveError, setLiveError] = useState<string | null>(null);
+  const [liveUpdatedAt, setLiveUpdatedAt] = useState<string | null>(null);
+  const [liveSource, setLiveSource] = useState<string | null>(null);
+  const [refreshIntervalSec, setRefreshIntervalSec] = useState<0 | 10 | 30 | 60>(0);
+  const liveReqRef = useRef<{ id: number; controller: AbortController | null; inFlight: boolean }>({
+    id: 0,
+    controller: null,
+    inFlight: false,
+  });
 
   const selectedTheme = themes.find((t) => t.id === selectedThemeId) || null;
 
@@ -224,7 +264,7 @@ export const ThemeReviewWorkspace: React.FC<ThemeReviewWorkspaceProps> = ({
     setLoadingStocks(true);
     try {
       const rows = await api.listThemeStocks(selectedThemeId, {
-        search: searchFilter,
+        search: market === 'ashare' ? undefined : searchFilter,
         relevance: relevanceFilter,
         character: characterFilter,
         recognition: recognitionFilter,
@@ -237,7 +277,7 @@ export const ThemeReviewWorkspace: React.FC<ThemeReviewWorkspaceProps> = ({
     } finally {
       setLoadingStocks(false);
     }
-  }, [selectedThemeId, searchFilter, relevanceFilter, characterFilter, recognitionFilter]);
+  }, [selectedThemeId, market, searchFilter, relevanceFilter, characterFilter, recognitionFilter]);
 
   useEffect(() => {
     loadStocks();
@@ -250,6 +290,132 @@ export const ThemeReviewWorkspace: React.FC<ThemeReviewWorkspaceProps> = ({
     setSymbolInput('');
     setAddLogic('');
   }, [selectedThemeId]);
+
+  const displayedStocks = useMemo(() => {
+    if (market !== 'ashare') return stocks;
+    const q = searchFilter.trim().toLowerCase();
+    if (!q) return stocks;
+    return stocks.filter((row) => {
+      const code6 = normalizeAshareCode6(row.symbol);
+      const autoConcepts = conceptsMap[code6] || [];
+      return (
+        row.symbol.toLowerCase().includes(q) ||
+        row.name.toLowerCase().includes(q) ||
+        (row.sub_theme || '').toLowerCase().includes(q) ||
+        (row.core_logic || '').toLowerCase().includes(q) ||
+        row.other_themes.some((ot) => ot.name.toLowerCase().includes(q)) ||
+        autoConcepts.some((c) => c.toLowerCase().includes(q))
+      );
+    });
+  }, [market, stocks, searchFilter, conceptsMap]);
+
+  // Fetch core concepts for newly visible A-share theme stocks.
+  useEffect(() => {
+    if (market !== 'ashare' || stocks.length === 0) return;
+    const missingCodes: string[] = [];
+    const seen = new Set<string>();
+    for (const s of stocks) {
+      const code6 = normalizeAshareCode6(s.symbol);
+      if (!code6 || seen.has(code6)) continue;
+      seen.add(code6);
+      if (conceptsMap[code6] === undefined && !conceptsLoadingRef.current.has(code6)) {
+        missingCodes.push(code6);
+      }
+    }
+    if (missingCodes.length === 0) return;
+    missingCodes.forEach((c) => conceptsLoadingRef.current.add(c));
+    let cancelled = false;
+    api
+      .getStockConcepts(missingCodes)
+      .then((res) => {
+        if (cancelled) return;
+        setConceptsMap((prev) => {
+          const next = { ...prev };
+          for (const c of missingCodes) {
+            next[c] = Array.isArray(res[c]) ? res[c] : [];
+          }
+          return next;
+        });
+      })
+      .catch(() => {
+        // leave uncached so user retry can re-fetch
+      })
+      .finally(() => {
+        missingCodes.forEach((c) => conceptsLoadingRef.current.delete(c));
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [market, stocks, conceptsMap]);
+
+  const handleRefreshLiveQuotes = useCallback(
+    async (opts?: { skipIfInFlight?: boolean }) => {
+      if (selectedTheme?.market !== 'ashare' || stocks.length === 0) return;
+      if (opts?.skipIfInFlight && liveReqRef.current.inFlight) return;
+
+      liveReqRef.current.controller?.abort();
+      const controller = new AbortController();
+      const reqId = liveReqRef.current.id + 1;
+      liveReqRef.current = { id: reqId, controller, inFlight: true };
+      setLiveLoading(true);
+      setLiveError(null);
+
+      try {
+        const queryItems = stocks.map((s) => {
+          const code6 = normalizeAshareCode6(s.symbol);
+          return { code: code6, tx_symbol: toAshareTxSymbol(code6) };
+        });
+        const { quotes, source } = await fetchLiveQuotes(queryItems, true, {
+          signal: controller.signal,
+        });
+        if (liveReqRef.current.id !== reqId) return;
+        setLiveQuotes(quotes);
+        setLiveSource(source);
+        setLiveUpdatedAt(new Date().toLocaleTimeString('zh-CN', { hour12: false }));
+      } catch (err: unknown) {
+        if (
+          liveReqRef.current.id !== reqId ||
+          controller.signal.aborted ||
+          (err instanceof DOMException && err.name === 'AbortError')
+        ) {
+          return;
+        }
+        setLiveError(err instanceof Error ? err.message : '实时成交行情获取失败');
+      } finally {
+        if (liveReqRef.current.id === reqId) {
+          liveReqRef.current.inFlight = false;
+          setLiveLoading(false);
+        }
+      }
+    },
+    [selectedTheme?.market, stocks],
+  );
+
+  useEffect(() => {
+    liveReqRef.current.controller?.abort();
+    liveReqRef.current.inFlight = false;
+    setLiveQuotes({});
+    setLiveError(null);
+    setLiveUpdatedAt(null);
+    setLiveSource(null);
+    if (selectedTheme?.market === 'ashare' && stocks.length > 0) {
+      void handleRefreshLiveQuotes();
+    }
+    return () => {
+      liveReqRef.current.controller?.abort();
+      liveReqRef.current.inFlight = false;
+    };
+  }, [selectedThemeId, selectedTheme?.market, stocks, handleRefreshLiveQuotes]);
+
+  useEffect(() => {
+    if (refreshIntervalSec <= 0 || selectedTheme?.market !== 'ashare' || stocks.length === 0) {
+      return;
+    }
+    const timer = window.setInterval(() => {
+      void handleRefreshLiveQuotes({ skipIfInFlight: true });
+    }, refreshIntervalSec * 1000);
+    return () => window.clearInterval(timer);
+  }, [refreshIntervalSec, selectedTheme?.market, stocks.length, handleRefreshLiveQuotes]);
 
   const handleCreateTheme = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -1050,7 +1216,11 @@ export const ThemeReviewWorkspace: React.FC<ThemeReviewWorkspaceProps> = ({
                       <Search className="w-3.5 h-3.5 text-ink-muted absolute left-2.5 top-1/2 -translate-y-1/2" />
                       <input
                         type="text"
-                        placeholder="搜索代码、名称或逻辑..."
+                        placeholder={
+                          selectedTheme.market === 'ashare'
+                            ? '搜索代码、名称、主题或逻辑...'
+                            : '搜索代码、名称或逻辑...'
+                        }
                         value={searchFilter}
                         onChange={(e) => setSearchFilter(e.target.value)}
                         className="h-8 pl-8 pr-3 w-52 rounded-lg bg-surface border border-control text-xs text-ink placeholder:text-ink-muted focus:border-brand focus:outline-none"
@@ -1122,9 +1292,42 @@ export const ThemeReviewWorkspace: React.FC<ThemeReviewWorkspaceProps> = ({
                     )}
                   </div>
 
-                  <div className="flex items-center gap-2.5">
+                  <div className="flex flex-wrap items-center gap-2.5">
+                    {selectedTheme.market === 'ashare' && (
+                      <div className="inline-flex items-center gap-1.5">
+                        {liveUpdatedAt && (
+                          <span className="hidden xl:inline text-[11px] font-mono tabular-nums text-ink-muted">
+                            {liveSource || '实时'} {liveUpdatedAt}
+                          </span>
+                        )}
+                        <button
+                          type="button"
+                          disabled={liveLoading || stocks.length === 0}
+                          onClick={() => void handleRefreshLiveQuotes()}
+                          className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg bg-brand/10 hover:bg-brand/20 border border-brand/30 text-xs font-medium text-brand disabled:opacity-50 transition-colors cursor-pointer"
+                        >
+                          <RefreshCw className={`w-3.5 h-3.5 ${liveLoading ? 'animate-spin' : ''}`} />
+                          {liveLoading ? '刷新中...' : '刷新实时'}
+                        </button>
+                        <select
+                          value={refreshIntervalSec}
+                          onChange={(e) =>
+                            setRefreshIntervalSec(Number(e.target.value) as 0 | 10 | 30 | 60)
+                          }
+                          aria-label="自动刷新实时行情间隔"
+                          title="自动刷新实时行情间隔"
+                          className="h-8 px-2 rounded-lg border border-control bg-surface text-xs text-ink focus:outline-none focus:border-brand cursor-pointer"
+                        >
+                          <option value={0}>手动</option>
+                          <option value={10}>10s</option>
+                          <option value={30}>30s</option>
+                          <option value={60}>60s</option>
+                        </select>
+                      </div>
+                    )}
+
                     <span className="text-xs font-mono tabular-nums text-ink-muted">
-                      当前显示 {stocks.length} 只
+                      当前显示 {displayedStocks.length} 只
                     </span>
                     <div
                       className="inline-flex rounded-lg bg-subtle p-0.5"
@@ -1159,6 +1362,12 @@ export const ThemeReviewWorkspace: React.FC<ThemeReviewWorkspaceProps> = ({
                   </div>
                 </div>
 
+                {selectedTheme.market === 'ashare' && liveError && (
+                  <div className="mx-4 mt-3 px-3 py-2 rounded-lg bg-crimson/10 border border-crimson/30 text-xs text-crimson">
+                    {liveError}
+                  </div>
+                )}
+
                 {viewMode === 'mindmap' ? (
                   loadingStocks ? (
                     <div className="py-16 text-center text-xs text-ink-muted">
@@ -1168,7 +1377,7 @@ export const ThemeReviewWorkspace: React.FC<ThemeReviewWorkspaceProps> = ({
                   ) : (
                     <ThemeMindMap
                       theme={selectedTheme}
-                      stocks={stocks}
+                      stocks={displayedStocks}
                       onRemoveStock={handleRemoveStock}
                       onSelectOtherTheme={(otherId) => setSelectedThemeId(otherId)}
                     />
@@ -1180,6 +1389,14 @@ export const ThemeReviewWorkspace: React.FC<ThemeReviewWorkspaceProps> = ({
                       <tr className="border-b border-hairline text-[11px] font-semibold text-ink-secondary whitespace-nowrap">
                         <th className="py-3 px-3.5">#</th>
                         <th className="py-3 px-3.5">代码 / 名称</th>
+                        {selectedTheme.market === 'ashare' && (
+                          <>
+                            <th className="py-3 px-3.5 whitespace-nowrap">核心主题</th>
+                            <th className="py-3 px-3.5 text-right whitespace-nowrap">实时价</th>
+                            <th className="py-3 px-3.5 text-right whitespace-nowrap">涨跌幅</th>
+                            <th className="py-3 px-3.5 text-right whitespace-nowrap">成交额</th>
+                          </>
+                        )}
                         <th
                           className="py-3 px-3.5 text-right whitespace-nowrap"
                           title="近 30 天内出现在趋势选股结果中的去重交易日数"
@@ -1205,17 +1422,17 @@ export const ThemeReviewWorkspace: React.FC<ThemeReviewWorkspaceProps> = ({
                       {loadingStocks ? (
                         <tr>
                           <td
-                            colSpan={selectedTheme.market === 'ashare' ? 10 : 7}
+                            colSpan={selectedTheme.market === 'ashare' ? 14 : 7}
                             className="py-12 text-center text-ink-muted"
                           >
                             <Loader2 className="w-5 h-5 animate-spin inline mr-2" />
                             正在加载标的列表...
                           </td>
                         </tr>
-                      ) : stocks.length === 0 ? (
+                      ) : displayedStocks.length === 0 ? (
                         <tr>
                           <td
-                            colSpan={selectedTheme.market === 'ashare' ? 10 : 7}
+                            colSpan={selectedTheme.market === 'ashare' ? 14 : 7}
                             className="py-12 text-center text-ink-muted"
                           >
                             {hasActiveFilters
@@ -1224,13 +1441,53 @@ export const ThemeReviewWorkspace: React.FC<ThemeReviewWorkspaceProps> = ({
                           </td>
                         </tr>
                       ) : (
-                        stocks.map((row, idx) => {
+                        displayedStocks.map((row, idx) => {
                           const logicDraft = logicDrafts[row.id] ?? row.core_logic ?? '';
                           const subThemeDraft = subThemeDrafts[row.id] ?? row.sub_theme ?? '';
                           const usExpanded = Boolean(expandedUsRowTags[row.id]);
                           const hasUsTags = Boolean(
                             row.relevance || row.character || row.recognition,
                           );
+                          const code6 =
+                            selectedTheme.market === 'ashare'
+                              ? normalizeAshareCode6(row.symbol)
+                              : '';
+                          const lq = code6 ? liveQuotes[code6] : undefined;
+                          const autoConcepts = code6 ? conceptsMap[code6] : undefined;
+                          const chgVal = lq?.changePct;
+                          const chgClass =
+                            chgVal == null || chgVal === 0
+                              ? 'text-ink-secondary'
+                              : chgVal > 0
+                                ? colorScheme === 'cn'
+                                  ? 'text-crimson'
+                                  : 'text-emerald'
+                                : colorScheme === 'cn'
+                                  ? 'text-emerald'
+                                  : 'text-crimson';
+
+                          const buildKlineList = (): StockRow[] =>
+                            displayedStocks.map((s) => {
+                              const sCode6 =
+                                selectedTheme.market === 'ashare'
+                                  ? normalizeAshareCode6(s.symbol)
+                                  : '';
+                              const sQuote = sCode6 ? liveQuotes[sCode6] : undefined;
+                              return {
+                                code: s.symbol,
+                                symbol: s.symbol,
+                                name: s.name,
+                                close: sQuote ? sQuote.price : Number.NaN,
+                                change_pct: sQuote ? sQuote.changePct : Number.NaN,
+                                core_themes: sCode6 ? conceptsMap[sCode6] : undefined,
+                                user_themes: [
+                                  selectedTheme.name,
+                                  ...s.other_themes.map((ot) => ot.name),
+                                ],
+                                pattern_tag: '',
+                                appearance_30d: s.appearance_30d,
+                              };
+                            });
 
                           return (
                             <tr
@@ -1246,15 +1503,7 @@ export const ThemeReviewWorkspace: React.FC<ThemeReviewWorkspaceProps> = ({
                                   type="button"
                                   onClick={() => {
                                     if (!onOpenKline) return;
-                                    const list: StockRow[] = stocks.map((s) => ({
-                                      code: s.symbol,
-                                      symbol: s.symbol,
-                                      name: s.name,
-                                      close: Number.NaN,
-                                      change_pct: Number.NaN,
-                                      pattern_tag: '',
-                                      appearance_30d: s.appearance_30d,
-                                    }));
+                                    const list = buildKlineList();
                                     onOpenKline(list[idx], row.market, list, idx);
                                   }}
                                   className={`text-left group ${onOpenKline ? 'cursor-pointer' : 'cursor-default'}`}
@@ -1283,6 +1532,32 @@ export const ThemeReviewWorkspace: React.FC<ThemeReviewWorkspaceProps> = ({
                                   </div>
                                 )}
                               </td>
+
+                              {selectedTheme.market === 'ashare' && (
+                                <>
+                                  <td className="py-3 px-3.5">
+                                    <StockThemeCell
+                                      row={{
+                                        core_themes: autoConcepts,
+                                        user_themes: row.other_themes.map((ot) => ot.name),
+                                      }}
+                                    />
+                                  </td>
+                                  <td className="py-3 px-3.5 text-right font-mono tabular-nums font-semibold text-ink whitespace-nowrap">
+                                    {lq ? lq.price.toFixed(2) : '—'}
+                                  </td>
+                                  <td
+                                    className={`py-3 px-3.5 text-right font-mono tabular-nums font-semibold whitespace-nowrap ${chgClass}`}
+                                  >
+                                    {lq != null
+                                      ? `${lq.changePct > 0 ? '+' : ''}${lq.changePct.toFixed(2)}%`
+                                      : '—'}
+                                  </td>
+                                  <td className="py-3 px-3.5 text-right font-mono tabular-nums text-ink-secondary whitespace-nowrap">
+                                    {lq ? formatAmountYuanShort(lq.amountYuan) : '—'}
+                                  </td>
+                                </>
+                              )}
 
                               <td className="py-3 px-3.5 text-right whitespace-nowrap">
                                 <AppearanceBadge
@@ -1503,15 +1778,7 @@ export const ThemeReviewWorkspace: React.FC<ThemeReviewWorkspaceProps> = ({
                                     <button
                                       type="button"
                                       onClick={() => {
-                                        const list: StockRow[] = stocks.map((s) => ({
-                                          code: s.symbol,
-                                          symbol: s.symbol,
-                                          name: s.name,
-                                          close: Number.NaN,
-                                          change_pct: Number.NaN,
-                                          pattern_tag: '',
-                                          appearance_30d: s.appearance_30d,
-                                        }));
+                                        const list = buildKlineList();
                                         onOpenKline(list[idx], row.market, list, idx);
                                       }}
                                       title="查看交互式 K 线"
