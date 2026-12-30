@@ -138,6 +138,10 @@ export const ThemeReviewWorkspace: React.FC<ThemeReviewWorkspaceProps> = ({
   // A-share core concepts + live trading quotes
   const [conceptsMap, setConceptsMap] = useState<Record<string, string[]>>({});
   const conceptsLoadingRef = useRef<Set<string>>(new Set());
+  const conceptsMapRef = useRef<Record<string, string[]>>(conceptsMap);
+  conceptsMapRef.current = conceptsMap;
+  const stocksRef = useRef<ThemeStockItem[]>(stocks);
+  stocksRef.current = stocks;
   const [liveQuotes, setLiveQuotes] = useState<Record<string, LiveQuote>>({});
   const [liveLoading, setLiveLoading] = useState(false);
   const [liveError, setLiveError] = useState<string | null>(null);
@@ -264,16 +268,22 @@ export const ThemeReviewWorkspace: React.FC<ThemeReviewWorkspaceProps> = ({
     });
   }, [market, stocks, searchFilter, conceptsMap]);
 
+  const stocksKey = useMemo(() => {
+    if (stocks.length === 0) return '';
+    return Array.from(
+      new Set(stocks.map((s) => normalizeAshareCode6(s.symbol)).filter(Boolean)),
+    )
+      .sort()
+      .join(',');
+  }, [stocks]);
+
   // Fetch core concepts for newly visible A-share theme stocks.
   useEffect(() => {
-    if (market !== 'ashare' || stocks.length === 0) return;
+    if (market !== 'ashare' || !stocksKey) return;
     const missingCodes: string[] = [];
-    const seen = new Set<string>();
-    for (const s of stocks) {
-      const code6 = normalizeAshareCode6(s.symbol);
-      if (!code6 || seen.has(code6)) continue;
-      seen.add(code6);
-      if (conceptsMap[code6] === undefined && !conceptsLoadingRef.current.has(code6)) {
+    for (const code6 of stocksKey.split(',')) {
+      if (!code6) continue;
+      if (conceptsMapRef.current[code6] === undefined && !conceptsLoadingRef.current.has(code6)) {
         missingCodes.push(code6);
       }
     }
@@ -301,11 +311,12 @@ export const ThemeReviewWorkspace: React.FC<ThemeReviewWorkspaceProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [market, stocks, conceptsMap]);
+  }, [market, stocksKey]);
 
   const handleRefreshLiveQuotes = useCallback(
     async (opts?: { skipIfInFlight?: boolean }) => {
-      if (selectedTheme?.market !== 'ashare' || stocks.length === 0) return;
+      const curStocks = stocksRef.current;
+      if (selectedTheme?.market !== 'ashare' || curStocks.length === 0) return;
       if (opts?.skipIfInFlight && liveReqRef.current.inFlight) return;
 
       liveReqRef.current.controller?.abort();
@@ -316,7 +327,7 @@ export const ThemeReviewWorkspace: React.FC<ThemeReviewWorkspaceProps> = ({
       setLiveError(null);
 
       try {
-        const queryItems = stocks.map((s) => {
+        const queryItems = curStocks.map((s) => {
           const code6 = normalizeAshareCode6(s.symbol);
           return { code: code6, tx_symbol: toAshareTxSymbol(code6) };
         });
@@ -343,7 +354,7 @@ export const ThemeReviewWorkspace: React.FC<ThemeReviewWorkspaceProps> = ({
         }
       }
     },
-    [selectedTheme?.market, stocks],
+    [selectedTheme?.market],
   );
 
   useEffect(() => {
@@ -353,24 +364,25 @@ export const ThemeReviewWorkspace: React.FC<ThemeReviewWorkspaceProps> = ({
     setLiveError(null);
     setLiveUpdatedAt(null);
     setLiveSource(null);
-    if (selectedTheme?.market === 'ashare' && stocks.length > 0) {
+    if (selectedTheme?.market === 'ashare' && stocksKey) {
       void handleRefreshLiveQuotes();
     }
     return () => {
       liveReqRef.current.controller?.abort();
       liveReqRef.current.inFlight = false;
     };
-  }, [selectedThemeId, selectedTheme?.market, stocks, handleRefreshLiveQuotes]);
+  }, [selectedThemeId, selectedTheme?.market, stocksKey, handleRefreshLiveQuotes]);
 
   useEffect(() => {
-    if (refreshIntervalSec <= 0 || selectedTheme?.market !== 'ashare' || stocks.length === 0) {
+    if (refreshIntervalSec <= 0 || selectedTheme?.market !== 'ashare' || !stocksKey) {
       return;
     }
     const timer = window.setInterval(() => {
+      if (document.hidden) return;
       void handleRefreshLiveQuotes({ skipIfInFlight: true });
     }, refreshIntervalSec * 1000);
     return () => window.clearInterval(timer);
-  }, [refreshIntervalSec, selectedTheme?.market, stocks.length, handleRefreshLiveQuotes]);
+  }, [refreshIntervalSec, selectedTheme?.market, stocksKey, handleRefreshLiveQuotes]);
 
   const handleCreateTheme = async (e: React.FormEvent) => {
     e.preventDefault();

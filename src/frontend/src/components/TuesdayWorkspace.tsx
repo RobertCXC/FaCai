@@ -563,7 +563,9 @@ export const TuesdayWorkspace: React.FC<TuesdayWorkspaceProps> = ({
 
   useEffect(() => {
     if (!detail) return;
-    setMatchedRows(detail.matched_pool || []);
+    const nextMatched = detail.matched_pool || [];
+    matchedRowsRef.current = nextMatched;
+    setMatchedRows(nextMatched);
     setWindow3Rows(detail.window3_pool || []);
     setWindow2Frozen(Boolean(detail.window2_frozen));
     setWindow3Frozen(Boolean(detail.window3_frozen));
@@ -581,6 +583,7 @@ export const TuesdayWorkspace: React.FC<TuesdayWorkspaceProps> = ({
       return;
     }
     const timer = window.setInterval(() => {
+      if (document.hidden) return;
       void handleRefreshTuesday({ skipIfInFlight: true });
     }, refreshIntervalSec * 1000);
     return () => window.clearInterval(timer);
@@ -590,6 +593,7 @@ export const TuesdayWorkspace: React.FC<TuesdayWorkspaceProps> = ({
   useEffect(() => {
     if (w2RefreshIntervalSec <= 0 || !detail || matchedRows.length === 0) return;
     const timer = window.setInterval(() => {
+      if (document.hidden) return;
       void handleRefreshW2LiveQuotes({ skipIfInFlight: true });
     }, w2RefreshIntervalSec * 1000);
     return () => window.clearInterval(timer);

@@ -621,7 +621,12 @@ export const App: React.FC = () => {
                 </button>
                 <button
                   type="button"
-                  onClick={() => setActiveTab('wednesday')}
+                  onClick={() => {
+                    setActiveTab('wednesday');
+                    if (wednesdayDetail?.id) {
+                      void loadWednesdayRunDetail(wednesdayDetail.id);
+                    }
+                  }}
                   className={`h-full inline-flex items-center gap-1.5 px-3 text-xs transition-colors border-b-2 cursor-pointer ${
                     activeTab === 'wednesday'
                       ? 'border-brand text-brand font-semibold'
@@ -1052,6 +1057,8 @@ export const App: React.FC = () => {
           onAdded={() => {
             if (activeTab === 'tuesday' && tuesdayDetail?.id) {
               void loadTuesdayRunDetail(tuesdayDetail.id);
+            } else if (activeTab === 'wednesday' && wednesdayDetail?.id) {
+              void loadWednesdayRunDetail(wednesdayDetail.id);
             } else if (batchDetail?.id) {
               void loadBatchDetail(batchDetail.id, batchActiveTab);
             } else if (runDetail?.id) {

@@ -1128,10 +1128,16 @@ export const WednesdayWorkspace: React.FC<WednesdayWorkspaceProps> = ({
 
   useEffect(() => {
     if (!detail) return;
+    const nextTue = detail.tuesday_pool || [];
+    const nextWed = detail.wednesday_pool || [];
+    const nextOverlap = detail.overlap_pool || [];
+    tuesdayRowsRef.current = nextTue;
+    wednesdayRowsRef.current = nextWed;
+    overlapRowsRef.current = nextOverlap;
     setCandidateRows(detail.candidate_pool || []);
-    setTuesdayRows(detail.tuesday_pool || []);
-    setWednesdayRows(detail.wednesday_pool || []);
-    setOverlapRows(detail.overlap_pool || []);
+    setTuesdayRows(nextTue);
+    setWednesdayRows(nextWed);
+    setOverlapRows(nextOverlap);
     setWindow2Frozen(Boolean(detail.window2_frozen));
     setWindow3Frozen(Boolean(detail.window3_frozen));
   }, [
@@ -1155,6 +1161,7 @@ export const WednesdayWorkspace: React.FC<WednesdayWorkspaceProps> = ({
       return;
     }
     const timer = window.setInterval(() => {
+      if (document.hidden) return;
       void handleRefreshWednesday({ skipIfInFlight: true });
     }, refreshIntervalSec * 1000);
     return () => window.clearInterval(timer);
@@ -1165,6 +1172,7 @@ export const WednesdayWorkspace: React.FC<WednesdayWorkspaceProps> = ({
   useEffect(() => {
     if (liveRefreshIntervalSec <= 0 || !detail || isStatic || !hasLivePoolRows) return;
     const timer = window.setInterval(() => {
+      if (document.hidden) return;
       void handleRefreshWedLiveQuotes({ skipIfInFlight: true });
     }, liveRefreshIntervalSec * 1000);
     return () => window.clearInterval(timer);
