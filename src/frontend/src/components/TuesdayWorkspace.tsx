@@ -113,26 +113,32 @@ function resolveWindow2LiveQuote(
   row: TuesdayMatchedRow,
   liveQuote: LiveQuote | undefined,
   marketState: TuesdayMarketState | null,
-): { price: number | null; changePct: number | null } {
+): { price: number | null; changePct: number | null; amountYuan: number | null } {
   if (liveQuote && Number.isFinite(liveQuote.price) && liveQuote.price > 0) {
     return {
       price: liveQuote.price,
       changePct: Number.isFinite(liveQuote.changePct) ? liveQuote.changePct : null,
+      amountYuan:
+        Number.isFinite(liveQuote.amountYuan) && liveQuote.amountYuan >= 0
+          ? liveQuote.amountYuan
+          : null,
     };
   }
   if (marketState === 'wed_trading' && row.wed_price != null && row.wed_price > 0) {
     return {
       price: row.wed_price,
       changePct: row.wed_change_pct ?? null,
+      amountYuan: row.wed_amount != null && row.wed_amount >= 0 ? row.wed_amount : null,
     };
   }
   if (marketState === 'trading' && row.tue_price > 0) {
     return {
       price: row.tue_price,
       changePct: row.tue_change_pct ?? null,
+      amountYuan: row.tue_cum_amount >= 0 ? row.tue_cum_amount : null,
     };
   }
-  return { price: null, changePct: null };
+  return { price: null, changePct: null, amountYuan: null };
 }
 
 function toStockRowFromCandidate(r: TuesdayCandidateRow): StockRow {
@@ -208,6 +214,7 @@ type MatchedSortKey =
   | 'taxonomy'
   | 'live_price'
   | 'live_change_pct'
+  | 'live_amount'
   | 'tue_vs_mon_full_ratio'
   | 'diff_amount'
   | 'tue_cum_amount'
@@ -741,11 +748,25 @@ export const TuesdayWorkspace: React.FC<TuesdayWorkspaceProps> = ({
         if (cmp !== 0) return cmp;
         return (b.tue_vs_mon_full_ratio ?? 0) - (a.tue_vs_mon_full_ratio ?? 0);
       }
-      if (matchedSortKey === 'live_price' || matchedSortKey === 'live_change_pct') {
+      if (
+        matchedSortKey === 'live_price' ||
+        matchedSortKey === 'live_change_pct' ||
+        matchedSortKey === 'live_amount'
+      ) {
         const la = resolveWindow2LiveQuote(a, w2LiveQuotes[a.code], marketState);
         const lb = resolveWindow2LiveQuote(b, w2LiveQuotes[b.code], marketState);
-        const va = matchedSortKey === 'live_price' ? la.price : la.changePct;
-        const vb = matchedSortKey === 'live_price' ? lb.price : lb.changePct;
+        const va =
+          matchedSortKey === 'live_price'
+            ? la.price
+            : matchedSortKey === 'live_change_pct'
+              ? la.changePct
+              : la.amountYuan;
+        const vb =
+          matchedSortKey === 'live_price'
+            ? lb.price
+            : matchedSortKey === 'live_change_pct'
+              ? lb.changePct
+              : lb.amountYuan;
         if (va == null && vb == null) return 0;
         if (va == null) return 1;
         if (vb == null) return -1;
@@ -1772,6 +1793,31 @@ export const TuesdayWorkspace: React.FC<TuesdayWorkspaceProps> = ({
                         <th
                           scope="col"
                           aria-sort={
+                            matchedSortKey === 'live_amount'
+                              ? matchedSortAsc
+                                ? 'ascending'
+                                : 'descending'
+                              : undefined
+                          }
+                          className="py-2 px-2.5 font-medium text-right text-brand whitespace-nowrap"
+                        >
+                          <button
+                            type="button"
+                            aria-description="Sortable"
+                            onClick={() => handleMatchedSort('live_amount')}
+                            className="inline-flex items-center justify-end min-h-[24px] hover:text-ink focus-visible:outline-2 focus-visible:outline-brand rounded cursor-pointer"
+                          >
+                            实时成交额
+                            {matchedSortKey === 'live_amount' && (
+                              <span aria-hidden="true" className="ml-0.5">
+                                {matchedSortAsc ? '↑' : '↓'}
+                              </span>
+                            )}
+                          </button>
+                        </th>
+                        <th
+                          scope="col"
+                          aria-sort={
                             matchedSortKey === 'tue_price'
                               ? matchedSortAsc
                                 ? 'ascending'
@@ -2078,6 +2124,9 @@ export const TuesdayWorkspace: React.FC<TuesdayWorkspaceProps> = ({
                               )}`}
                             >
                               {formatPct(live.changePct)}
+                            </td>
+                            <td className="py-2 px-2.5 text-right tabular-nums font-semibold text-ink bg-brand/5">
+                              {formatAmountYuan(live.amountYuan)}
                             </td>
                             <td className="py-2 px-2.5 text-right tabular-nums font-medium text-ink">
                               {row.tue_price.toFixed(2)}
