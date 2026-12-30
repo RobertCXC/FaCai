@@ -19,6 +19,7 @@ import {
 } from 'lucide-react';
 import { api, downloadExportFile } from '../api/client';
 import { PATTERN_BADGE_CLASSES } from '../styles/tokens';
+import { getMoveDirectionColors } from '../utils/colorScheme';
 import { downloadBatchCodes, downloadBatchCsv } from '../utils/staticExport';
 import { AppearanceBadge } from './AppearanceBadge';
 import { StockThemeCell, compareStockTaxonomy, matchesStockTaxonomy } from './StockThemeCell';
@@ -114,8 +115,7 @@ export const BatchDashboard: React.FC<BatchDashboardProps> = ({
   }, [batch.id]);
 
   const isAshare = batch.market === 'ashare';
-  const upColor = colorScheme === 'cn' ? 'text-crimson' : 'text-emerald';
-  const downColor = colorScheme === 'cn' ? 'text-emerald' : 'text-crimson';
+  const { upText: upColor, downText: downColor } = getMoveDirectionColors(colorScheme);
 
   const activeChildRun = useMemo(() => {
     if (activeTab === 'resonance') return null;

@@ -9,6 +9,7 @@ import {
 } from 'lucide-react';
 import { api } from '../api/client';
 import { PATTERN_BADGE_CLASSES } from '../styles/tokens';
+import { getMoveDirectionColors } from '../utils/colorScheme';
 import {
   FALLBACK_STRATEGIES,
   getStrategyShortName,
@@ -79,8 +80,7 @@ export const AppearanceHistoryModal: React.FC<AppearanceHistoryModalProps> = ({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [onClose]);
 
-  const upText = colorScheme === 'cn' ? 'text-crimson' : 'text-emerald';
-  const downText = colorScheme === 'cn' ? 'text-emerald' : 'text-crimson';
+  const { upText, downText } = getMoveDirectionColors(colorScheme);
   const isAshare = market === 'ashare';
   const summary = data?.summary;
 

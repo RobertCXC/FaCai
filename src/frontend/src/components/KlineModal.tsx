@@ -19,6 +19,7 @@ import {
   UI_TOKENS,
   WEEKLY_KLINE_MA_CONFIG,
 } from '../styles/tokens';
+import { getMoveDirectionColors } from '../utils/colorScheme';
 import type {
   AppearanceStats,
   ColorScheme,
@@ -356,8 +357,7 @@ export const KlineModal: React.FC<KlineModalProps> = ({
   useEffect(() => {
     if (!data || !chartContainerRef.current) return;
 
-    const upHex = colorScheme === 'cn' ? UI_TOKENS.crimson : UI_TOKENS.emerald;
-    const downHex = colorScheme === 'cn' ? UI_TOKENS.emerald : UI_TOKENS.crimson;
+    const { upHex, downHex } = getMoveDirectionColors(colorScheme);
 
     const chart = createChart(chartContainerRef.current, {
       layout: {
@@ -514,8 +514,7 @@ export const KlineModal: React.FC<KlineModalProps> = ({
   const hasChangePct =
     typeof stock.change_pct === 'number' && Number.isFinite(stock.change_pct);
   const chg = hasChangePct ? Number(stock.change_pct) : 0;
-  const upText = colorScheme === 'cn' ? 'text-crimson' : 'text-emerald';
-  const downText = colorScheme === 'cn' ? 'text-emerald' : 'text-crimson';
+  const { upText, downText } = getMoveDirectionColors(colorScheme);
   const chgClass = chg > 0 ? upText : chg < 0 ? downText : 'text-ink-secondary';
   const badgeClass =
     PATTERN_BADGE_CLASSES[stock.pattern_tag] || 'bg-subtle text-ink-secondary';

@@ -25,7 +25,15 @@ import {
   X,
 } from 'lucide-react';
 import { api, openExternalURL } from '../api/client';
+import {
+  CHARACTER_BADGE_CLASSES,
+  RECOGNITION_BADGE_CLASSES,
+  RELEVANCE_BADGE_CLASSES,
+} from '../styles/tokens';
+import { getPriceChangeTextClass } from '../utils/colorScheme';
+import { formatAmountYuanShort, formatDateTime, formatPct } from '../utils/format';
 import { fetchLiveQuotes, type LiveQuote } from '../utils/liveQuotes';
+import { normalizeAshareCode6, toAshareTxSymbol } from '../utils/stockCode';
 import { AppearanceBadge } from './AppearanceBadge';
 import { StockThemeCell } from './StockThemeCell';
 import { ThemeImportModal } from './ThemeImportModal';
@@ -63,59 +71,6 @@ interface ThemeReviewWorkspaceProps {
     index: number,
   ) => void;
 }
-
-function normalizeAshareCode6(symbol: string): string {
-  const s = symbol.trim().toUpperCase();
-  const m = s.match(/(\d{6})/);
-  return m ? m[1] : s.split('.')[0];
-}
-
-function toAshareTxSymbol(code6: string): string {
-  if (code6.startsWith('6') || code6.startsWith('5')) return `sh${code6}`;
-  if (code6.startsWith('8') || code6.startsWith('4') || code6.startsWith('9')) return `bj${code6}`;
-  return `sz${code6}`;
-}
-
-function formatAmountYuanShort(amountYuan: number | null | undefined): string {
-  if (amountYuan == null || !Number.isFinite(amountYuan) || amountYuan <= 0) return '—';
-  if (amountYuan >= 1e8) return `${(amountYuan / 1e8).toFixed(2)}亿`;
-  if (amountYuan >= 1e4) return `${Math.round(amountYuan / 1e4).toLocaleString()}万`;
-  return `${Math.round(amountYuan).toLocaleString()}元`;
-}
-
-function formatDateTime(iso: string): string {
-  try {
-    const d = new Date(iso);
-    if (Number.isNaN(d.getTime())) return iso.slice(0, 16);
-    const yyyy = d.getFullYear();
-    const mm = String(d.getMonth() + 1).padStart(2, '0');
-    const dd = String(d.getDate()).padStart(2, '0');
-    const hh = String(d.getHours()).padStart(2, '0');
-    const mi = String(d.getMinutes()).padStart(2, '0');
-    return `${yyyy}-${mm}-${dd} ${hh}:${mi}`;
-  } catch {
-    return iso.slice(0, 16);
-  }
-}
-
-const RELEVANCE_STYLE: Record<RelevanceType, string> = {
-  核心正宗: 'bg-[#FEF2F2] text-[#B91C1C] font-semibold',
-  产业链受益: 'bg-subtle text-ink font-medium',
-  纯情绪蹭概念: 'bg-surface border border-hairline text-ink-muted',
-};
-
-const CHARACTER_STYLE: Record<CharacterType, string> = {
-  连板妖股: 'bg-[#FFFBEB] text-[#B45309] font-semibold',
-  趋势中军: 'bg-subtle text-ink font-medium',
-  '20cm弹性': 'bg-[#ECFDF5] text-[#047857] font-medium',
-  跟风老庄: 'bg-surface border border-hairline text-ink-muted',
-};
-
-const RECOGNITION_STYLE: Record<RecognitionType, string> = {
-  老龙头: 'bg-[#FFFBEB] text-[#B45309] font-semibold',
-  核心前排: 'bg-[#ECFDF5] text-[#047857] font-medium',
-  补涨小弟: 'bg-surface border border-hairline text-ink-muted',
-};
 
 export const ThemeReviewWorkspace: React.FC<ThemeReviewWorkspaceProps> = ({
   initialTarget,
@@ -1454,17 +1409,7 @@ export const ThemeReviewWorkspace: React.FC<ThemeReviewWorkspaceProps> = ({
                               : '';
                           const lq = code6 ? liveQuotes[code6] : undefined;
                           const autoConcepts = code6 ? conceptsMap[code6] : undefined;
-                          const chgVal = lq?.changePct;
-                          const chgClass =
-                            chgVal == null || chgVal === 0
-                              ? 'text-ink-secondary'
-                              : chgVal > 0
-                                ? colorScheme === 'cn'
-                                  ? 'text-crimson'
-                                  : 'text-emerald'
-                                : colorScheme === 'cn'
-                                  ? 'text-emerald'
-                                  : 'text-crimson';
+                          const chgClass = getPriceChangeTextClass(lq?.changePct, colorScheme);
 
                           const buildKlineList = (): StockRow[] =>
                             displayedStocks.map((s) => {
@@ -1550,7 +1495,7 @@ export const ThemeReviewWorkspace: React.FC<ThemeReviewWorkspaceProps> = ({
                                     className={`py-3 px-3.5 text-right font-mono tabular-nums font-semibold whitespace-nowrap ${chgClass}`}
                                   >
                                     {lq != null
-                                      ? `${lq.changePct > 0 ? '+' : ''}${lq.changePct.toFixed(2)}%`
+                                      ? formatPct(lq.changePct, { empty: '—' })
                                       : '—'}
                                   </td>
                                   <td className="py-3 px-3.5 text-right font-mono tabular-nums text-ink-secondary whitespace-nowrap">
@@ -1617,7 +1562,7 @@ export const ThemeReviewWorkspace: React.FC<ThemeReviewWorkspaceProps> = ({
                                       }
                                       className={`rounded-full px-2.5 py-1 text-[11px] focus:outline-none cursor-pointer ${
                                         row.relevance
-                                          ? RELEVANCE_STYLE[row.relevance]
+                                          ? RELEVANCE_BADGE_CLASSES[row.relevance]
                                           : 'bg-subtle text-ink-muted'
                                       }`}
                                     >
@@ -1641,7 +1586,7 @@ export const ThemeReviewWorkspace: React.FC<ThemeReviewWorkspaceProps> = ({
                                       }
                                       className={`rounded-full px-2.5 py-1 text-[11px] focus:outline-none cursor-pointer ${
                                         row.character
-                                          ? CHARACTER_STYLE[row.character]
+                                          ? CHARACTER_BADGE_CLASSES[row.character]
                                           : 'bg-subtle text-ink-muted'
                                       }`}
                                     >
@@ -1665,7 +1610,7 @@ export const ThemeReviewWorkspace: React.FC<ThemeReviewWorkspaceProps> = ({
                                       }
                                       className={`rounded-full px-2.5 py-1 text-[11px] focus:outline-none cursor-pointer ${
                                         row.recognition
-                                          ? RECOGNITION_STYLE[row.recognition]
+                                          ? RECOGNITION_BADGE_CLASSES[row.recognition]
                                           : 'bg-subtle text-ink-muted'
                                       }`}
                                     >

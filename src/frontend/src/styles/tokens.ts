@@ -1,3 +1,9 @@
+import type {
+  CharacterType,
+  RecognitionType,
+  RelevanceType,
+} from '../types/screener';
+
 /**
  * Shared crisp Apple/Notion light-mode palette tokens for UI & chart libraries.
  * Primary accent is restrained charcoal #18181B; color is reserved for price moves
@@ -113,3 +119,22 @@ export const WEEKLY_KLINE_MA_CONFIG: {
   { key: 'ma40', label: 'WMA40', color: '#7C3AED', defaultOn: true },
   { key: 'ma50', label: 'WMA50', color: '#52525B', defaultOn: false },
 ];
+
+export const RELEVANCE_BADGE_CLASSES: Record<RelevanceType, string> = {
+  核心正宗: 'bg-[#FEF2F2] text-[#B91C1C] font-semibold',
+  产业链受益: 'bg-subtle text-ink font-medium',
+  纯情绪蹭概念: 'bg-surface border border-hairline text-ink-muted',
+};
+
+export const CHARACTER_BADGE_CLASSES: Record<CharacterType, string> = {
+  连板妖股: 'bg-[#FFFBEB] text-[#B45309] font-semibold',
+  趋势中军: 'bg-subtle text-ink font-medium',
+  '20cm弹性': 'bg-[#ECFDF5] text-[#047857] font-medium',
+  跟风老庄: 'bg-surface border border-hairline text-ink-muted',
+};
+
+export const RECOGNITION_BADGE_CLASSES: Record<RecognitionType, string> = {
+  老龙头: 'bg-[#FFFBEB] text-[#B45309] font-semibold',
+  核心前排: 'bg-[#ECFDF5] text-[#047857] font-medium',
+  补涨小弟: 'bg-surface border border-hairline text-ink-muted',
+};

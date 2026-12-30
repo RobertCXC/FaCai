@@ -15,6 +15,7 @@ import {
   type RunSummary,
   type StrategyInfo,
 } from '../types/screener';
+import { formatShortTime } from '../utils/format';
 
 export type HistorySelection =
   | { kind: 'batch'; id: number }
@@ -34,20 +35,6 @@ interface HistorySidebarProps {
 type HistoryEntry =
   | { kind: 'batch'; created_at: string; id: number; batch: BatchSummary }
   | { kind: 'run'; created_at: string; id: number; run: RunSummary };
-
-function formatShortTime(iso: string): string {
-  try {
-    const d = new Date(iso);
-    if (Number.isNaN(d.getTime())) return iso.slice(0, 16);
-    const mm = String(d.getMonth() + 1).padStart(2, '0');
-    const dd = String(d.getDate()).padStart(2, '0');
-    const hh = String(d.getHours()).padStart(2, '0');
-    const mi = String(d.getMinutes()).padStart(2, '0');
-    return `${mm}-${dd} ${hh}:${mi}`;
-  } catch {
-    return iso.slice(0, 16);
-  }
-}
 
 export const HistorySidebar: React.FC<HistorySidebarProps> = ({
   batches,

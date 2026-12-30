@@ -13,10 +13,12 @@ import {
   ZoomOut,
 } from 'lucide-react';
 import { openExternalURL } from '../api/client';
+import {
+  CHARACTER_BADGE_CLASSES,
+  RECOGNITION_BADGE_CLASSES,
+  RELEVANCE_BADGE_CLASSES,
+} from '../styles/tokens';
 import type {
-  CharacterType,
-  RecognitionType,
-  RelevanceType,
   Theme,
   ThemeStockItem,
 } from '../types/screener';
@@ -36,25 +38,6 @@ const ZOOM_STEP = 0.1;
 function clampZoom(value: number): number {
   return Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, Math.round(value * 100) / 100));
 }
-
-const RELEVANCE_PILL: Record<RelevanceType, string> = {
-  核心正宗: 'bg-[#FEF2F2] text-[#B91C1C]',
-  产业链受益: 'bg-subtle text-ink-secondary',
-  纯情绪蹭概念: 'bg-surface border border-hairline text-ink-muted',
-};
-
-const CHARACTER_PILL: Record<CharacterType, string> = {
-  连板妖股: 'bg-[#FFFBEB] text-[#B45309]',
-  趋势中军: 'bg-subtle text-ink-secondary',
-  '20cm弹性': 'bg-[#ECFDF5] text-[#047857]',
-  跟风老庄: 'bg-surface border border-hairline text-ink-muted',
-};
-
-const RECOGNITION_PILL: Record<RecognitionType, string> = {
-  老龙头: 'bg-[#FFFBEB] text-[#B45309]',
-  核心前排: 'bg-[#ECFDF5] text-[#047857]',
-  补涨小弟: 'bg-surface border border-hairline text-ink-muted',
-};
 
 export const ThemeMindMap: React.FC<ThemeMindMapProps> = ({
   theme,
@@ -221,17 +204,17 @@ export const ThemeMindMap: React.FC<ThemeMindMapProps> = ({
       {(row.relevance || row.character || row.recognition) && (
         <div className="flex flex-wrap gap-1 mt-1.5">
           {row.relevance && (
-            <span className={`text-[10px] font-medium px-1.5 py-0.5 rounded-full ${RELEVANCE_PILL[row.relevance]}`}>
+            <span className={`text-[10px] font-medium px-1.5 py-0.5 rounded-full ${RELEVANCE_BADGE_CLASSES[row.relevance]}`}>
               {row.relevance}
             </span>
           )}
           {row.character && (
-            <span className={`text-[10px] font-medium px-1.5 py-0.5 rounded-full ${CHARACTER_PILL[row.character]}`}>
+            <span className={`text-[10px] font-medium px-1.5 py-0.5 rounded-full ${CHARACTER_BADGE_CLASSES[row.character]}`}>
               {row.character}
             </span>
           )}
           {row.recognition && (
-            <span className={`text-[10px] font-medium px-1.5 py-0.5 rounded-full ${RECOGNITION_PILL[row.recognition]}`}>
+            <span className={`text-[10px] font-medium px-1.5 py-0.5 rounded-full ${RECOGNITION_BADGE_CLASSES[row.recognition]}`}>
               {row.recognition}
             </span>
           )}

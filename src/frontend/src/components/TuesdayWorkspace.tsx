@@ -17,7 +17,10 @@ import {
   TrendingUp,
 } from 'lucide-react';
 import { api, downloadExportFile } from '../api/client';
+import { getPriceChangeTextClass } from '../utils/colorScheme';
+import { formatAmountYuan, formatPct, formatSignedAmountYuan } from '../utils/format';
 import { fetchLiveQuotes, type LiveQuote } from '../utils/liveQuotes';
+import { toAshareTxSymbol } from '../utils/stockCode';
 import {
   StockThemeCell,
   compareStockTaxonomy,
@@ -67,46 +70,6 @@ function parseTuesdayTopN(raw: string): { value: number | null; error: string | 
     };
   }
   return { value: num, error: null };
-}
-
-function formatAmountYuan(amountYuan: number | null | undefined): string {
-  if (amountYuan == null || Number.isNaN(amountYuan)) return '-';
-  if (amountYuan >= 1e8) {
-    return `${(amountYuan / 1e8).toFixed(2)} 亿`;
-  }
-  if (amountYuan >= 1e4) {
-    return `${Math.round(amountYuan / 1e4).toLocaleString()} 万`;
-  }
-  return `${Math.round(amountYuan).toLocaleString()} 元`;
-}
-
-function formatSignedAmountYuan(amountYuan: number | null | undefined): string {
-  if (amountYuan == null || Number.isNaN(amountYuan)) return '-';
-  const sign = amountYuan > 0 ? '+' : '';
-  return `${sign}${formatAmountYuan(amountYuan)}`;
-}
-
-function formatPct(val: number | null | undefined): string {
-  if (val == null || Number.isNaN(val)) return '-';
-  const sign = val > 0 ? '+' : '';
-  return `${sign}${val.toFixed(2)}%`;
-}
-
-function pctColorClass(val: number | null | undefined, colorScheme: ColorScheme): string {
-  if (val == null || val === 0) return 'text-ink-secondary';
-  const up = val > 0;
-  if (colorScheme === 'cn') {
-    return up ? 'text-crimson' : 'text-emerald';
-  }
-  return up ? 'text-emerald' : 'text-crimson';
-}
-
-function toAshareTxSymbol(code: string): string {
-  const c = code.trim();
-  if (!c) return '';
-  if (c.startsWith('sh') || c.startsWith('sz') || c.startsWith('bj')) return c;
-  if (c.startsWith('6') || c.startsWith('5') || c.startsWith('9')) return `sh${c}`;
-  return `sz${c}`;
 }
 
 function resolveWindow2LiveQuote(
@@ -1489,7 +1452,7 @@ export const TuesdayWorkspace: React.FC<TuesdayWorkspaceProps> = ({
                               {row.wed_price != null ? row.wed_price.toFixed(2) : '-'}
                             </td>
                             <td
-                              className={`py-2 px-2.5 text-right tabular-nums font-semibold bg-brand/5 ${pctColorClass(
+                              className={`py-2 px-2.5 text-right tabular-nums font-semibold bg-brand/5 ${getPriceChangeTextClass(
                                 row.wed_change_pct,
                                 colorScheme,
                               )}`}
@@ -2118,7 +2081,7 @@ export const TuesdayWorkspace: React.FC<TuesdayWorkspaceProps> = ({
                               {live.price != null ? live.price.toFixed(2) : '-'}
                             </td>
                             <td
-                              className={`py-2 px-2.5 text-right tabular-nums font-semibold bg-brand/5 ${pctColorClass(
+                              className={`py-2 px-2.5 text-right tabular-nums font-semibold bg-brand/5 ${getPriceChangeTextClass(
                                 live.changePct,
                                 colorScheme,
                               )}`}
@@ -2132,7 +2095,7 @@ export const TuesdayWorkspace: React.FC<TuesdayWorkspaceProps> = ({
                               {row.tue_price.toFixed(2)}
                             </td>
                             <td
-                              className={`py-2 px-2.5 text-right tabular-nums font-medium ${pctColorClass(
+                              className={`py-2 px-2.5 text-right tabular-nums font-medium ${getPriceChangeTextClass(
                                 row.tue_change_pct,
                                 colorScheme,
                               )}`}
@@ -2430,7 +2393,7 @@ export const TuesdayWorkspace: React.FC<TuesdayWorkspaceProps> = ({
                                   {row.mon_close.toFixed(2)}
                                 </td>
                                 <td
-                                  className={`py-2 px-2.5 text-right tabular-nums font-medium ${pctColorClass(
+                                  className={`py-2 px-2.5 text-right tabular-nums font-medium ${getPriceChangeTextClass(
                                     row.mon_change_pct,
                                     colorScheme,
                                   )}`}

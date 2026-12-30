@@ -13,6 +13,9 @@ import type {
   StockAppearanceHistoryResponse,
   StockRow,
 } from '../types/screener';
+import { normalizeSymbolForMarket, toAshareTxSymbol } from './stockCode';
+
+export { normalizeSymbolForMarket };
 
 export interface StaticManifest {
   updated_at: string;
@@ -312,22 +315,12 @@ export function downloadBatchCodes(
   );
 }
 
-export function normalizeSymbolForMarket(raw: string, market: MarketType): string {
-  const clean = raw.trim().toUpperCase();
-  if (!clean) return '';
-  if (market === 'ashare') {
-    const code = clean.includes('.') ? clean.split('.')[0] : clean;
-    return /^\d{6}$/.test(code) ? code : clean;
-  }
-  return clean.replace(/\.US$/, '');
-}
-
 export function buildExternalKlineUrl(market: MarketType, stock: StockRow): string {
   const raw = String(stock.code || stock.symbol || '').trim();
   if (market === 'ashare') {
-    const code = raw.split('.')[0].trim();
-    const prefix = code.startsWith('6') || code.startsWith('9') ? 'sh' : 'sz';
-    return `https://quote.eastmoney.com/${prefix}${code}.html`;
+    const tx = toAshareTxSymbol(raw);
+    const urlSym = tx || `sz${raw.split('.')[0].trim()}`;
+    return `https://quote.eastmoney.com/${urlSym}.html`;
   }
   const ticker = raw.replace(/\.US$/i, '').toUpperCase();
   const exchange = String(stock.exchange || '').toUpperCase();

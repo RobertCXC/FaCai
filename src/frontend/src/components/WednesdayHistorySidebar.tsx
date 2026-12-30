@@ -8,26 +8,13 @@ import {
   Trash2,
 } from 'lucide-react';
 import type { WednesdayRunSummary } from '../types/screener';
+import { formatShortTime } from '../utils/format';
 
 interface WednesdayHistorySidebarProps {
   runs: WednesdayRunSummary[];
   selectedId: number | null;
   onSelectRun: (runId: number) => void;
   onDeleteRun: (runId: number) => void;
-}
-
-function formatShortTime(iso: string): string {
-  try {
-    const d = new Date(iso);
-    if (Number.isNaN(d.getTime())) return iso.slice(0, 16);
-    const mm = String(d.getMonth() + 1).padStart(2, '0');
-    const dd = String(d.getDate()).padStart(2, '0');
-    const hh = String(d.getHours()).padStart(2, '0');
-    const mi = String(d.getMinutes()).padStart(2, '0');
-    return `${mm}-${dd} ${hh}:${mi}`;
-  } catch {
-    return iso.slice(0, 16);
-  }
 }
 
 export const WednesdayHistorySidebar: React.FC<WednesdayHistorySidebarProps> = ({

@@ -22,6 +22,7 @@ import {
   type StockRow,
   type StrategyInfo,
 } from './types/screener';
+import { formatCstDateTime } from './utils/format';
 import {
   buildExternalKlineUrl,
   buildKlineResponseFromStatic,
@@ -35,27 +36,6 @@ import {
 } from './utils/staticExport';
 
 const REPO_URL = 'https://github.com/RobertCXC/givemimoney';
-
-function formatCstTime(iso?: string | null): string {
-  if (!iso) return '—';
-  try {
-    const d = new Date(iso);
-    if (Number.isNaN(d.getTime())) return iso.slice(0, 16).replace('T', ' ');
-    return new Intl.DateTimeFormat('zh-CN', {
-      timeZone: 'Asia/Shanghai',
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-      hour: '2-digit',
-      minute: '2-digit',
-      hour12: false,
-    })
-      .format(d)
-      .replace(/\//g, '-');
-  } catch {
-    return iso.slice(0, 16).replace('T', ' ');
-  }
-}
 
 async function fetchJson<T>(url: string): Promise<T> {
   const resp = await fetch(url, { cache: 'no-cache' });
@@ -534,7 +514,7 @@ export const PagesApp: React.FC = () => {
                   {activeSummary && (
                     <span className="inline-flex items-center gap-1">
                       <Clock className="w-3 h-3" />
-                      更新：{formatCstTime(activeSummary.created_at)}
+                      更新：{formatCstDateTime(activeSummary.created_at)}
                     </span>
                   )}
                   <a
