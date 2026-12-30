@@ -570,7 +570,7 @@ export const PagesApp: React.FC = () => {
 
       {/* Footer */}
       <footer className="border-t border-hairline bg-surface/70 px-4 py-3 text-center text-[11px] text-ink-muted">
-        本页面展示的所有选股结果、形态标签、评分与参考止损价，仅用于个人行情复盘与学习交流，不构成任何投资建议。
+        本页面展示的所有选股结果、形态标签与评分，仅用于个人行情复盘与学习交流，不构成任何投资建议。
       </footer>
 
       {/* Interactive K-line Modal (computed client-side from compact JSON) */}

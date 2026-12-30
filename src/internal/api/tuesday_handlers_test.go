@@ -314,3 +314,180 @@ func TestTuesdayRefreshWithChiRouterAndDeterministicClock(t *testing.T) {
 		t.Fatalf("expected matched user_themes [高端消费], got %#v", res.MatchedPool[0]["user_themes"])
 	}
 }
+
+func TestTuesdayWindow3HTTPAtomicTransferAndPostCloseFreeze(t *testing.T) {
+	ctx := context.Background()
+	database, err := db.Open(ctx, filepath.Join(t.TempDir(), "tuesday_w3.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = database.Close() }()
+
+	th, err := database.CreateTheme(ctx, "突破主线", "ashare", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.AddStockToTheme(ctx, th.ID, db.ThemeStockCreateInput{
+		Symbol: "600519.SH",
+		Name:   "贵州茅台",
+		Market: "ashare",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Seed run with 3 candidates; 600519 and 300750 will enter Window 2 on Tuesday close, 000001 will not.
+	runID, err := database.SaveTuesdayRun(ctx, db.TuesdayRunInput{
+		WeekMonday:    "2026-12-28",
+		PrevTradeDate: "2026-12-25",
+		MonDate:       "2026-12-28",
+		TueDate:       "2026-12-29",
+		WedDate:       "2026-12-30",
+		TopN:          2500,
+		CandidatePool: []map[string]any{
+			{"code": "600519", "name": "贵州茅台", "board": "沪主板", "industry": "白酒", "core_themes": []string{"白酒概念"}, "mon_amount_rank": 1, "mon_amount": 2.0e9, "mon_high": 1500.0, "prev_high": 1510.0},
+			{"code": "300750", "name": "宁德时代", "board": "创业板", "industry": "电池", "core_themes": []string{"锂电池"}, "mon_amount_rank": 2, "mon_amount": 2.0e9, "mon_high": 200.0, "prev_high": 205.0},
+			{"code": "000001", "name": "平安银行", "board": "深主板", "mon_amount_rank": 3, "mon_amount": 3.0e9, "mon_high": 12.0, "prev_high": 12.5},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	sh, _ := time.LoadLocation("Asia/Shanghai")
+	curNow := time.Date(2026, 12, 29, 15, 1, 0, 0, sh)
+	phase := "tue_close"
+
+	quoteUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mk := func(code, name, price, high, ts, chg, amtYuan, amtWan string) string {
+			f := make([]string, 45)
+			f[0], f[1], f[2], f[3], f[30], f[32], f[33], f[34], f[35], f[37] = "1", name, code, price, ts, chg, high, price, price+"/100/"+amtYuan, amtWan
+			return fmt.Sprintf(`v_%s="%s";`, map[string]string{"600519": "sh600519", "300750": "sz300750", "000001": "sz000001"}[code], strings.Join(f, "~"))
+		}
+		switch phase {
+		case "tue_close":
+			// 600519 (high 1520, amt 3B > 2B) & 300750 (high 210, amt 2.5B > 2B) match Window 2; 000001 (amt 1B <= 3B) does not.
+			_, _ = io.WriteString(w,
+				mk("600519", "MOUTAI", "1515.00", "1520.00", "20261229150000", "1.10", "3000000000", "300000")+
+					mk("300750", "CATL", "208.00", "210.00", "20261229150000", "1.50", "2500000000", "250000")+
+					mk("000001", "PAB", "11.90", "12.10", "20261229150000", "-0.50", "1000000000", "100000"))
+		case "wed_1000":
+			// Wednesday 10:00: 600519 breaks tue_high (1521 > 1520) with low amount; 300750 ties tue_high (210 == 210 -> stays in W2);
+			// 000001 has huge amount & high on Wednesday, but was NOT in frozen Window 2 so must never enter W2 or W3!
+			_, _ = io.WriteString(w,
+				mk("600519", "MOUTAI", "1519.00", "1521.00", "20261230100000", "0.26", "50000000", "5000")+
+					mk("300750", "CATL", "209.00", "210.00", "20261230100000", "0.48", "9000000000", "900000")+
+					mk("000001", "PAB", "13.00", "13.10", "20261230100000", "9.24", "9000000000", "900000"))
+		case "wed_close":
+			// Wednesday 15:00 close: 600519 price pulls back (high 1525), must NEVER write back to Window 2; 300750 still 209.5 <= 210 -> stays in W2.
+			_, _ = io.WriteString(w,
+				mk("600519", "MOUTAI", "1505.00", "1525.00", "20261230150000", "-0.66", "800000000", "80000")+
+					mk("300750", "CATL", "207.00", "209.50", "20261230150000", "-0.48", "9500000000", "950000"))
+		case "after_wed_close":
+			// Even if quote later showed 300750 high 220, Window 3 is already frozen post-close so 300750 must NOT transfer!
+			_, _ = io.WriteString(w,
+				mk("600519", "MOUTAI", "1505.00", "1525.00", "20261230150500", "-0.66", "800000000", "80000")+
+					mk("300750", "CATL", "218.00", "220.00", "20261230150500", "4.80", "9900000000", "990000"))
+		}
+	}))
+	defer quoteUpstream.Close()
+
+	// Offline stub for kline endpoint so QFQ sync degrades quickly without network wait.
+	klineStub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer klineStub.Close()
+
+	mkt := market.NewClient(market.ClientOptions{
+		Endpoints: market.Endpoints{
+			TencentQuoteURL:   quoteUpstream.URL + "/q=",
+			TencentKlineURL:   klineStub.URL,
+			EastmoneyKlineURL: klineStub.URL,
+		},
+	})
+
+	h := NewHandler(Options{
+		Mode:    config.ModeServer,
+		RootCtx: ctx,
+		DB:      database,
+		Market:  mkt,
+		NowFn:   func() time.Time { return curNow },
+	})
+	ts := httptest.NewServer(h)
+	defer ts.Close()
+
+	type refreshDTO struct {
+		MarketState   string           `json:"market_state"`
+		Window2Frozen bool             `json:"window2_frozen"`
+		Window3Frozen bool             `json:"window3_frozen"`
+		MatchedPool   []map[string]any `json:"matched_pool"`
+		Window3Pool   []map[string]any `json:"window3_pool"`
+	}
+	doRefresh := func() refreshDTO {
+		t.Helper()
+		resp, err := http.Post(fmt.Sprintf("%s/api/tuesday/%d/refresh", ts.URL, runID), "application/json", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			b, _ := io.ReadAll(resp.Body)
+			t.Fatalf("refresh status=%d body=%s", resp.StatusCode, b)
+		}
+		var out refreshDTO
+		if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+
+	// Step 1: Tuesday 15:01 close freezes Window 2 with [600519, 300750].
+	r1 := doRefresh()
+	if !r1.Window2Frozen || len(r1.MatchedPool) != 2 || len(r1.Window3Pool) != 0 {
+		t.Fatalf("step1 Tuesday close expected frozen W2=2 W3=0, got %+v", r1)
+	}
+
+	// Step 2: Wednesday 10:00 intraday -> 600519 atomically moves to W3 and leaves W2; 300750 (tie) remains in W2; 000001 never enters W2.
+	phase = "wed_1000"
+	curNow = time.Date(2026, 12, 30, 10, 0, 5, 0, sh)
+	r2 := doRefresh()
+	if r2.MarketState != "wed_trading" || r2.Window3Frozen {
+		t.Fatalf("step2 expected wed_trading unfrozen W3, got %+v", r2)
+	}
+	if len(r2.Window3Pool) != 1 || r2.Window3Pool[0]["code"] != "600519" {
+		t.Fatalf("step2 expected 600519 in W3, got %+v", r2.Window3Pool)
+	}
+	if len(r2.MatchedPool) != 1 || r2.MatchedPool[0]["code"] != "300750" {
+		t.Fatalf("step2 expected only 300750 remaining in W2, got %+v", r2.MatchedPool)
+	}
+	if userThemes, _ := r2.Window3Pool[0]["user_themes"].([]any); len(userThemes) != 1 || userThemes[0] != "突破主线" {
+		t.Fatalf("step2 expected W3 user_themes=[突破主线], got %#v", r2.Window3Pool[0]["user_themes"])
+	}
+
+	// Step 3: Wednesday 15:01 close -> 600519 stays in W3 (never written back to W2), W3 becomes frozen.
+	phase = "wed_close"
+	curNow = time.Date(2026, 12, 30, 15, 1, 0, 0, sh)
+	r3 := doRefresh()
+	if r3.MarketState != "wed_closed" || !r3.Window3Frozen || len(r3.Window3Pool) != 1 || len(r3.MatchedPool) != 1 {
+		t.Fatalf("step3 expected wed_closed W3=1 W2=1, got %+v", r3)
+	}
+
+	// Step 4: Post-close refresh -> stops transferring even if 300750 quote has high 220.
+	phase = "after_wed_close"
+	curNow = time.Date(2026, 12, 30, 15, 6, 0, 0, sh)
+	r4 := doRefresh()
+	if !r4.Window3Frozen || len(r4.Window3Pool) != 1 || len(r4.MatchedPool) != 1 || r4.MatchedPool[0]["code"] != "300750" {
+		t.Fatalf("step4 expected post-close transfer halted, got %+v", r4)
+	}
+
+	// Step 5: Export Window 3 CSV.
+	expResp, err := http.Get(fmt.Sprintf("%s/api/tuesday/%d/export?pool=window3&format=csv", ts.URL, runID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	expBytes, _ := io.ReadAll(expResp.Body)
+	_ = expResp.Body.Close()
+	if expResp.StatusCode != http.StatusOK || !strings.Contains(string(expBytes), "突破主线") || !strings.Contains(string(expBytes), "600519") {
+		t.Fatalf("unexpected window3 export: status=%d body=%q", expResp.StatusCode, string(expBytes))
+	}
+}
+

@@ -74,6 +74,7 @@ var tuesdayCandidateCSVFields = []string{
 	"prev_trade_date",
 	"mon_date",
 	"tue_date",
+	"wed_date",
 }
 
 var tuesdayMatchedCSVFields = []string{
@@ -86,6 +87,7 @@ var tuesdayMatchedCSVFields = []string{
 	"as_of_time",
 	"tue_price",
 	"tue_change_pct",
+	"tue_high",
 	"tue_cum_amount",
 	"mon_amount",
 	"tue_vs_mon_full_ratio",
@@ -95,6 +97,50 @@ var tuesdayMatchedCSVFields = []string{
 	"prev_high",
 	"mcap_yi",
 }
+
+var tuesdayWindow3CSVFields = []string{
+	"code",
+	"name",
+	"board",
+	"industry",
+	"core_themes",
+	"user_themes",
+	"trigger_time",
+	"as_of_time",
+	"wed_price",
+	"wed_change_pct",
+	"wed_high",
+	"tue_high",
+	"high_breakout_pct",
+	"wed_amount",
+	"tue_cum_amount",
+	"mon_amount",
+	"mon_amount_rank",
+	"mcap_yi",
+}
+
+var wednesdayCandidateCSVFields = []string{
+	"code",
+	"name",
+	"board",
+	"industry",
+	"core_themes",
+	"user_themes",
+	"mon_amount_rank",
+	"mon_close",
+	"mon_change_pct",
+	"mon_high",
+	"prev_high",
+	"high_diff_pct",
+	"mon_amount",
+	"tue_amount",
+	"mcap_yi",
+	"prev_trade_date",
+	"mon_date",
+	"tue_date",
+	"wed_date",
+}
+
 
 func formatCSVCell(v any, joinSlices bool) string {
 	switch val := v.(type) {
@@ -280,16 +326,26 @@ func FormatCodesText(rows []map[string]any) []byte {
 
 // FormatWednesdayCSV exports Wednesday ("周三见") pool rows as UTF-8 BOM CSV using fixed columns.
 func FormatWednesdayCSV(rows []map[string]any) ([]byte, error) {
+	return FormatWednesdayPoolCSV(rows, "overlap")
+}
+
+// FormatWednesdayPoolCSV exports Wednesday ("周三见") candidate, tuesday, wednesday, or overlap pool rows as UTF-8 BOM CSV.
+func FormatWednesdayPoolCSV(rows []map[string]any, pool string) ([]byte, error) {
+	fields := wednesdayCSVFields
+	if pool == "candidate" {
+		fields = wednesdayCandidateCSVFields
+	}
 	var buf bytes.Buffer
 	buf.WriteString(utf8BOM)
 	w := csv.NewWriter(&buf)
-	if err := w.Write(wednesdayCSVFields); err != nil {
+	if err := w.Write(fields); err != nil {
 		return nil, fmt.Errorf("write wednesday csv header: %w", err)
 	}
-	record := make([]string, len(wednesdayCSVFields))
+	record := make([]string, len(fields))
 	for _, row := range rows {
-		for i, col := range wednesdayCSVFields {
-			record[i] = formatCSVCell(row[col], false)
+		for i, col := range fields {
+			joinCol := col == "core_themes" || col == "user_themes"
+			record[i] = formatCSVCell(row[col], joinCol)
 		}
 		if err := w.Write(record); err != nil {
 			return nil, fmt.Errorf("write wednesday csv row: %w", err)
@@ -307,11 +363,14 @@ func FormatWednesdayCodes(rows []map[string]any) []byte {
 	return FormatCodesText(rows)
 }
 
-// FormatTuesdayCSV exports Tuesday ("周二见") candidate or matched rows as UTF-8 BOM CSV.
+// FormatTuesdayCSV exports Tuesday ("周二见") candidate, matched, or window3 rows as UTF-8 BOM CSV.
 func FormatTuesdayCSV(rows []map[string]any, pool string) ([]byte, error) {
 	fields := tuesdayMatchedCSVFields
-	if pool == "candidate" {
+	switch pool {
+	case "candidate":
 		fields = tuesdayCandidateCSVFields
+	case "window3":
+		fields = tuesdayWindow3CSVFields
 	}
 	var buf bytes.Buffer
 	buf.WriteString(utf8BOM)
@@ -340,3 +399,4 @@ func FormatTuesdayCSV(rows []map[string]any, pool string) ([]byte, error) {
 func FormatTuesdayCodes(rows []map[string]any) []byte {
 	return FormatCodesText(rows)
 }
+

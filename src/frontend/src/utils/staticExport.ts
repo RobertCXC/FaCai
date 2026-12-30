@@ -180,8 +180,6 @@ const ASHARE_CSV_COLUMNS = [
   'pct_from_52w_high',
   'market_cap_yi',
   'pattern_tag',
-  'stop_loss_struct',
-  'stop_loss_7pct',
 ];
 
 const US_CSV_COLUMNS = [
@@ -200,8 +198,6 @@ const US_CSV_COLUMNS = [
   'pct_from_52w_high',
   'market_cap_b',
   'pattern_tag',
-  'stop_loss_struct',
-  'stop_loss_7pct',
 ];
 
 function csvCell(val: unknown): string {

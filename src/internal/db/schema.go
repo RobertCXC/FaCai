@@ -7,7 +7,7 @@ import (
 )
 
 // CurrentSchemaVersion is the latest SQLite schema version tracked via PRAGMA user_version.
-const CurrentSchemaVersion = 2
+const CurrentSchemaVersion = 3
 
 type schemaMigration struct {
 	version int
@@ -144,6 +144,35 @@ CREATE TABLE IF NOT EXISTS tuesday_runs (
 );
 
 CREATE INDEX IF NOT EXISTS idx_tuesday_runs_week ON tuesday_runs(week_monday, created_at DESC);
+`,
+	},
+	{
+		version: 3,
+		name:    "add_window3_and_wednesday_freeze_columns",
+		sql: `
+ALTER TABLE tuesday_runs ADD COLUMN wed_date TEXT NOT NULL DEFAULT '';
+ALTER TABLE tuesday_runs ADD COLUMN window2_frozen INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE tuesday_runs ADD COLUMN window3_frozen INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE tuesday_runs ADD COLUMN window3_json TEXT NOT NULL DEFAULT '[]';
+ALTER TABLE tuesday_runs ADD COLUMN wed_last_as_of_time TEXT NOT NULL DEFAULT '';
+ALTER TABLE tuesday_runs ADD COLUMN wed_last_refreshed_at TEXT NOT NULL DEFAULT '';
+
+ALTER TABLE wednesday_runs ADD COLUMN prev_trade_date TEXT NOT NULL DEFAULT '';
+ALTER TABLE wednesday_runs ADD COLUMN top_n INTEGER NOT NULL DEFAULT 1500;
+ALTER TABLE wednesday_runs ADD COLUMN frozen_at TEXT NOT NULL DEFAULT '';
+ALTER TABLE wednesday_runs ADD COLUMN candidates_json TEXT NOT NULL DEFAULT '[]';
+ALTER TABLE wednesday_runs ADD COLUMN window2_frozen INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE wednesday_runs ADD COLUMN window3_frozen INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE wednesday_runs ADD COLUMN tue_last_as_of_time TEXT NOT NULL DEFAULT '';
+ALTER TABLE wednesday_runs ADD COLUMN tue_last_refreshed_at TEXT NOT NULL DEFAULT '';
+ALTER TABLE wednesday_runs ADD COLUMN wed_last_as_of_time TEXT NOT NULL DEFAULT '';
+ALTER TABLE wednesday_runs ADD COLUMN wed_last_refreshed_at TEXT NOT NULL DEFAULT '';
+
+UPDATE wednesday_runs
+SET window2_frozen = 1,
+    window3_frozen = 1,
+    frozen_at = created_at
+WHERE frozen_at = '';
 `,
 	},
 }

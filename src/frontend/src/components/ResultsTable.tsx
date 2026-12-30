@@ -72,7 +72,6 @@ export const ResultsTable: React.FC<ResultsTableProps> = ({
   const hasRsMetrics =
     strategyInfo?.has_rs_metrics ??
     run.results.some((r) => typeof r.rs_score === 'number');
-  const hasStructStop = run.results.some((r) => typeof r.stop_loss_struct === 'number');
 
   const defaultSortKey: SortKey = hasSetupMetrics
     ? 'setup_score'
@@ -538,16 +537,13 @@ export const ResultsTable: React.FC<ResultsTableProps> = ({
                 </span>
               </th>
               <th className="py-3 px-3.5">形态标签</th>
-              <th className="py-3 px-3.5 text-right">
-                {hasStructStop ? '结构止损' : '7%止损价'}
-              </th>
               <th className="py-3 px-3.5 text-center">操作</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-[#F1F3F5] text-xs bg-surface">
             {filteredRows.length === 0 ? (
               <tr>
-                <td colSpan={19} className="py-12 text-center text-ink-muted">
+                <td colSpan={18} className="py-12 text-center text-ink-muted">
                   没有符合当前过滤条件的标的
                 </td>
               </tr>
@@ -685,26 +681,6 @@ export const ResultsTable: React.FC<ResultsTableProps> = ({
                           </span>
                         )}
                       </div>
-                    </td>
-                    <td className="py-3 px-3.5 text-right font-mono tabular-nums">
-                      {typeof row.stop_loss_struct === 'number' ? (
-                        <div className="leading-tight">
-                          <div className="text-crimson font-medium">
-                            {row.stop_loss_struct.toFixed(2)}
-                          </div>
-                          {typeof row.stop_loss_7pct === 'number' && (
-                            <div className="text-[10px] text-ink-muted">
-                              7%:{row.stop_loss_7pct.toFixed(2)}
-                            </div>
-                          )}
-                        </div>
-                      ) : (
-                        <span className="text-crimson">
-                          {typeof row.stop_loss_7pct === 'number'
-                            ? row.stop_loss_7pct.toFixed(2)
-                            : '—'}
-                        </span>
-                      )}
                     </td>
                     <td className="py-3 px-3.5 text-center whitespace-nowrap">
                       <div className="inline-flex items-center gap-1.5">

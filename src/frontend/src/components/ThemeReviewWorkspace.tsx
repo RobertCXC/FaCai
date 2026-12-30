@@ -1252,7 +1252,6 @@ export const ThemeReviewWorkspace: React.FC<ThemeReviewWorkspaceProps> = ({
                                       name: s.name,
                                       close: Number.NaN,
                                       change_pct: Number.NaN,
-                                      stop_loss_7pct: Number.NaN,
                                       pattern_tag: '',
                                       appearance_30d: s.appearance_30d,
                                     }));
@@ -1510,7 +1509,6 @@ export const ThemeReviewWorkspace: React.FC<ThemeReviewWorkspaceProps> = ({
                                           name: s.name,
                                           close: Number.NaN,
                                           change_pct: Number.NaN,
-                                          stop_loss_7pct: Number.NaN,
                                           pattern_tag: '',
                                           appearance_30d: s.appearance_30d,
                                         }));

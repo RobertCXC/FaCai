@@ -104,9 +104,13 @@ func TestWednesdaySaveGetAndSanitization(t *testing.T) {
 		t.Fatalf("unmarshal run1 JSON failed: %v", err)
 	}
 	wantKeys := []string{
-		"id", "week_monday", "mon_date", "tue_date", "wed_date",
-		"data_source", "duration_sec", "stats", "available_weeks",
-		"overlap_pool", "tuesday_pool", "wednesday_pool", "created_at",
+		"id", "week_monday", "prev_trade_date", "mon_date", "tue_date", "wed_date",
+		"top_n", "data_source", "duration_sec", "frozen_at", "stats", "available_weeks",
+		"candidate_pool", "overlap_pool", "tuesday_pool", "wednesday_pool",
+		"window2_frozen", "window3_frozen",
+		"tue_last_as_of_time", "tue_last_refreshed_at",
+		"wed_last_as_of_time", "wed_last_refreshed_at",
+		"created_at",
 	}
 	if len(obj) != len(wantKeys) {
 		t.Fatalf("JSON key count=%d want %d; got %v", len(obj), len(wantKeys), obj)
@@ -116,7 +120,7 @@ func TestWednesdaySaveGetAndSanitization(t *testing.T) {
 			t.Fatalf("missing JSON key %q in %s", k, jsonBytes)
 		}
 	}
-	for _, k := range []string{"available_weeks", "overlap_pool", "tuesday_pool", "wednesday_pool"} {
+	for _, k := range []string{"available_weeks", "candidate_pool", "overlap_pool", "tuesday_pool", "wednesday_pool"} {
 		if !strings.Contains(string(jsonBytes), `"`+k+`":[]`) {
 			t.Fatalf("expected %q to serialize as [], got %s", k, jsonBytes)
 		}

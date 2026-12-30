@@ -28,6 +28,7 @@ import type {
   TuesdayRunDetail,
   TuesdayRunSummary,
   USRunParams,
+  WednesdayRefreshResponse,
   WednesdayRunDetail,
   WednesdayRunSummary,
 } from '../types/screener';
@@ -573,9 +574,14 @@ export const api = {
       method: 'DELETE',
     }),
 
+  refreshWednesdayRun: (runId: number) =>
+    apiFetch<WednesdayRefreshResponse>(`/api/wednesday/${runId}/refresh`, {
+      method: 'POST',
+    }),
+
   getWednesdayExportUrl: (
     runId: number,
-    pool: 'overlap' | 'tuesday' | 'wednesday',
+    pool: 'overlap' | 'tuesday' | 'wednesday' | 'candidate',
     format: 'csv' | 'codes',
   ) => `/api/wednesday/${runId}/export?pool=${pool}&format=${format}`,
 
@@ -610,10 +616,29 @@ export const api = {
 
   getTuesdayExportUrl: (
     runId: number,
-    pool: 'matched' | 'candidate',
+    pool: 'window3' | 'matched' | 'candidate',
     format: 'csv' | 'codes',
   ) => `/api/tuesday/${runId}/export?pool=${pool}&format=${format}`,
 
   getLiveQuotes: (codes: string[]) => fetchLiveQuotesProxy(codes),
+
+  getStockConcepts: async (codes: string[]): Promise<Record<string, string[]>> => {
+    const normalized = Array.from(new Set(codes.map((c) => c.trim()).filter(Boolean)));
+    if (normalized.length === 0) return {};
+    const out: Record<string, string[]> = {};
+    const batchSize = 100;
+    for (let i = 0; i < normalized.length; i += batchSize) {
+      const batch = normalized.slice(i, i + batchSize);
+      const qs = new URLSearchParams({ codes: batch.join(',') });
+      const res = await apiFetch<{ concepts: Record<string, string[]> }>(
+        `/api/quotes/concepts?${qs.toString()}`,
+      );
+      if (res?.concepts) {
+        Object.assign(out, res.concepts);
+      }
+    }
+    return out;
+  },
 };
+
 

@@ -112,18 +112,19 @@ export const TuesdayHistorySidebar: React.FC<TuesdayHistorySidebarProps> = ({
 
                 <div className="flex items-center justify-between gap-2 mb-1.5 pr-5">
                   <span className="font-mono text-xs font-semibold tabular-nums text-ink truncate">
-                    {run.mon_date} → {run.tue_date.slice(5)}
+                    {run.mon_date} → {(run.wed_date || run.tue_date).slice(5)}
                   </span>
                   <span
                     className={`text-xs font-mono font-semibold tabular-nums shrink-0 ${
                       active ? 'text-brand' : 'text-ink-secondary'
                     }`}
+                    title="窗口三突破数 / 窗口二剩余数"
                   >
-                    {run.matched_count} 只
+                    三:{run.window3_count ?? 0} · 二:{run.matched_count}
                   </span>
                 </div>
 
-                <div className="flex items-center gap-1.5 mb-1.5 text-[10px] font-mono tabular-nums text-ink-secondary">
+                <div className="flex flex-wrap items-center gap-1.5 mb-1.5 text-[10px] font-mono tabular-nums text-ink-secondary">
                   <span
                     className={`inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded ${
                       active ? 'bg-white/80 text-ink-secondary' : 'bg-subtle text-ink-secondary'
@@ -132,13 +133,15 @@ export const TuesdayHistorySidebar: React.FC<TuesdayHistorySidebarProps> = ({
                     <Lock className="w-2.5 h-2.5" />
                     Top{run.top_n} · 池 {run.candidate_count}
                   </span>
-                  {run.last_as_of_time && (
+                  {(run.wed_last_as_of_time || run.last_as_of_time) && (
                     <span
                       className={`px-1.5 py-0.5 rounded ${
                         active ? 'bg-white/80 text-brand' : 'bg-subtle text-ink-secondary'
                       }`}
                     >
-                      {run.last_as_of_time}
+                      {run.wed_last_as_of_time
+                        ? `三 ${run.wed_last_as_of_time}`
+                        : `二 ${run.last_as_of_time}`}
                     </span>
                   )}
                 </div>

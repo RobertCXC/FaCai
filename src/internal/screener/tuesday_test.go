@@ -311,4 +311,80 @@ func TestTuesdayNonMondayFallsBackToHistoricalDaily(t *testing.T) {
 	if len(out.MatchedPool) != 1 || out.MatchedPool[0]["code"] != "600519" {
 		t.Fatalf("expected closed Tuesday matched 600519, got %+v", out.MatchedPool)
 	}
+	if !out.Window2Frozen || out.Window3Frozen {
+		t.Fatalf("expected Window2Frozen=true Window3Frozen=false on Tuesday night, got w2=%v w3=%v", out.Window2Frozen, out.Window3Frozen)
+	}
 }
+
+func TestTuesdayWindow3StrictBreakoutAndHistoricalBackfill(t *testing.T) {
+	sh := shanghaiLocFixed()
+	wedIntraday := time.Date(2026, 12, 30, 10, 15, 0, 0, sh)
+
+	remainingW2 := []map[string]any{
+		{"code": "600519", "name": "贵州茅台", "board": "沪主板", "industry": "白酒", "core_themes": []string{"高端消费"}, "mon_amount_rank": 1, "mon_amount": 5e9, "tue_high": 1520.0},
+		{"code": "300750", "name": "宁德时代", "board": "创业板", "mon_amount_rank": 2, "mon_amount": 4e9, "tue_high": 210.0},
+		{"code": "000001", "name": "平安银行", "board": "深主板", "mon_amount_rank": 3, "mon_amount": 3e9, "tue_high": 12.50},
+	}
+
+	// 1) 600519: wed_high 1520.01 > 1520.00, even with tiny turnover (1e5) -> TRANSFERRED!
+	// 2) 300750: wed_high 210.00 == 210.00 (equal, NOT strictly >) -> REMAINS in Window 2!
+	// 3) 000001: stale Tuesday timestamp (suspended Wednesday) with High 13.00 -> IGNORED!
+	res := EvaluateTuesdayWindow3Live(remainingW2, nil, "2026-12-30", map[string]TuesdayLiveQuote{
+		"600519": {Code: "600519", Price: 1518.0, High: 1520.01, ChangePct: 0.5, Amount: 1e5, Time: "20261230101500"},
+		"300750": {Code: "300750", Price: 209.5, High: 210.00, ChangePct: 0.2, Amount: 9e9, Time: "20261230101500"},
+		"000001": {Code: "000001", Price: 12.8, High: 13.00, ChangePct: 1.0, Amount: 5e9, Time: "20261229150000"},
+	}, wedIntraday)
+
+	if res.MarketState != "wed_trading" || res.AsOfTime != "10:15" {
+		t.Fatalf("unexpected window3 market state: %+v", res)
+	}
+	if len(res.TriggeredItems) != 1 || res.TriggeredItems[0]["code"] != "600519" {
+		t.Fatalf("expected only 600519 triggered, got %+v", res.TriggeredItems)
+	}
+	if _, ok := res.RemainingLivePatches["300750"]; !ok {
+		t.Fatalf("expected 300750 in RemainingLivePatches, got %+v", res.RemainingLivePatches)
+	}
+
+	// Historical backfill after Wednesday close: moves triggered stock to Window3Pool and removes from MatchedPool.
+	wedAfterClose := time.Date(2026, 12, 30, 15, 30, 0, 0, sh)
+	prov := &fakeTuesdayProvider{
+		indexBars: []Bar{
+			{Date: "2026-12-25", Close: 3200},
+			{Date: "2026-12-28", Close: 3220},
+			{Date: "2026-12-29", Close: 3230},
+			{Date: "2026-12-30", Close: 3240},
+		},
+		snapshots: []AShareCandidate{
+			{Code: "600519", TXSymbol: "sh600519", Name: "贵州茅台", Board: "沪主板"},
+			{Code: "300750", TXSymbol: "sz300750", Name: "宁德时代", Board: "创业板"},
+		},
+		dailyMap: map[string][]Bar{
+			"600519": {
+				{Date: "2026-12-25", Open: 1490, High: 1500, Low: 1480, Close: 1495, Amount: 4e9},
+				{Date: "2026-12-28", Open: 1495, High: 1499, Low: 1485, Close: 1498, Amount: 5e9}, // Mon <= Prev
+				{Date: "2026-12-29", Open: 1498, High: 1510, Low: 1490, Close: 1505, Amount: 6e9}, // Tue > Mon -> W2
+				{Date: "2026-12-30", Open: 1505, High: 1525, Low: 1500, Close: 1520, Amount: 1e9}, // Wed high 1525 > 1510 -> W3!
+			},
+			"300750": {
+				{Date: "2026-12-25", Open: 200, High: 210, Low: 198, Close: 205, Amount: 3e9},
+				{Date: "2026-12-28", Open: 204, High: 208, Low: 200, Close: 206, Amount: 4e9}, // Mon <= Prev
+				{Date: "2026-12-29", Open: 206, High: 215, Low: 205, Close: 214, Amount: 5e9}, // Tue > Mon -> W2
+				{Date: "2026-12-30", Open: 212, High: 215, Low: 208, Close: 210, Amount: 6e9}, // Wed high 215 == 215 -> stays in W2!
+			},
+		},
+	}
+	out, err := RunTuesdayFreezeWithClock(context.Background(), prov, TuesdayParams{Workers: 4, TopN: 10}, wedAfterClose, nil)
+	if err != nil {
+		t.Fatalf("historical Wednesday freeze failed: %v", err)
+	}
+	if !out.Window2Frozen || !out.Window3Frozen {
+		t.Fatalf("expected both windows frozen after Wednesday close, got w2=%v w3=%v", out.Window2Frozen, out.Window3Frozen)
+	}
+	if len(out.Window3Pool) != 1 || out.Window3Pool[0]["code"] != "600519" {
+		t.Fatalf("expected 600519 moved to Window3Pool, got %+v", out.Window3Pool)
+	}
+	if len(out.MatchedPool) != 1 || out.MatchedPool[0]["code"] != "300750" {
+		t.Fatalf("expected 300750 remaining in Window 2 and 600519 removed, got %+v", out.MatchedPool)
+	}
+}
+

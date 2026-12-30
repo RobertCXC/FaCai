@@ -399,19 +399,6 @@ export const KlineModal: React.FC<KlineModalProps> = ({
     );
 
     // Structural stop-loss & pivot horizontal price lines
-    const structStop =
-      typeof stock.stop_loss_struct === 'number' ? stock.stop_loss_struct : null;
-    if (structStop) {
-      candleSeries.createPriceLine({
-        price: structStop,
-        color: UI_TOKENS.ochre,
-        lineWidth: 2,
-        lineStyle: LineStyle.Dashed,
-        axisLabelVisible: true,
-        title: `结构止损 ${structStop.toFixed(2)}`,
-      });
-    }
-
     const pivotPrice = typeof stock.pivot_price === 'number' ? stock.pivot_price : null;
     if (pivotPrice) {
       candleSeries.createPriceLine({
@@ -421,20 +408,6 @@ export const KlineModal: React.FC<KlineModalProps> = ({
         lineStyle: LineStyle.Dotted,
         axisLabelVisible: true,
         title: `关键枢轴 ${pivotPrice.toFixed(2)}`,
-      });
-    }
-
-    // 7% stop-loss horizontal price line
-    const stopPrice =
-      typeof stock.stop_loss_7pct === 'number' ? stock.stop_loss_7pct : data.stop_loss_7pct;
-    if (stopPrice) {
-      candleSeries.createPriceLine({
-        price: stopPrice,
-        color: UI_TOKENS.crimson,
-        lineWidth: 1,
-        lineStyle: LineStyle.Dashed,
-        axisLabelVisible: true,
-        title: `7%止损 ${stopPrice.toFixed(2)}`,
       });
     }
 
@@ -534,16 +507,12 @@ export const KlineModal: React.FC<KlineModalProps> = ({
     maConfig,
     interval,
     colorScheme,
-    stock.stop_loss_7pct,
-    stock.stop_loss_struct,
     stock.pivot_price,
   ]);
 
   const hasClose = typeof stock.close === 'number' && Number.isFinite(stock.close);
   const hasChangePct =
     typeof stock.change_pct === 'number' && Number.isFinite(stock.change_pct);
-  const hasStop7 =
-    typeof stock.stop_loss_7pct === 'number' && Number.isFinite(stock.stop_loss_7pct);
   const chg = hasChangePct ? Number(stock.change_pct) : 0;
   const upText = colorScheme === 'cn' ? 'text-crimson' : 'text-emerald';
   const downText = colorScheme === 'cn' ? 'text-emerald' : 'text-crimson';
@@ -763,22 +732,6 @@ export const KlineModal: React.FC<KlineModalProps> = ({
             <span>
               <span className="font-sans text-ink-muted">VCP收敛比：</span>
               <strong className="text-brand font-semibold">{stock.vol_contraction_ratio}</strong>
-            </span>
-          )}
-          {typeof stock.stop_loss_struct === 'number' && (
-            <span>
-              <span className="font-sans text-ink-muted">结构止损：</span>
-              <strong className="text-ochre font-semibold">
-                {stock.stop_loss_struct.toFixed(2)}
-              </strong>
-            </span>
-          )}
-          {hasStop7 && (
-            <span>
-              <span className="font-sans text-ink-muted">7%止损：</span>
-              <strong className="text-crimson font-semibold">
-                {Number(stock.stop_loss_7pct).toFixed(2)}
-              </strong>
             </span>
           )}
           {appearanceStats && appearanceStats.days_30d > 0 && (

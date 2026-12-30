@@ -154,12 +154,12 @@ func (d *DB) EnrichBatchDetailThemes(ctx context.Context, detail *BatchDetail) e
 }
 
 // EnrichTuesdayDetailThemes attaches active local theme names ("user_themes") from
-// SQLite to both CandidatePool and MatchedPool in detail. Always sets a non-nil []string.
+// SQLite to CandidatePool, MatchedPool, and Window3Pool in detail. Always sets a non-nil []string.
 func (d *DB) EnrichTuesdayDetailThemes(ctx context.Context, detail *TuesdayRunDetail) error {
 	if detail == nil {
 		return nil
 	}
-	syms := make([]string, 0, len(detail.CandidatePool)+len(detail.MatchedPool))
+	syms := make([]string, 0, len(detail.CandidatePool)+len(detail.MatchedPool)+len(detail.Window3Pool))
 	for _, row := range detail.CandidatePool {
 		if k := rowSymbolForThemeLookup(row, "ashare"); k != "" {
 			syms = append(syms, k)
@@ -170,11 +170,43 @@ func (d *DB) EnrichTuesdayDetailThemes(ctx context.Context, detail *TuesdayRunDe
 			syms = append(syms, k)
 		}
 	}
+	for _, row := range detail.Window3Pool {
+		if k := rowSymbolForThemeLookup(row, "ashare"); k != "" {
+			syms = append(syms, k)
+		}
+	}
 	themeMap, err := d.LookupActiveThemesBySymbols(ctx, "ashare", syms)
 	if err != nil {
 		return err
 	}
 	applyUserThemesToRows(detail.CandidatePool, "ashare", themeMap)
 	applyUserThemesToRows(detail.MatchedPool, "ashare", themeMap)
+	applyUserThemesToRows(detail.Window3Pool, "ashare", themeMap)
 	return nil
 }
+
+// EnrichWednesdayDetailThemes attaches active local theme names ("user_themes") from
+// SQLite to CandidatePool, TuesdayPool, WednesdayPool, and OverlapPool in detail.
+func (d *DB) EnrichWednesdayDetailThemes(ctx context.Context, detail *WednesdayRunDetail) error {
+	if detail == nil {
+		return nil
+	}
+	syms := make([]string, 0, len(detail.CandidatePool)+len(detail.TuesdayPool)+len(detail.WednesdayPool)+len(detail.OverlapPool))
+	for _, pool := range [][]map[string]any{detail.CandidatePool, detail.TuesdayPool, detail.WednesdayPool, detail.OverlapPool} {
+		for _, row := range pool {
+			if k := rowSymbolForThemeLookup(row, "ashare"); k != "" {
+				syms = append(syms, k)
+			}
+		}
+	}
+	themeMap, err := d.LookupActiveThemesBySymbols(ctx, "ashare", syms)
+	if err != nil {
+		return err
+	}
+	applyUserThemesToRows(detail.CandidatePool, "ashare", themeMap)
+	applyUserThemesToRows(detail.TuesdayPool, "ashare", themeMap)
+	applyUserThemesToRows(detail.WednesdayPool, "ashare", themeMap)
+	applyUserThemesToRows(detail.OverlapPool, "ashare", themeMap)
+	return nil
+}
+

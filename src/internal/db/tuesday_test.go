@@ -116,3 +116,136 @@ func TestTuesdaySaveGetUpdateMatchedListDeleteAndExport(t *testing.T) {
 		t.Fatalf("DeleteTuesdayRun failed: deleted=%v err=%v", deleted, err)
 	}
 }
+
+func TestTuesdayWindow2FreezeAndAtomicWindow3Transfer(t *testing.T) {
+	ctx := context.Background()
+	d, err := Open(ctx, ":memory:")
+	if err != nil {
+		t.Fatalf("Open failed: %v", err)
+	}
+	defer func() { _ = d.Close() }()
+
+	id, err := d.SaveTuesdayRun(ctx, TuesdayRunInput{
+		WeekMonday:    "2026-04-06",
+		PrevTradeDate: "2026-04-03",
+		MonDate:       "2026-04-06",
+		TueDate:       "2026-04-07",
+		TopN:          2500,
+		CandidatePool: []map[string]any{
+			{"code": "600519", "name": "贵州茅台", "board": "沪主板", "mon_amount_rank": 1, "mon_amount": 5e9},
+			{"code": "300750", "name": "宁德时代", "board": "创业板", "mon_amount_rank": 2, "mon_amount": 4e9},
+		},
+	})
+	if err != nil {
+		t.Fatalf("SaveTuesdayRun failed: %v", err)
+	}
+
+	// Verify wed_date is automatically inferred when omitted.
+	initDetail, err := d.GetTuesdayRun(ctx, id)
+	if err != nil || initDetail == nil || initDetail.WedDate != "2026-04-08" {
+		t.Fatalf("expected inferred wed_date=2026-04-08, got %+v err=%v", initDetail, err)
+	}
+
+	// Freeze Window 2 after Tuesday close.
+	w2Initial := []map[string]any{
+		{"code": "600519", "name": "贵州茅台", "board": "沪主板", "tue_high": 1520.0, "tue_cum_amount": 6e9},
+		{"code": "300750", "name": "宁德时代", "board": "创业板", "tue_high": 210.0, "tue_cum_amount": 5e9},
+	}
+	gotW2, frozen, err := d.UpdateTuesdayWindow2(ctx, id, w2Initial, true, "15:00", "15:00:05")
+	if err != nil || !frozen || len(gotW2) != 2 {
+		t.Fatalf("UpdateTuesdayWindow2 freeze failed: len=%d frozen=%v err=%v", len(gotW2), frozen, err)
+	}
+
+	// Subsequent Window 2 update must NOT overwrite frozen Window 2.
+	gotW2After, frozenAfter, err := d.UpdateTuesdayWindow2(ctx, id, []map[string]any{
+		{"code": "000001", "name": "平安银行"},
+	}, false, "15:05", "15:05:00")
+	if err != nil || !frozenAfter || len(gotW2After) != 2 {
+		t.Fatalf("expected frozen Window 2 to reject overwrite, got len=%d frozen=%v err=%v", len(gotW2After), frozenAfter, err)
+	}
+
+	// Sync QFQ tue_high on Wednesday morning without changing membership.
+	synced, err := d.SyncTuesdayWindow2QFQHigh(ctx, id, map[string]float64{"600519": 1515.0}, "2026-04-08")
+	if err != nil || len(synced) != 2 || synced[0]["tue_high"] != 1515.0 {
+		t.Fatalf("SyncTuesdayWindow2QFQHigh failed: %+v err=%v", synced, err)
+	}
+
+	// Atomic transfer of 600519 to Window 3 on Wednesday intraday (300750 stays in Window 2).
+	remW2, nextW3, w3Frozen, err := d.ApplyTuesdayWindow3Transfer(
+		ctx,
+		id,
+		map[string]map[string]any{
+			"300750": {"wed_price": 208.0, "wed_high": 209.5},
+		},
+		[]map[string]any{
+			{
+				"code":              "600519",
+				"name":              "贵州茅台",
+				"board":             "沪主板",
+				"tue_high":          1515.0,
+				"wed_high":          1518.0,
+				"wed_price":         1517.0,
+				"high_breakout_pct": 0.2,
+				"trigger_time":      "09:42",
+			},
+			// Duplicate code in same batch must be deduplicated.
+			{
+				"code":     "600519",
+				"name":     "贵州茅台",
+				"wed_high": 1519.0,
+			},
+		},
+		nil,
+		false,
+		"09:42",
+		"09:42:03",
+	)
+	if err != nil || w3Frozen {
+		t.Fatalf("ApplyTuesdayWindow3Transfer failed: frozen=%v err=%v", w3Frozen, err)
+	}
+	if len(remW2) != 1 || remW2[0]["code"] != "300750" {
+		t.Fatalf("expected only 300750 remaining in Window 2, got %+v", remW2)
+	}
+	if len(nextW3) != 1 || nextW3[0]["code"] != "600519" {
+		t.Fatalf("expected deduplicated 600519 in Window 3, got %+v", nextW3)
+	}
+
+	// Attempting to write 600519 back into Window 2 or re-triggering 600519 must never restore it to Window 2 or duplicate Window 3.
+	remW2Again, nextW3Again, _, err := d.ApplyTuesdayWindow3Transfer(
+		ctx,
+		id,
+		nil,
+		[]map[string]any{{"code": "600519", "name": "贵州茅台"}},
+		map[string]map[string]any{"600519": {"wed_high": 1525.0, "trigger_time": "10:30"}},
+		true, // Wednesday 15:00 close -> freeze Window 3
+		"15:00",
+		"15:00:02",
+	)
+	if err != nil || len(remW2Again) != 1 || len(nextW3Again) != 1 {
+		t.Fatalf("unexpected second transfer state: remW2=%+v nextW3=%+v err=%v", remW2Again, nextW3Again, err)
+	}
+	if nextW3Again[0]["trigger_time"] != "09:42" || nextW3Again[0]["wed_high"] != 1525.0 {
+		t.Fatalf("expected original trigger_time preserved and live wed_high updated, got %+v", nextW3Again[0])
+	}
+
+	// After Wednesday close (window3_frozen=1), even if 300750 were passed as triggered, no further transfer occurs!
+	remPostClose, w3PostClose, isW3Frozen, err := d.ApplyTuesdayWindow3Transfer(
+		ctx,
+		id,
+		nil,
+		[]map[string]any{{"code": "300750", "name": "宁德时代", "wed_high": 220.0}},
+		nil,
+		true,
+		"15:10",
+		"15:10:00",
+	)
+	if err != nil || !isW3Frozen || len(remPostClose) != 1 || len(w3PostClose) != 1 {
+		t.Fatalf("expected post-close freeze to block transfer, got rem=%+v w3=%+v frozen=%v err=%v", remPostClose, w3PostClose, isW3Frozen, err)
+	}
+
+	w3CSV, err := FormatTuesdayCSV(w3PostClose, "window3")
+	if err != nil || !bytes.HasPrefix(w3CSV, []byte(utf8BOM)) || !strings.Contains(string(w3CSV), "high_breakout_pct") {
+		t.Fatalf("unexpected window3 CSV: err=%v %q", err, string(w3CSV))
+	}
+}
+

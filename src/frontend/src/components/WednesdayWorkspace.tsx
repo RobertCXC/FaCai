@@ -103,7 +103,6 @@ function toStockRow(r: WednesdayStockRow): StockRow {
     close: r.close,
     change_pct: r.change_pct ?? 0,
     pattern_tag: '周三见',
-    stop_loss_7pct: Number((r.close * 0.93).toFixed(2)),
     mcap_yi: r.mcap_yi ?? undefined,
   };
 }

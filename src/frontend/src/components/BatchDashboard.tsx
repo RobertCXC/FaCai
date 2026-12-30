@@ -800,14 +800,13 @@ export const BatchDashboard: React.FC<BatchDashboardProps> = ({
                       </span>
                     </th>
                     <th className="py-3 px-3.5">形态标签</th>
-                    <th className="py-3 px-3.5 text-right">7%止损价</th>
                     <th className="py-3 px-3.5 text-center">操作</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#F1F3F5] text-xs bg-surface">
                   {filteredRows.length === 0 ? (
                     <tr>
-                      <td colSpan={16} className="py-12 text-center text-ink-muted">
+                      <td colSpan={15} className="py-12 text-center text-ink-muted">
                         {minHits >= 2
                           ? '本批次暂无同时命中多个策略的共振标的，可点击「全部去重」查看全部结果'
                           : '没有符合当前过滤条件的标的'}
@@ -940,11 +939,6 @@ export const BatchDashboard: React.FC<BatchDashboardProps> = ({
                                 <span className="text-ink-muted">—</span>
                               )}
                             </div>
-                          </td>
-                          <td className="py-3 px-3.5 text-right font-mono tabular-nums text-crimson">
-                            {typeof row.stop_loss_7pct === 'number'
-                              ? row.stop_loss_7pct.toFixed(2)
-                              : '—'}
                           </td>
                           <td className="py-3 px-3.5 text-center whitespace-nowrap">
                             <div className="inline-flex items-center gap-1.5">
