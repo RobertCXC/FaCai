@@ -17,6 +17,7 @@ import {
   TrendingUp,
 } from 'lucide-react';
 import { api, downloadExportFile } from '../api/client';
+import { fetchLiveQuotes, type LiveQuote } from '../utils/liveQuotes';
 import {
   StockThemeCell,
   compareStockTaxonomy,
@@ -100,6 +101,40 @@ function pctColorClass(val: number | null | undefined, colorScheme: ColorScheme)
   return up ? 'text-emerald' : 'text-crimson';
 }
 
+function toAshareTxSymbol(code: string): string {
+  const c = code.trim();
+  if (!c) return '';
+  if (c.startsWith('sh') || c.startsWith('sz') || c.startsWith('bj')) return c;
+  if (c.startsWith('6') || c.startsWith('5') || c.startsWith('9')) return `sh${c}`;
+  return `sz${c}`;
+}
+
+function resolveWindow2LiveQuote(
+  row: TuesdayMatchedRow,
+  liveQuote: LiveQuote | undefined,
+  marketState: TuesdayMarketState | null,
+): { price: number | null; changePct: number | null } {
+  if (liveQuote && Number.isFinite(liveQuote.price) && liveQuote.price > 0) {
+    return {
+      price: liveQuote.price,
+      changePct: Number.isFinite(liveQuote.changePct) ? liveQuote.changePct : null,
+    };
+  }
+  if (marketState === 'wed_trading' && row.wed_price != null && row.wed_price > 0) {
+    return {
+      price: row.wed_price,
+      changePct: row.wed_change_pct ?? null,
+    };
+  }
+  if (marketState === 'trading' && row.tue_price > 0) {
+    return {
+      price: row.tue_price,
+      changePct: row.tue_change_pct ?? null,
+    };
+  }
+  return { price: null, changePct: null };
+}
+
 function toStockRowFromCandidate(r: TuesdayCandidateRow): StockRow {
   return {
     code: r.code,
@@ -116,9 +151,15 @@ function toStockRowFromCandidate(r: TuesdayCandidateRow): StockRow {
   };
 }
 
-function toStockRowFromMatched(r: TuesdayMatchedRow): StockRow {
-  const px = r.wed_price || r.tue_price || r.mon_close;
-  const chg = r.wed_change_pct ?? r.tue_change_pct ?? r.mon_change_pct ?? 0;
+function toStockRowFromMatched(r: TuesdayMatchedRow, liveQuote?: LiveQuote): StockRow {
+  const px =
+    liveQuote && Number.isFinite(liveQuote.price) && liveQuote.price > 0
+      ? liveQuote.price
+      : r.wed_price || r.tue_price || r.mon_close;
+  const chg =
+    liveQuote && Number.isFinite(liveQuote.changePct)
+      ? liveQuote.changePct
+      : r.wed_change_pct ?? r.tue_change_pct ?? r.mon_change_pct ?? 0;
   return {
     code: r.code,
     symbol: r.symbol,
@@ -165,6 +206,8 @@ type Window3SortKey =
 
 type MatchedSortKey =
   | 'taxonomy'
+  | 'live_price'
+  | 'live_change_pct'
   | 'tue_vs_mon_full_ratio'
   | 'diff_amount'
   | 'tue_cum_amount'
@@ -278,12 +321,18 @@ export const TuesdayWorkspace: React.FC<TuesdayWorkspaceProps> = ({
   const [w3ExportError, setW3ExportError] = useState<string | null>(null);
   const [selectedW3Codes, setSelectedW3Codes] = useState<Set<string>>(new Set());
 
-  // Window 2 local search / sort / selection / export
+  // Window 2 local search / sort / selection / export / live quotes
   const [matchedSearch, setMatchedSearch] = useState('');
   const [matchedSortKey, setMatchedSortKey] = useState<MatchedSortKey>('tue_vs_mon_full_ratio');
   const [matchedSortAsc, setMatchedSortAsc] = useState(false);
   const [matchedExportError, setMatchedExportError] = useState<string | null>(null);
   const [selectedMatchedCodes, setSelectedMatchedCodes] = useState<Set<string>>(new Set());
+  const [w2LiveQuotes, setW2LiveQuotes] = useState<Record<string, LiveQuote>>({});
+  const [w2LiveSource, setW2LiveSource] = useState<string>('');
+  const [w2LiveUpdatedAt, setW2LiveUpdatedAt] = useState<string>('');
+  const [w2LiveLoading, setW2LiveLoading] = useState(false);
+  const [w2LiveError, setW2LiveError] = useState<string | null>(null);
+  const [w2RefreshIntervalSec, setW2RefreshIntervalSec] = useState<0 | 10 | 30 | 60>(0);
 
   // Window 1 (Frozen Monday candidate pool) state
   const [showCandidatePool, setShowCandidatePool] = useState(true);
@@ -295,8 +344,68 @@ export const TuesdayWorkspace: React.FC<TuesdayWorkspaceProps> = ({
   const [selectedCandCodes, setSelectedCandCodes] = useState<Set<string>>(new Set());
 
   const refreshReqRef = useRef<{ id: number; inFlight: boolean }>({ id: 0, inFlight: false });
+  const w2LiveReqRef = useRef<{
+    id: number;
+    controller: AbortController | null;
+    inFlight: boolean;
+  }>({ id: 0, controller: null, inFlight: false });
+  const w2LiveQuotesRef = useRef<Record<string, LiveQuote>>({});
+  const w2AutoFetchedRunIdRef = useRef<number | null>(null);
+  const matchedRowsRef = useRef<TuesdayMatchedRow[]>(matchedRows);
+  matchedRowsRef.current = matchedRows;
   const detailRef = useRef<TuesdayRunDetail | null>(detail);
   detailRef.current = detail;
+
+  const handleRefreshW2LiveQuotes = useCallback(async (opts?: { skipIfInFlight?: boolean }) => {
+    const rows = matchedRowsRef.current;
+    if (rows.length === 0) return;
+    if (opts?.skipIfInFlight && w2LiveReqRef.current.inFlight) return;
+
+    w2LiveReqRef.current.controller?.abort();
+    const controller = new AbortController();
+    const reqId = w2LiveReqRef.current.id + 1;
+    w2LiveReqRef.current = { id: reqId, controller, inFlight: true };
+    setW2LiveLoading(true);
+    setW2LiveError(null);
+
+    try {
+      const seen = new Set<string>();
+      const queryItems: Array<{ code: string; tx_symbol: string }> = [];
+      for (const r of rows) {
+        const code = (r.code || '').trim();
+        if (!code || seen.has(code)) continue;
+        seen.add(code);
+        queryItems.push({
+          code,
+          tx_symbol: r.tx_symbol || toAshareTxSymbol(code),
+        });
+      }
+      if (queryItems.length === 0) return;
+
+      const { quotes, source } = await fetchLiveQuotes(queryItems, true, {
+        signal: controller.signal,
+      });
+      if (w2LiveReqRef.current.id !== reqId) return;
+      w2LiveQuotesRef.current = quotes;
+      setW2LiveQuotes(quotes);
+      setW2LiveSource(source);
+      setW2LiveUpdatedAt(new Date().toLocaleTimeString('zh-CN', { hour12: false }));
+    } catch (err: unknown) {
+      if (
+        w2LiveReqRef.current.id !== reqId ||
+        controller.signal.aborted ||
+        (err instanceof DOMException && err.name === 'AbortError')
+      ) {
+        return;
+      }
+      setW2LiveError(err instanceof Error ? err.message : '窗口二实时行情获取失败');
+    } finally {
+      if (w2LiveReqRef.current.id === reqId) {
+        w2LiveReqRef.current.inFlight = false;
+        setW2LiveLoading(false);
+      }
+    }
+  }, []);
 
   const handleRefreshTuesday = useCallback(async (opts?: { skipIfInFlight?: boolean }) => {
     const cur = detailRef.current;
@@ -313,6 +422,7 @@ export const TuesdayWorkspace: React.FC<TuesdayWorkspaceProps> = ({
       if (refreshReqRef.current.id !== reqId) return;
       const nextMatched = res.matched_pool || [];
       const nextW3 = res.window3_pool || [];
+      matchedRowsRef.current = nextMatched;
       setMatchedRows(nextMatched);
       setWindow3Rows(nextW3);
       setWindow2Frozen(Boolean(res.window2_frozen));
@@ -324,6 +434,62 @@ export const TuesdayWorkspace: React.FC<TuesdayWorkspaceProps> = ({
       setRefreshedAt(res.refreshed_at || '');
       setWedRefreshedAt(res.wed_refreshed_at || '');
       setStatusMessage(res.message || '');
+
+      const nextQuotes: Record<string, LiveQuote> = {};
+      const prevQuotes = w2LiveQuotesRef.current;
+      for (const r of nextMatched) {
+        const code = (r.code || '').trim();
+        if (!code) continue;
+        if (
+          res.market_state === 'wed_trading' &&
+          r.wed_price != null &&
+          Number.isFinite(r.wed_price) &&
+          r.wed_price > 0
+        ) {
+          nextQuotes[code] = {
+            code,
+            price: r.wed_price,
+            changePct:
+              r.wed_change_pct != null && Number.isFinite(r.wed_change_pct) ? r.wed_change_pct : 0,
+            amountYuan: r.wed_amount != null && Number.isFinite(r.wed_amount) ? r.wed_amount : 0,
+          };
+        } else if (
+          res.market_state === 'trading' &&
+          Number.isFinite(r.tue_price) &&
+          r.tue_price > 0
+        ) {
+          nextQuotes[code] = {
+            code,
+            price: r.tue_price,
+            changePct:
+              r.tue_change_pct != null && Number.isFinite(r.tue_change_pct) ? r.tue_change_pct : 0,
+            amountYuan: Number.isFinite(r.tue_cum_amount) ? r.tue_cum_amount : 0,
+          };
+        } else if (prevQuotes[code]) {
+          nextQuotes[code] = prevQuotes[code];
+        }
+      }
+      w2LiveQuotesRef.current = nextQuotes;
+      setW2LiveQuotes(nextQuotes);
+      if (
+        (res.market_state === 'trading' || res.market_state === 'wed_trading') &&
+        Object.keys(nextQuotes).length > 0
+      ) {
+        setW2LiveSource(res.quote_source || '后端实时');
+        setW2LiveUpdatedAt(
+          (res.market_state === 'wed_trading' ? res.wed_refreshed_at : res.refreshed_at) ||
+            new Date().toLocaleTimeString('zh-CN', { hour12: false }),
+        );
+        setW2LiveError(null);
+      }
+
+      const hasMissingLiveQuote = nextMatched.some(
+        (r) => Boolean(r.code) && !nextQuotes[r.code],
+      );
+      if (hasMissingLiveQuote && w2AutoFetchedRunIdRef.current !== cur.id) {
+        w2AutoFetchedRunIdRef.current = cur.id;
+        void handleRefreshW2LiveQuotes();
+      }
 
       // Clean up any selected Window 2 checkboxes that were atomically moved to Window 3
       const movedSet = new Set(nextW3.map((r) => r.code));
@@ -358,17 +524,33 @@ export const TuesdayWorkspace: React.FC<TuesdayWorkspaceProps> = ({
     } catch (err: unknown) {
       if (refreshReqRef.current.id !== reqId) return;
       setRefreshError(err instanceof Error ? err.message : '周二见实时筛选刷新失败');
+      if (
+        w2AutoFetchedRunIdRef.current !== cur.id &&
+        matchedRowsRef.current.some((r) => Boolean(r.code) && !w2LiveQuotesRef.current[r.code])
+      ) {
+        w2AutoFetchedRunIdRef.current = cur.id;
+        void handleRefreshW2LiveQuotes();
+      }
     } finally {
       if (refreshReqRef.current.id === reqId) {
         refreshReqRef.current.inFlight = false;
         setRefreshLoading(false);
       }
     }
-  }, [onDetailUpdated]);
+  }, [onDetailUpdated, handleRefreshW2LiveQuotes]);
 
   useEffect(() => {
     refreshReqRef.current.id += 1;
     refreshReqRef.current.inFlight = false;
+    w2LiveReqRef.current.controller?.abort();
+    w2LiveReqRef.current = { id: w2LiveReqRef.current.id + 1, controller: null, inFlight: false };
+    w2LiveQuotesRef.current = {};
+    w2AutoFetchedRunIdRef.current = null;
+    setW2LiveQuotes({});
+    setW2LiveSource('');
+    setW2LiveUpdatedAt('');
+    setW2LiveError(null);
+    setW2LiveLoading(false);
     setRefreshError(null);
     setStatusMessage('');
     setCandPage(1);
@@ -377,6 +559,7 @@ export const TuesdayWorkspace: React.FC<TuesdayWorkspaceProps> = ({
     setSelectedCandCodes(new Set());
 
     if (!detail) {
+      matchedRowsRef.current = [];
       setWindow3Rows([]);
       setMatchedRows([]);
       setWindow2Frozen(false);
@@ -390,6 +573,7 @@ export const TuesdayWorkspace: React.FC<TuesdayWorkspaceProps> = ({
       return;
     }
 
+    matchedRowsRef.current = detail.matched_pool || [];
     setWindow3Rows(detail.window3_pool || []);
     setMatchedRows(detail.matched_pool || []);
     setWindow2Frozen(Boolean(detail.window2_frozen));
@@ -400,6 +584,11 @@ export const TuesdayWorkspace: React.FC<TuesdayWorkspaceProps> = ({
     setWedRefreshedAt(detail.wed_last_refreshed_at || '');
     setMarketState(null);
     void handleRefreshTuesday();
+
+    return () => {
+      w2LiveReqRef.current.controller?.abort();
+      w2LiveReqRef.current.inFlight = false;
+    };
   }, [detail?.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
@@ -426,6 +615,15 @@ export const TuesdayWorkspace: React.FC<TuesdayWorkspaceProps> = ({
     }, refreshIntervalSec * 1000);
     return () => window.clearInterval(timer);
   }, [refreshIntervalSec, detail?.id, marketState, handleRefreshTuesday]);
+
+  // Window 2 independent live-quote auto-refresh (works on any trading day, even after W2/W3 freeze).
+  useEffect(() => {
+    if (w2RefreshIntervalSec <= 0 || !detail || matchedRows.length === 0) return;
+    const timer = window.setInterval(() => {
+      void handleRefreshW2LiveQuotes({ skipIfInFlight: true });
+    }, w2RefreshIntervalSec * 1000);
+    return () => window.clearInterval(timer);
+  }, [w2RefreshIntervalSec, detail?.id, matchedRows.length, handleRefreshW2LiveQuotes]);
 
   const handleStartSubmit = (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
@@ -543,6 +741,17 @@ export const TuesdayWorkspace: React.FC<TuesdayWorkspaceProps> = ({
         if (cmp !== 0) return cmp;
         return (b.tue_vs_mon_full_ratio ?? 0) - (a.tue_vs_mon_full_ratio ?? 0);
       }
+      if (matchedSortKey === 'live_price' || matchedSortKey === 'live_change_pct') {
+        const la = resolveWindow2LiveQuote(a, w2LiveQuotes[a.code], marketState);
+        const lb = resolveWindow2LiveQuote(b, w2LiveQuotes[b.code], marketState);
+        const va = matchedSortKey === 'live_price' ? la.price : la.changePct;
+        const vb = matchedSortKey === 'live_price' ? lb.price : lb.changePct;
+        if (va == null && vb == null) return 0;
+        if (va == null) return 1;
+        if (vb == null) return -1;
+        const diff = va - vb;
+        return matchedSortAsc ? diff : -diff;
+      }
       const va = a[matchedSortKey];
       const vb = b[matchedSortKey];
       if (va == null && vb == null) return 0;
@@ -551,7 +760,7 @@ export const TuesdayWorkspace: React.FC<TuesdayWorkspaceProps> = ({
       const diff = Number(va) - Number(vb);
       return matchedSortAsc ? diff : -diff;
     });
-  }, [matchedRows, matchedSearch, matchedSortKey, matchedSortAsc]);
+  }, [matchedRows, matchedSearch, matchedSortKey, matchedSortAsc, w2LiveQuotes, marketState]);
 
   const filteredCandidates = useMemo(() => {
     const src = detail?.candidate_pool || [];
@@ -1354,6 +1563,9 @@ export const TuesdayWorkspace: React.FC<TuesdayWorkspaceProps> = ({
                       ? `周二（${detail.tue_date}）收盘后名单已锁定，周三不再重算成交额；触发突破周二最高价的标的自动移入窗口三，未触发标的保留在此供复盘对比`
                       : `仅在冻结候选池（${detail.candidate_pool.length} 只）中动态筛选：周二当日成交金额 ＞ 该股周一总成交金额`}
                     {refreshedAt ? ` · 周二更新于 ${refreshedAt}` : ''}
+                    {w2LiveUpdatedAt
+                      ? ` · ${w2LiveSource || '实时'}行情更新于 ${w2LiveUpdatedAt}`
+                      : ''}
                   </p>
                 </div>
 
@@ -1369,6 +1581,32 @@ export const TuesdayWorkspace: React.FC<TuesdayWorkspaceProps> = ({
                       {refreshLoading ? '刷新中...' : '刷新周二对比'}
                     </button>
                   )}
+
+                  <div className="inline-flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled={w2LiveLoading || matchedRows.length === 0}
+                      onClick={() => void handleRefreshW2LiveQuotes()}
+                      className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg bg-brand/10 hover:bg-brand/20 border border-brand/30 text-xs font-medium text-brand disabled:opacity-50 transition-colors cursor-pointer"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${w2LiveLoading ? 'animate-spin' : ''}`} />
+                      {w2LiveLoading ? '行情刷新中...' : '刷新实时行情'}
+                    </button>
+                    <select
+                      value={w2RefreshIntervalSec}
+                      onChange={(e) =>
+                        setW2RefreshIntervalSec(Number(e.target.value) as 0 | 10 | 30 | 60)
+                      }
+                      aria-label="窗口二实时行情自动刷新间隔"
+                      title="窗口二实时行情自动刷新间隔"
+                      className="h-8 px-2 rounded-lg border border-control bg-canvas text-xs text-ink focus:outline-none focus:border-brand cursor-pointer"
+                    >
+                      <option value={0}>手动</option>
+                      <option value={10}>10s</option>
+                      <option value={30}>30s</option>
+                      <option value={60}>60s</option>
+                    </select>
+                  </div>
 
                   <div className="relative">
                     <Search className="w-3.5 h-3.5 text-ink-muted absolute left-2.5 top-1/2 -translate-y-1/2" />
@@ -1411,6 +1649,12 @@ export const TuesdayWorkspace: React.FC<TuesdayWorkspaceProps> = ({
                 </div>
               </div>
 
+              {w2LiveError && (
+                <div className="px-3 py-2 rounded-lg bg-crimson/10 border border-crimson/30 text-xs text-crimson">
+                  {w2LiveError}
+                </div>
+              )}
+
               {matchedExportError && (
                 <div className="px-3 py-2 rounded-lg bg-crimson/10 border border-crimson/30 text-xs text-crimson">
                   {matchedExportError}
@@ -1451,83 +1695,331 @@ export const TuesdayWorkspace: React.FC<TuesdayWorkspaceProps> = ({
                         <th scope="col" className="py-2 px-2.5 font-medium">板块</th>
                         <th
                           scope="col"
-                          onClick={() => handleMatchedSort('taxonomy')}
-                          title="按行业与主题中文拼音排序（无行业/主题排在最后）"
-                          className="py-2 px-2.5 font-medium cursor-pointer hover:text-ink select-none whitespace-nowrap"
+                          aria-sort={
+                            matchedSortKey === 'taxonomy'
+                              ? matchedSortAsc
+                                ? 'ascending'
+                                : 'descending'
+                              : undefined
+                          }
+                          className="py-2 px-2.5 font-medium whitespace-nowrap"
                         >
-                          行业 / 主题{matchedSortKey === 'taxonomy' ? (matchedSortAsc ? ' ↑' : ' ↓') : ''}
+                          <button
+                            type="button"
+                            aria-description="Sortable"
+                            onClick={() => handleMatchedSort('taxonomy')}
+                            title="按行业与主题中文拼音排序（无行业/主题排在最后）"
+                            className="inline-flex items-center min-h-[24px] hover:text-ink focus-visible:outline-2 focus-visible:outline-brand rounded cursor-pointer"
+                          >
+                            行业 / 主题
+                            {matchedSortKey === 'taxonomy' && (
+                              <span aria-hidden="true" className="ml-0.5">
+                                {matchedSortAsc ? '↑' : '↓'}
+                              </span>
+                            )}
+                          </button>
                         </th>
                         <th
                           scope="col"
-                          onClick={() => handleMatchedSort('tue_price')}
-                          className="py-2 px-2.5 font-medium text-right cursor-pointer hover:text-ink select-none text-brand"
+                          aria-sort={
+                            matchedSortKey === 'live_price'
+                              ? matchedSortAsc
+                                ? 'ascending'
+                                : 'descending'
+                              : undefined
+                          }
+                          className="py-2 px-2.5 font-medium text-right text-brand whitespace-nowrap"
                         >
-                          周二价格{matchedSortKey === 'tue_price' ? (matchedSortAsc ? ' ↑' : ' ↓') : ''}
+                          <button
+                            type="button"
+                            aria-description="Sortable"
+                            onClick={() => handleMatchedSort('live_price')}
+                            className="inline-flex items-center justify-end min-h-[24px] hover:text-ink focus-visible:outline-2 focus-visible:outline-brand rounded cursor-pointer"
+                          >
+                            实时价
+                            {matchedSortKey === 'live_price' && (
+                              <span aria-hidden="true" className="ml-0.5">
+                                {matchedSortAsc ? '↑' : '↓'}
+                              </span>
+                            )}
+                          </button>
                         </th>
                         <th
                           scope="col"
-                          onClick={() => handleMatchedSort('tue_change_pct')}
-                          className="py-2 px-2.5 font-medium text-right cursor-pointer hover:text-ink select-none text-brand"
+                          aria-sort={
+                            matchedSortKey === 'live_change_pct'
+                              ? matchedSortAsc
+                                ? 'ascending'
+                                : 'descending'
+                              : undefined
+                          }
+                          className="py-2 px-2.5 font-medium text-right text-brand whitespace-nowrap"
                         >
-                          周二涨跌{matchedSortKey === 'tue_change_pct' ? (matchedSortAsc ? ' ↑' : ' ↓') : ''}
+                          <button
+                            type="button"
+                            aria-description="Sortable"
+                            onClick={() => handleMatchedSort('live_change_pct')}
+                            className="inline-flex items-center justify-end min-h-[24px] hover:text-ink focus-visible:outline-2 focus-visible:outline-brand rounded cursor-pointer"
+                          >
+                            实时涨跌
+                            {matchedSortKey === 'live_change_pct' && (
+                              <span aria-hidden="true" className="ml-0.5">
+                                {matchedSortAsc ? '↑' : '↓'}
+                              </span>
+                            )}
+                          </button>
                         </th>
                         <th
                           scope="col"
-                          onClick={() => handleMatchedSort('tue_high')}
-                          className="py-2 px-2.5 font-medium text-right cursor-pointer hover:text-ink select-none"
+                          aria-sort={
+                            matchedSortKey === 'tue_price'
+                              ? matchedSortAsc
+                                ? 'ascending'
+                                : 'descending'
+                              : undefined
+                          }
+                          className="py-2 px-2.5 font-medium text-right whitespace-nowrap"
                         >
-                          周二最高{matchedSortKey === 'tue_high' ? (matchedSortAsc ? ' ↑' : ' ↓') : ''}
+                          <button
+                            type="button"
+                            aria-description="Sortable"
+                            onClick={() => handleMatchedSort('tue_price')}
+                            className="inline-flex items-center justify-end min-h-[24px] hover:text-ink focus-visible:outline-2 focus-visible:outline-brand rounded cursor-pointer"
+                          >
+                            周二价格
+                            {matchedSortKey === 'tue_price' && (
+                              <span aria-hidden="true" className="ml-0.5">
+                                {matchedSortAsc ? '↑' : '↓'}
+                              </span>
+                            )}
+                          </button>
+                        </th>
+                        <th
+                          scope="col"
+                          aria-sort={
+                            matchedSortKey === 'tue_change_pct'
+                              ? matchedSortAsc
+                                ? 'ascending'
+                                : 'descending'
+                              : undefined
+                          }
+                          className="py-2 px-2.5 font-medium text-right whitespace-nowrap"
+                        >
+                          <button
+                            type="button"
+                            aria-description="Sortable"
+                            onClick={() => handleMatchedSort('tue_change_pct')}
+                            className="inline-flex items-center justify-end min-h-[24px] hover:text-ink focus-visible:outline-2 focus-visible:outline-brand rounded cursor-pointer"
+                          >
+                            周二涨跌
+                            {matchedSortKey === 'tue_change_pct' && (
+                              <span aria-hidden="true" className="ml-0.5">
+                                {matchedSortAsc ? '↑' : '↓'}
+                              </span>
+                            )}
+                          </button>
+                        </th>
+                        <th
+                          scope="col"
+                          aria-sort={
+                            matchedSortKey === 'tue_high'
+                              ? matchedSortAsc
+                                ? 'ascending'
+                                : 'descending'
+                              : undefined
+                          }
+                          className="py-2 px-2.5 font-medium text-right whitespace-nowrap"
+                        >
+                          <button
+                            type="button"
+                            aria-description="Sortable"
+                            onClick={() => handleMatchedSort('tue_high')}
+                            className="inline-flex items-center justify-end min-h-[24px] hover:text-ink focus-visible:outline-2 focus-visible:outline-brand rounded cursor-pointer"
+                          >
+                            周二最高
+                            {matchedSortKey === 'tue_high' && (
+                              <span aria-hidden="true" className="ml-0.5">
+                                {matchedSortAsc ? '↑' : '↓'}
+                              </span>
+                            )}
+                          </button>
                         </th>
                         {showWedPreviewOnW2 && (
                           <th
                             scope="col"
-                            onClick={() => handleMatchedSort('wed_high')}
-                            className="py-2 px-2.5 font-medium text-right cursor-pointer hover:text-ink select-none"
+                            aria-sort={
+                              matchedSortKey === 'wed_high'
+                                ? matchedSortAsc
+                                  ? 'ascending'
+                                  : 'descending'
+                                : undefined
+                            }
+                            className="py-2 px-2.5 font-medium text-right whitespace-nowrap"
                           >
-                            周三最高{matchedSortKey === 'wed_high' ? (matchedSortAsc ? ' ↑' : ' ↓') : ''}
+                            <button
+                              type="button"
+                              aria-description="Sortable"
+                              onClick={() => handleMatchedSort('wed_high')}
+                              className="inline-flex items-center justify-end min-h-[24px] hover:text-ink focus-visible:outline-2 focus-visible:outline-brand rounded cursor-pointer"
+                            >
+                              周三最高
+                              {matchedSortKey === 'wed_high' && (
+                                <span aria-hidden="true" className="ml-0.5">
+                                  {matchedSortAsc ? '↑' : '↓'}
+                                </span>
+                              )}
+                            </button>
                           </th>
                         )}
                         <th
                           scope="col"
-                          onClick={() => handleMatchedSort('tue_cum_amount')}
-                          className="py-2 px-2.5 font-medium text-right cursor-pointer hover:text-ink select-none text-brand"
+                          aria-sort={
+                            matchedSortKey === 'tue_cum_amount'
+                              ? matchedSortAsc
+                                ? 'ascending'
+                                : 'descending'
+                              : undefined
+                          }
+                          className="py-2 px-2.5 font-medium text-right text-brand whitespace-nowrap"
                         >
-                          周二当日额{matchedSortKey === 'tue_cum_amount' ? (matchedSortAsc ? ' ↑' : ' ↓') : ''}
+                          <button
+                            type="button"
+                            aria-description="Sortable"
+                            onClick={() => handleMatchedSort('tue_cum_amount')}
+                            className="inline-flex items-center justify-end min-h-[24px] hover:text-ink focus-visible:outline-2 focus-visible:outline-brand rounded cursor-pointer"
+                          >
+                            周二当日额
+                            {matchedSortKey === 'tue_cum_amount' && (
+                              <span aria-hidden="true" className="ml-0.5">
+                                {matchedSortAsc ? '↑' : '↓'}
+                              </span>
+                            )}
+                          </button>
                         </th>
                         <th
                           scope="col"
-                          onClick={() => handleMatchedSort('mon_amount')}
-                          className="py-2 px-2.5 font-medium text-right cursor-pointer hover:text-ink select-none"
+                          aria-sort={
+                            matchedSortKey === 'mon_amount'
+                              ? matchedSortAsc
+                                ? 'ascending'
+                                : 'descending'
+                              : undefined
+                          }
+                          className="py-2 px-2.5 font-medium text-right whitespace-nowrap"
                         >
-                          周一总成交额{matchedSortKey === 'mon_amount' ? (matchedSortAsc ? ' ↑' : ' ↓') : ''}
+                          <button
+                            type="button"
+                            aria-description="Sortable"
+                            onClick={() => handleMatchedSort('mon_amount')}
+                            className="inline-flex items-center justify-end min-h-[24px] hover:text-ink focus-visible:outline-2 focus-visible:outline-brand rounded cursor-pointer"
+                          >
+                            周一总成交额
+                            {matchedSortKey === 'mon_amount' && (
+                              <span aria-hidden="true" className="ml-0.5">
+                                {matchedSortAsc ? '↑' : '↓'}
+                              </span>
+                            )}
+                          </button>
                         </th>
                         <th
                           scope="col"
-                          onClick={() => handleMatchedSort('tue_vs_mon_full_ratio')}
-                          className="py-2 px-2.5 font-medium text-right cursor-pointer hover:text-ink select-none text-brand"
+                          aria-sort={
+                            matchedSortKey === 'tue_vs_mon_full_ratio'
+                              ? matchedSortAsc
+                                ? 'ascending'
+                                : 'descending'
+                              : undefined
+                          }
+                          className="py-2 px-2.5 font-medium text-right text-brand whitespace-nowrap"
                         >
-                          超周一量比{matchedSortKey === 'tue_vs_mon_full_ratio' ? (matchedSortAsc ? ' ↑' : ' ↓') : ''}
+                          <button
+                            type="button"
+                            aria-description="Sortable"
+                            onClick={() => handleMatchedSort('tue_vs_mon_full_ratio')}
+                            className="inline-flex items-center justify-end min-h-[24px] hover:text-ink focus-visible:outline-2 focus-visible:outline-brand rounded cursor-pointer"
+                          >
+                            超周一量比
+                            {matchedSortKey === 'tue_vs_mon_full_ratio' && (
+                              <span aria-hidden="true" className="ml-0.5">
+                                {matchedSortAsc ? '↑' : '↓'}
+                              </span>
+                            )}
+                          </button>
                         </th>
                         <th
                           scope="col"
-                          onClick={() => handleMatchedSort('diff_amount')}
-                          className="py-2 px-2.5 font-medium text-right cursor-pointer hover:text-ink select-none"
+                          aria-sort={
+                            matchedSortKey === 'diff_amount'
+                              ? matchedSortAsc
+                                ? 'ascending'
+                                : 'descending'
+                              : undefined
+                          }
+                          className="py-2 px-2.5 font-medium text-right whitespace-nowrap"
                         >
-                          超额增量{matchedSortKey === 'diff_amount' ? (matchedSortAsc ? ' ↑' : ' ↓') : ''}
+                          <button
+                            type="button"
+                            aria-description="Sortable"
+                            onClick={() => handleMatchedSort('diff_amount')}
+                            className="inline-flex items-center justify-end min-h-[24px] hover:text-ink focus-visible:outline-2 focus-visible:outline-brand rounded cursor-pointer"
+                          >
+                            超额增量
+                            {matchedSortKey === 'diff_amount' && (
+                              <span aria-hidden="true" className="ml-0.5">
+                                {matchedSortAsc ? '↑' : '↓'}
+                              </span>
+                            )}
+                          </button>
                         </th>
                         <th
                           scope="col"
-                          onClick={() => handleMatchedSort('mon_amount_rank')}
-                          className="py-2 px-2.5 font-medium text-right cursor-pointer hover:text-ink select-none"
+                          aria-sort={
+                            matchedSortKey === 'mon_amount_rank'
+                              ? matchedSortAsc
+                                ? 'ascending'
+                                : 'descending'
+                              : undefined
+                          }
+                          className="py-2 px-2.5 font-medium text-right whitespace-nowrap"
                         >
-                          周一额排{matchedSortKey === 'mon_amount_rank' ? (matchedSortAsc ? ' ↑' : ' ↓') : ''}
+                          <button
+                            type="button"
+                            aria-description="Sortable"
+                            onClick={() => handleMatchedSort('mon_amount_rank')}
+                            className="inline-flex items-center justify-end min-h-[24px] hover:text-ink focus-visible:outline-2 focus-visible:outline-brand rounded cursor-pointer"
+                          >
+                            周一额排
+                            {matchedSortKey === 'mon_amount_rank' && (
+                              <span aria-hidden="true" className="ml-0.5">
+                                {matchedSortAsc ? '↑' : '↓'}
+                              </span>
+                            )}
+                          </button>
                         </th>
                         <th
                           scope="col"
-                          onClick={() => handleMatchedSort('mcap_yi')}
-                          className="py-2 px-2.5 font-medium text-right cursor-pointer hover:text-ink select-none"
+                          aria-sort={
+                            matchedSortKey === 'mcap_yi'
+                              ? matchedSortAsc
+                                ? 'ascending'
+                                : 'descending'
+                              : undefined
+                          }
+                          className="py-2 px-2.5 font-medium text-right whitespace-nowrap"
                         >
-                          总市值(亿){matchedSortKey === 'mcap_yi' ? (matchedSortAsc ? ' ↑' : ' ↓') : ''}
+                          <button
+                            type="button"
+                            aria-description="Sortable"
+                            onClick={() => handleMatchedSort('mcap_yi')}
+                            className="inline-flex items-center justify-end min-h-[24px] hover:text-ink focus-visible:outline-2 focus-visible:outline-brand rounded cursor-pointer"
+                          >
+                            总市值(亿)
+                            {matchedSortKey === 'mcap_yi' && (
+                              <span aria-hidden="true" className="ml-0.5">
+                                {matchedSortAsc ? '↑' : '↓'}
+                              </span>
+                            )}
+                          </button>
                         </th>
                         <th scope="col" className="py-2 px-2.5 font-medium text-center">操作</th>
                       </tr>
@@ -1535,11 +2027,18 @@ export const TuesdayWorkspace: React.FC<TuesdayWorkspaceProps> = ({
                     <tbody className="divide-y divide-hairline">
                       {filteredMatched.map((row, rowIdx) => {
                         const checked = selectedMatchedCodes.has(row.code);
+                        const live = resolveWindow2LiveQuote(
+                          row,
+                          w2LiveQuotes[row.code],
+                          marketState,
+                        );
                         return (
                           <tr
                             key={row.code}
                             onClick={() => {
-                              const list = filteredMatched.map(toStockRowFromMatched);
+                              const list = filteredMatched.map((item) =>
+                                toStockRowFromMatched(item, w2LiveQuotes[item.code]),
+                              );
                               onOpenKline(list[rowIdx], list, rowIdx);
                             }}
                             className={`transition-colors cursor-pointer ${
@@ -1570,10 +2069,21 @@ export const TuesdayWorkspace: React.FC<TuesdayWorkspaceProps> = ({
                               <StockThemeCell row={row} />
                             </td>
                             <td className="py-2 px-2.5 text-right tabular-nums font-semibold text-ink bg-brand/5">
-                              {row.tue_price.toFixed(2)}
+                              {live.price != null ? live.price.toFixed(2) : '-'}
                             </td>
                             <td
                               className={`py-2 px-2.5 text-right tabular-nums font-semibold bg-brand/5 ${pctColorClass(
+                                live.changePct,
+                                colorScheme,
+                              )}`}
+                            >
+                              {formatPct(live.changePct)}
+                            </td>
+                            <td className="py-2 px-2.5 text-right tabular-nums font-medium text-ink">
+                              {row.tue_price.toFixed(2)}
+                            </td>
+                            <td
+                              className={`py-2 px-2.5 text-right tabular-nums font-medium ${pctColorClass(
                                 row.tue_change_pct,
                                 colorScheme,
                               )}`}
@@ -1628,7 +2138,9 @@ export const TuesdayWorkspace: React.FC<TuesdayWorkspaceProps> = ({
                                   type="button"
                                   onClick={(e) => {
                                     e.stopPropagation();
-                                    const list = filteredMatched.map(toStockRowFromMatched);
+                                    const list = filteredMatched.map((item) =>
+                                      toStockRowFromMatched(item, w2LiveQuotes[item.code]),
+                                    );
                                     onOpenKline(list[rowIdx], list, rowIdx);
                                   }}
                                   title="查看 K 线"
