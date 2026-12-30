@@ -1,8 +1,11 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   Archive,
   ArchiveRestore,
+  ArrowDown,
+  ArrowUp,
+  ArrowUpDown,
   CandlestickChart,
   CheckCircle2,
   ExternalLink,
@@ -54,6 +57,21 @@ import {
   type ThemePushLongbridgeResponse,
   type ThemeStockItem,
 } from '../types/screener';
+
+type ThemeSortKey =
+  | 'live_price'
+  | 'live_change_pct'
+  | 'live_amount'
+  | 'days_30d'
+  | 'updated_at';
+
+const THEME_SORT_LABELS: Record<ThemeSortKey, string> = {
+  live_price: '实时价',
+  live_change_pct: '涨跌幅',
+  live_amount: '成交额',
+  days_30d: '30日上榜',
+  updated_at: '更新时间',
+};
 
 interface ThemeReviewWorkspaceProps {
   initialTarget?: { market: ThemeMarketType; themeId: number } | null;
@@ -108,6 +126,10 @@ export const ThemeReviewWorkspace: React.FC<ThemeReviewWorkspaceProps> = ({
   const [relevanceFilter, setRelevanceFilter] = useState<RelevanceType | ''>('');
   const [characterFilter, setCharacterFilter] = useState<CharacterType | ''>('');
   const [recognitionFilter, setRecognitionFilter] = useState<RecognitionType | ''>('');
+  const [sortKey, setSortKey] = useState<ThemeSortKey | null>(null);
+  const [sortAsc, setSortAsc] = useState(false);
+  const [sortStatusText, setSortStatusText] = useState('');
+  const tableCaptionId = useId();
 
   // Quick-add form
   const [symbolInput, setSymbolInput] = useState('');
@@ -205,6 +227,12 @@ export const ThemeReviewWorkspace: React.FC<ThemeReviewWorkspaceProps> = ({
   }, [loadThemes]);
 
   useEffect(() => {
+    setSortKey(null);
+    setSortAsc(false);
+    setSortStatusText('');
+  }, [market]);
+
+  useEffect(() => {
     if (market === 'us') {
       api
         .getLongbridgeStatus()
@@ -251,22 +279,111 @@ export const ThemeReviewWorkspace: React.FC<ThemeReviewWorkspaceProps> = ({
   }, [selectedThemeId]);
 
   const displayedStocks = useMemo(() => {
-    if (market !== 'ashare') return stocks;
-    const q = searchFilter.trim().toLowerCase();
-    if (!q) return stocks;
-    return stocks.filter((row) => {
-      const code6 = normalizeAshareCode6(row.symbol);
-      const autoConcepts = conceptsMap[code6] || [];
-      return (
-        row.symbol.toLowerCase().includes(q) ||
-        row.name.toLowerCase().includes(q) ||
-        (row.sub_theme || '').toLowerCase().includes(q) ||
-        (row.core_logic || '').toLowerCase().includes(q) ||
-        row.other_themes.some((ot) => ot.name.toLowerCase().includes(q)) ||
-        autoConcepts.some((c) => c.toLowerCase().includes(q))
-      );
+    let filtered = stocks;
+    if (market === 'ashare') {
+      const q = searchFilter.trim().toLowerCase();
+      if (q) {
+        filtered = stocks.filter((row) => {
+          const code6 = normalizeAshareCode6(row.symbol);
+          const autoConcepts = conceptsMap[code6] || [];
+          return (
+            row.symbol.toLowerCase().includes(q) ||
+            row.name.toLowerCase().includes(q) ||
+            (row.sub_theme || '').toLowerCase().includes(q) ||
+            (row.core_logic || '').toLowerCase().includes(q) ||
+            row.other_themes.some((ot) => ot.name.toLowerCase().includes(q)) ||
+            autoConcepts.some((c) => c.toLowerCase().includes(q))
+          );
+        });
+      }
+    }
+
+    const activeSortKey =
+      sortKey &&
+      (market === 'ashare' ||
+        (sortKey !== 'live_price' &&
+          sortKey !== 'live_change_pct' &&
+          sortKey !== 'live_amount'))
+        ? sortKey
+        : null;
+
+    if (!activeSortKey) return filtered;
+
+    const getSortValue = (row: ThemeStockItem, key: ThemeSortKey): number | null => {
+      if (key === 'live_price' || key === 'live_change_pct' || key === 'live_amount') {
+        const code6 = normalizeAshareCode6(row.symbol);
+        const lq = code6 ? liveQuotes[code6] : undefined;
+        if (!lq) return null;
+        const val =
+          key === 'live_price'
+            ? lq.price
+            : key === 'live_change_pct'
+              ? lq.changePct
+              : lq.amountYuan;
+        return Number.isFinite(val) ? val : null;
+      }
+      if (key === 'days_30d') {
+        const days = row.appearance_30d?.days_30d;
+        return typeof days === 'number' && Number.isFinite(days) ? days : null;
+      }
+      if (key === 'updated_at') {
+        const ts = Date.parse(row.updated_at);
+        return Number.isFinite(ts) ? ts : null;
+      }
+      return null;
+    };
+
+    return [...filtered].sort((a, b) => {
+      const va = getSortValue(a, activeSortKey);
+      const vb = getSortValue(b, activeSortKey);
+      if (va == null && vb == null) return 0;
+      if (va == null) return 1;
+      if (vb == null) return -1;
+      const diff = va - vb;
+      if (diff !== 0) return sortAsc ? diff : -diff;
+      if (activeSortKey === 'days_30d') {
+        const streakDiff =
+          (b.appearance_30d?.streak_days ?? 0) - (a.appearance_30d?.streak_days ?? 0);
+        if (streakDiff !== 0) return streakDiff;
+        return (
+          (b.appearance_30d?.strategy_hits_30d ?? 0) -
+          (a.appearance_30d?.strategy_hits_30d ?? 0)
+        );
+      }
+      return 0;
     });
-  }, [market, stocks, searchFilter, conceptsMap]);
+  }, [market, stocks, searchFilter, conceptsMap, sortKey, sortAsc, liveQuotes]);
+
+  const handleSort = (key: ThemeSortKey) => {
+    let nextAsc = false;
+    if (sortKey === key) {
+      nextAsc = !sortAsc;
+      setSortAsc(nextAsc);
+    } else {
+      setSortKey(key);
+      setSortAsc(false);
+    }
+    const dirLabel = nextAsc ? '升序' : '降序';
+    setSortStatusText(
+      `已按${THEME_SORT_LABELS[key]}${dirLabel}排列，共 ${displayedStocks.length} 只标的`,
+    );
+  };
+
+  const getAriaSort = (key: ThemeSortKey): 'ascending' | 'descending' | undefined => {
+    if (sortKey !== key) return undefined;
+    return sortAsc ? 'ascending' : 'descending';
+  };
+
+  const renderSortIcon = (key: ThemeSortKey) => {
+    if (sortKey !== key) {
+      return <ArrowUpDown aria-hidden="true" className="w-3 h-3 text-ink-muted/60 shrink-0" />;
+    }
+    return sortAsc ? (
+      <ArrowUp aria-hidden="true" className="w-3 h-3 text-brand shrink-0" />
+    ) : (
+      <ArrowDown aria-hidden="true" className="w-3 h-3 text-brand shrink-0" />
+    );
+  };
 
   const stocksKey = useMemo(() => {
     if (stocks.length === 0) return '';
@@ -1350,41 +1467,119 @@ export const ThemeReviewWorkspace: React.FC<ThemeReviewWorkspaceProps> = ({
                     />
                   )
                 ) : (
-                <div className="overflow-x-auto max-h-[62vh]">
-                  <table className="w-full text-left border-collapse">
-                    <thead className="sticky top-0 z-10 bg-[#F9FAFB]">
-                      <tr className="border-b border-hairline text-[11px] font-semibold text-ink-secondary whitespace-nowrap">
-                        <th className="py-3 px-3.5">#</th>
-                        <th className="py-3 px-3.5">代码 / 名称</th>
-                        {selectedTheme.market === 'ashare' && (
-                          <>
-                            <th className="py-3 px-3.5 whitespace-nowrap">核心主题</th>
-                            <th className="py-3 px-3.5 text-right whitespace-nowrap">实时价</th>
-                            <th className="py-3 px-3.5 text-right whitespace-nowrap">涨跌幅</th>
-                            <th className="py-3 px-3.5 text-right whitespace-nowrap">成交额</th>
-                          </>
-                        )}
-                        <th
-                          className="py-3 px-3.5 text-right whitespace-nowrap"
-                          title="近 30 天内出现在趋势选股结果中的去重交易日数"
-                        >
-                          30日上榜
-                        </th>
-                        <th className="py-3 px-3.5 whitespace-nowrap">细分方向</th>
-                        {selectedTheme.market === 'ashare' && (
-                          <>
-                            <th className="py-3 px-3.5">相关度（纯度）</th>
-                            <th className="py-3 px-3.5">股性（弹性）</th>
-                            <th className="py-3 px-3.5">历史辨识度</th>
-                          </>
-                        )}
-                        <th className="py-3 px-3.5 min-w-[240px]">
-                          {selectedTheme.market === 'ashare' ? '一句话实锤' : '一句话逻辑'}
-                        </th>
-                        <th className="py-3 px-3.5 whitespace-nowrap">更新时间</th>
-                        <th className="py-3 px-3.5 text-right whitespace-nowrap">操作</th>
-                      </tr>
-                    </thead>
+                <>
+                  <p role="status" className="sr-only">
+                    {sortStatusText}
+                  </p>
+                  <div
+                    role="region"
+                    aria-labelledby={tableCaptionId}
+                    tabIndex={0}
+                    className="overflow-x-auto max-h-[62vh]"
+                  >
+                    <table className="w-full text-left border-collapse">
+                      <caption id={tableCaptionId} className="sr-only">
+                        {selectedTheme.name} 细分领域复盘标的列表
+                      </caption>
+                      <thead className="sticky top-0 z-10 bg-[#F9FAFB]">
+                        <tr className="border-b border-hairline text-[11px] font-semibold text-ink-secondary whitespace-nowrap">
+                          <th scope="col" className="py-3 px-3.5">#</th>
+                          <th scope="col" className="py-3 px-3.5">代码 / 名称</th>
+                          {selectedTheme.market === 'ashare' && (
+                            <>
+                              <th scope="col" className="py-3 px-3.5 whitespace-nowrap">核心主题</th>
+                              <th
+                                scope="col"
+                                aria-sort={getAriaSort('live_price')}
+                                className="p-0 text-right whitespace-nowrap"
+                              >
+                                <button
+                                  type="button"
+                                  aria-description="Sortable"
+                                  onClick={() => handleSort('live_price')}
+                                  className="w-full min-h-[24px] py-3 px-3.5 inline-flex items-center justify-end gap-1 font-semibold hover:text-ink focus-visible:outline-offset-[-2px] transition-colors cursor-pointer"
+                                >
+                                  <span>实时价</span>
+                                  {renderSortIcon('live_price')}
+                                </button>
+                              </th>
+                              <th
+                                scope="col"
+                                aria-sort={getAriaSort('live_change_pct')}
+                                className="p-0 text-right whitespace-nowrap"
+                              >
+                                <button
+                                  type="button"
+                                  aria-description="Sortable"
+                                  onClick={() => handleSort('live_change_pct')}
+                                  className="w-full min-h-[24px] py-3 px-3.5 inline-flex items-center justify-end gap-1 font-semibold hover:text-ink focus-visible:outline-offset-[-2px] transition-colors cursor-pointer"
+                                >
+                                  <span>涨跌幅</span>
+                                  {renderSortIcon('live_change_pct')}
+                                </button>
+                              </th>
+                              <th
+                                scope="col"
+                                aria-sort={getAriaSort('live_amount')}
+                                className="p-0 text-right whitespace-nowrap"
+                              >
+                                <button
+                                  type="button"
+                                  aria-description="Sortable"
+                                  onClick={() => handleSort('live_amount')}
+                                  className="w-full min-h-[24px] py-3 px-3.5 inline-flex items-center justify-end gap-1 font-semibold hover:text-ink focus-visible:outline-offset-[-2px] transition-colors cursor-pointer"
+                                >
+                                  <span>成交额</span>
+                                  {renderSortIcon('live_amount')}
+                                </button>
+                              </th>
+                            </>
+                          )}
+                          <th
+                            scope="col"
+                            aria-sort={getAriaSort('days_30d')}
+                            className="p-0 text-right whitespace-nowrap"
+                            title="近 30 天内出现在趋势选股结果中的去重交易日数"
+                          >
+                            <button
+                              type="button"
+                              aria-description="Sortable"
+                              onClick={() => handleSort('days_30d')}
+                              className="w-full min-h-[24px] py-3 px-3.5 inline-flex items-center justify-end gap-1 font-semibold hover:text-ink focus-visible:outline-offset-[-2px] transition-colors cursor-pointer"
+                            >
+                              <span>30日上榜</span>
+                              {renderSortIcon('days_30d')}
+                            </button>
+                          </th>
+                          <th scope="col" className="py-3 px-3.5 whitespace-nowrap">细分方向</th>
+                          {selectedTheme.market === 'ashare' && (
+                            <>
+                              <th scope="col" className="py-3 px-3.5">相关度（纯度）</th>
+                              <th scope="col" className="py-3 px-3.5">股性（弹性）</th>
+                              <th scope="col" className="py-3 px-3.5">历史辨识度</th>
+                            </>
+                          )}
+                          <th scope="col" className="py-3 px-3.5 min-w-[240px]">
+                            {selectedTheme.market === 'ashare' ? '一句话实锤' : '一句话逻辑'}
+                          </th>
+                          <th
+                            scope="col"
+                            aria-sort={getAriaSort('updated_at')}
+                            className="p-0 whitespace-nowrap"
+                          >
+                            <button
+                              type="button"
+                              aria-description="Sortable"
+                              onClick={() => handleSort('updated_at')}
+                              className="w-full min-h-[24px] py-3 px-3.5 inline-flex items-center justify-start gap-1 font-semibold hover:text-ink focus-visible:outline-offset-[-2px] transition-colors cursor-pointer"
+                            >
+                              <span>更新时间</span>
+                              {renderSortIcon('updated_at')}
+                            </button>
+                          </th>
+                          <th scope="col" className="py-3 px-3.5 text-right whitespace-nowrap">操作</th>
+                        </tr>
+                      </thead>
                     <tbody className="divide-y divide-[#F1F3F5] text-xs bg-surface">
                       {loadingStocks ? (
                         <tr>
@@ -1790,8 +1985,9 @@ export const ThemeReviewWorkspace: React.FC<ThemeReviewWorkspaceProps> = ({
                         })
                       )}
                     </tbody>
-                  </table>
-                </div>
+                    </table>
+                  </div>
+                </>
                 )}
               </section>
             </>
