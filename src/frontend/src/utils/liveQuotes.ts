@@ -120,11 +120,23 @@ function fetchEastmoneyBatch(
     let settled = false;
     const win = window as unknown as Record<string, unknown>;
 
-    const cleanup = () => {
-      try {
-        delete win[cbName];
-      } catch {
-        win[cbName] = undefined;
+    const cleanup = (deferCallbackRemoval = false) => {
+      if (deferCallbackRemoval) {
+        // Replace with a no-op first so late JSONP responses don't throw ReferenceError.
+        win[cbName] = () => {};
+        window.setTimeout(() => {
+          try {
+            delete win[cbName];
+          } catch {
+            win[cbName] = undefined;
+          }
+        }, 60_000);
+      } else {
+        try {
+          delete win[cbName];
+        } catch {
+          win[cbName] = undefined;
+        }
       }
       if (script.parentNode) {
         script.parentNode.removeChild(script);
@@ -134,7 +146,7 @@ function fetchEastmoneyBatch(
     const timer = window.setTimeout(() => {
       if (settled) return;
       settled = true;
-      cleanup();
+      cleanup(true);
       reject(new Error('东方财富实时行情请求超时'));
     }, timeoutMs);
 

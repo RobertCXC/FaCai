@@ -121,7 +121,7 @@ export async function openExternalURL(url: string): Promise<void> {
   window.open(parsed.href, '_blank', 'noopener,noreferrer');
 }
 
-function triggerWebTextDownload(filename: string, content: string, mimeType: string): string {
+export function triggerWebTextDownload(filename: string, content: string, mimeType: string): string {
   const blob = new Blob([content], { type: mimeType });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
@@ -132,15 +132,6 @@ function triggerWebTextDownload(filename: string, content: string, mimeType: str
   document.body.removeChild(a);
   window.setTimeout(() => URL.revokeObjectURL(url), 1000);
   return filename;
-}
-
-export async function saveCSVWithBOM(filename: string, content: string): Promise<string> {
-  const withBOM = content.startsWith('\ufeff') ? content : `\ufeff${content}`;
-  const bridge = getWailsBridge();
-  if (bridge?.SaveFileDialog) {
-    return bridge.SaveFileDialog(filename, withBOM);
-  }
-  return triggerWebTextDownload(filename, withBOM, 'text/csv;charset=utf-8;');
 }
 
 function parseFilenameFromContentDisposition(

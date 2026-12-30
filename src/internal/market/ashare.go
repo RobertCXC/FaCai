@@ -302,10 +302,6 @@ func (c *Client) fetchTencentRankPage(ctx context.Context, httpClient *http.Clie
 	return nil, fmt.Errorf("腾讯行情排行接口不可用（offset=%d）: %w", offset, lastErr)
 }
 
-func (c *Client) fetchTencentSnapshots(ctx context.Context, minDayAmountYuan float64, useProxy bool) ([]AShareSnapshot, error) {
-	return c.fetchTencentSnapshotsWithOpts(ctx, minDayAmountYuan, 0, false, useProxy)
-}
-
 func (c *Client) fetchTencentSnapshotsWithOpts(ctx context.Context, minDayAmountYuan float64, maxRawCount int, includeBSE bool, useProxy bool) ([]AShareSnapshot, error) {
 	httpClient := c.ashareHTTP(useProxy)
 	rows := make([]AShareSnapshot, 0)

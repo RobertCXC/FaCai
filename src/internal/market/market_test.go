@@ -1377,14 +1377,51 @@ func TestFetchTencentSnapshotsWaveConcurrency(t *testing.T) {
 	defer srv.Close()
 
 	c := newTestClient(Endpoints{TencentRankURL: srv.URL}, now, nil)
-	snaps, err := c.fetchTencentSnapshots(ctx, 0, false)
+	snaps, err := c.fetchTencentSnapshotsWithOpts(ctx, 0, 0, false, false)
 	if err != nil {
-		t.Fatalf("fetchTencentSnapshots failed: %v", err)
+		t.Fatalf("fetchTencentSnapshotsWithOpts failed: %v", err)
 	}
 	if len(snaps) != 401 {
 		t.Fatalf("expected 401 rows across 3 pages, got %d", len(snaps))
 	}
 	if snaps[0].Code != "600000" || snaps[200].Code != "000000" || snaps[400].Code != "300001" {
 		t.Fatalf("expected offset-ordered results, got first=%s mid=%s last=%s", snaps[0].Code, snaps[200].Code, snaps[400].Code)
+	}
+}
+
+func TestFetchAShareTopTurnoverStopsAtTopNAndIncludesBSE(t *testing.T) {
+	var pageCalls atomic.Int32
+	txRankSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		pageCalls.Add(1)
+		offset := r.URL.Query().Get("offset")
+		if offset != "0" {
+			t.Fatalf("expected only offset=0 fetched for topN=3, got offset=%s", offset)
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"code": 0,
+			"data": map[string]any{
+				"rank_list": []map[string]any{
+					{"code": "sh600519", "name": "贵州茅台", "turnover": "500000"},
+					{"code": "bj830799", "name": "北交测试", "turnover": "450000"},
+					{"code": "sz000001", "name": "*ST测试", "turnover": "400000"},
+					{"code": "sz300750", "name": "宁德时代", "turnover": "350000"},
+				},
+			},
+		})
+	}))
+	defer txRankSrv.Close()
+
+	client := NewClient(ClientOptions{
+		Endpoints: Endpoints{TencentRankURL: txRankSrv.URL},
+	})
+	rows, src, err := client.FetchAShareTopTurnover(context.Background(), 3, false)
+	if err != nil {
+		t.Fatalf("FetchAShareTopTurnover failed: %v", err)
+	}
+	if pageCalls.Load() != 1 || len(rows) != 3 || !strings.Contains(src, "腾讯") {
+		t.Fatalf("calls=%d len=%d src=%q", pageCalls.Load(), len(rows), src)
+	}
+	if rows[1].Code != "830799" || rows[1].Board != "北交所" {
+		t.Fatalf("expected bj830799 preserved in raw top 3, got %+v", rows[1])
 	}
 }

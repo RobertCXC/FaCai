@@ -559,7 +559,7 @@ export const TuesdayWorkspace: React.FC<TuesdayWorkspaceProps> = ({
       w2LiveReqRef.current.controller?.abort();
       w2LiveReqRef.current.inFlight = false;
     };
-  }, [detail?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [detail?.id]);
 
   useEffect(() => {
     if (!detail) return;

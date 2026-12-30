@@ -268,16 +268,12 @@ func (c *Client) postTradingViewScan(ctx context.Context, payload map[string]any
 			Perf3M:            floatPtrOrNil(raw["Perf.3M"]),
 			Perf6M:            floatPtrOrNil(raw["Perf.6M"]),
 			PerfY:             floatPtrOrNil(raw["Perf.Y"]),
-			PerfYTD:           floatPtrOrNil(raw["Perf.YTD"]),
 			SMA10:             floatPtrOrNil(raw["SMA10"]),
-			SMA20:             floatPtrOrNil(raw["SMA20"]),
 			SMA50:             floatPtrOrNil(raw["SMA50"]),
 			SMA150:            floatPtrOrNil(raw["SMA150"]),
 			SMA200:            floatPtrOrNil(raw["SMA200"]),
 			High52W:           floatPtrOrNil(raw["price_52_week_high"]),
 			Low52W:            floatPtrOrNil(raw["price_52_week_low"]),
-			VolatilityM:       floatPtrOrNil(raw["Volatility.M"]),
-			VolatilityW:       floatPtrOrNil(raw["Volatility.W"]),
 			Raw:               raw,
 		})
 	}

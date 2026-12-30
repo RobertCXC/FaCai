@@ -938,9 +938,6 @@ func RunTuesdayFreezeWithClock(
 	}
 
 	frozenAt := shNow.Format("2006-01-02T15:04:05-07:00")
-	if strings.Contains(frozenAt, "Z") {
-		frozenAt = shNow.Format(time.RFC3339)
-	}
 	duration := RoundHalfEven(time.Since(t0).Seconds(), 2)
 
 	safeEmit(emit, "完成", 100.0, len(candidatePool), len(candidatePool), len(candidatePool),
