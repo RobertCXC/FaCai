@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -15,9 +16,9 @@ type fakeTuesdayProvider struct {
 	snapshotSrc       string
 	dailyMap          map[string][]Bar
 	conceptsMap       map[string][]string
-	topTurnoverCalls  int
-	fullSnapshotCalls int
-	dailyCalls        int
+	topTurnoverCalls  atomic.Int64
+	fullSnapshotCalls atomic.Int64
+	dailyCalls        atomic.Int64
 }
 
 func (f *fakeTuesdayProvider) FetchIndexDaily(_ context.Context, code string, _ int, _ bool) ([]Bar, error) {
@@ -28,7 +29,7 @@ func (f *fakeTuesdayProvider) FetchIndexDaily(_ context.Context, code string, _ 
 }
 
 func (f *fakeTuesdayProvider) FetchTopTurnoverSnapshots(_ context.Context, topN int, _ bool) ([]AShareCandidate, string, error) {
-	f.topTurnoverCalls++
+	f.topTurnoverCalls.Add(1)
 	src := f.topSnapshots
 	if len(src) == 0 {
 		src = f.snapshots
@@ -40,12 +41,12 @@ func (f *fakeTuesdayProvider) FetchTopTurnoverSnapshots(_ context.Context, topN 
 }
 
 func (f *fakeTuesdayProvider) FetchFullSnapshots(_ context.Context, _ bool) ([]AShareCandidate, string, error) {
-	f.fullSnapshotCalls++
+	f.fullSnapshotCalls.Add(1)
 	return f.snapshots, f.snapshotSrc, nil
 }
 
 func (f *fakeTuesdayProvider) FetchDaily(_ context.Context, code string, _ int, _ bool) ([]Bar, string, error) {
-	f.dailyCalls++
+	f.dailyCalls.Add(1)
 	return f.dailyMap[code], "tx", nil
 }
 
@@ -166,11 +167,11 @@ func TestTuesdayFreezeAndLiveComparison(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RunTuesdayFreezeWithClock failed: %v", err)
 	}
-	if prov.topTurnoverCalls != 1 || prov.fullSnapshotCalls != 0 {
-		t.Fatalf("expected direct Monday TopN path without full snapshot: topCalls=%d fullCalls=%d", prov.topTurnoverCalls, prov.fullSnapshotCalls)
+	if prov.topTurnoverCalls.Load() != 1 || prov.fullSnapshotCalls.Load() != 0 {
+		t.Fatalf("expected direct Monday TopN path without full snapshot: topCalls=%d fullCalls=%d", prov.topTurnoverCalls.Load(), prov.fullSnapshotCalls.Load())
 	}
-	if prov.dailyCalls != 2 {
-		t.Fatalf("expected daily klines fetched only for 2 surviving Top-3 stocks (600519, 688981), got %d", prov.dailyCalls)
+	if prov.dailyCalls.Load() != 2 {
+		t.Fatalf("expected daily klines fetched only for 2 surviving Top-3 stocks (600519, 688981), got %d", prov.dailyCalls.Load())
 	}
 	if out.Stats["excluded_in_top_count"] != 1 || out.Stats["monday_top_count"] != 2 {
 		t.Fatalf("expected 1 excluded (bj830799) without backfill leaving 2, got stats=%+v", out.Stats)
@@ -301,8 +302,8 @@ func TestTuesdayNonMondayFallsBackToHistoricalDaily(t *testing.T) {
 	if err != nil {
 		t.Fatalf("historical non-Monday freeze failed: %v", err)
 	}
-	if prov.topTurnoverCalls != 0 || prov.fullSnapshotCalls != 1 {
-		t.Fatalf("expected historical fallback path: topCalls=%d fullCalls=%d", prov.topTurnoverCalls, prov.fullSnapshotCalls)
+	if prov.topTurnoverCalls.Load() != 0 || prov.fullSnapshotCalls.Load() != 1 {
+		t.Fatalf("expected historical fallback path: topCalls=%d fullCalls=%d", prov.topTurnoverCalls.Load(), prov.fullSnapshotCalls.Load())
 	}
 	// TopN=2 had 600519 (#1) and *ST测试 (#2). Dropping *ST测试 must NOT backfill 300750 (#3).
 	if len(out.CandidatePool) != 1 || out.CandidatePool[0]["code"] != "600519" {

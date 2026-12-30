@@ -4,13 +4,14 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"sync/atomic"
 	"testing"
 )
 
 type stubConceptMarketProvider struct {
 	concepts map[string][]string
 	errs     map[string]error
-	calls    int
+	calls    atomic.Int64
 }
 
 func (s *stubConceptMarketProvider) FetchAShareSnapshots(context.Context, float64, bool) ([]AShareCandidate, string, error) {
@@ -30,7 +31,7 @@ func (s *stubConceptMarketProvider) FetchUSDailyBatch(context.Context, []string,
 }
 
 func (s *stubConceptMarketProvider) FetchCoreConcepts(_ context.Context, code string, _ bool) ([]string, error) {
-	s.calls++
+	s.calls.Add(1)
 	if err, ok := s.errs[code]; ok {
 		return nil, err
 	}
@@ -72,8 +73,8 @@ func TestEnrichAShareRowThemes(t *testing.T) {
 	if err := EnrichAShareRowThemes(context.Background(), provider, runs, industryByCode, 4, false, nil); err != nil {
 		t.Fatalf("EnrichAShareRowThemes: %v", err)
 	}
-	if provider.calls != 3 {
-		t.Fatalf("expected 3 deduplicated concept calls, got %d", provider.calls)
+	if got := provider.calls.Load(); got != 3 {
+		t.Fatalf("expected 3 deduplicated concept calls, got %d", got)
 	}
 
 	r1 := runs[0].Results[0]

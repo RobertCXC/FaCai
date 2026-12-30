@@ -95,6 +95,7 @@ func clearLongbridgeEnv(t *testing.T) {
 		"LONGBRIDGE_OAUTH_CLIENT_ID",
 		"LONGBRIDGE_HTTP_URL",
 		"LONGBRIDGE_REGION",
+		"LONGPORT_REGION",
 	} {
 		t.Setenv(k, "")
 	}
@@ -178,6 +179,19 @@ func TestLoadCredentialsAndStatusRedaction(t *testing.T) {
 	}
 	if strings.Contains(oauthCreds.String(), "mock_oauth_client_id") {
 		t.Fatalf("oauth client id leaked in String()")
+	}
+
+	// LONGPORT_REGION=cn fallback aligns with .env.example.
+	clearLongbridgeEnv(t)
+	t.Setenv("LONGPORT_REGION", "cn")
+	cnFallbackCreds := LoadCredentials(emptyDataDir)
+	if !cnFallbackCreds.UseCNDirect || cnFallbackCreds.HttpURL != DefaultCNHTTPURL {
+		t.Fatalf("expected LONGPORT_REGION=cn to enable CN direct, got %+v", cnFallbackCreds)
+	}
+	t.Setenv("LONGBRIDGE_REGION", "global")
+	overrideCreds := LoadCredentials(emptyDataDir)
+	if overrideCreds.UseCNDirect || overrideCreds.HttpURL != "" {
+		t.Fatalf("expected LONGBRIDGE_REGION to take precedence over LONGPORT_REGION, got %+v", overrideCreds)
 	}
 }
 

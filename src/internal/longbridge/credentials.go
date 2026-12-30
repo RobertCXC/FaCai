@@ -95,6 +95,9 @@ func LoadCredentials(dataDir string) Credentials {
 	oauthClientID := lookup("LONGBRIDGE_OAUTH_CLIENT_ID")
 	httpURL := lookup("LONGBRIDGE_HTTP_URL")
 	region := lookup("LONGBRIDGE_REGION")
+	if region == "" {
+		region = lookup("LONGPORT_REGION")
+	}
 
 	useCNDirect := strings.EqualFold(region, "cn") || strings.Contains(strings.ToLower(httpURL), "longbridge.cn")
 	if useCNDirect && httpURL == "" {

@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -449,9 +450,9 @@ func TestWednesdayRefreshThreeWindowsAndConceptsAPI(t *testing.T) {
 	}))
 	defer quoteUpstream.Close()
 
-	f10Calls := 0
+	var f10Calls atomic.Int64
 	f10Srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		f10Calls++
+		f10Calls.Add(1)
 		code := r.URL.Query().Get("code")
 		if code == "SH600519" {
 			_ = json.NewEncoder(w).Encode(map[string]any{
@@ -580,15 +581,15 @@ func TestWednesdayRefreshThreeWindowsAndConceptsAPI(t *testing.T) {
 	if resp.StatusCode != http.StatusOK || len(cResp.Concepts["600519.SH"]) != 2 || cResp.Concepts["600519.SH"][0] != "白酒概念" {
 		t.Fatalf("unexpected concepts response: status=%d %+v", resp.StatusCode, cResp)
 	}
-	callsBefore := f10Calls
+	callsBefore := f10Calls.Load()
 	resp, err = http.Get(ts.URL + "/api/quotes/concepts?codes=600519")
 	if err != nil {
 		t.Fatal(err)
 	}
 	_ = json.NewDecoder(resp.Body).Decode(&cResp)
 	_ = resp.Body.Close()
-	if len(cResp.Concepts["600519"]) != 2 || f10Calls != callsBefore {
-		t.Fatalf("expected concepts cache hit for 600519, calls before=%d after=%d", callsBefore, f10Calls)
+	if len(cResp.Concepts["600519"]) != 2 || f10Calls.Load() != callsBefore {
+		t.Fatalf("expected concepts cache hit for 600519, calls before=%d after=%d", callsBefore, f10Calls.Load())
 	}
 }
 
