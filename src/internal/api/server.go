@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"log/slog"
 	"net/http"
 	"path"
 	"strconv"
@@ -580,8 +581,12 @@ func (s *Server) handleExportRun(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "运行记录不存在")
 		return
 	}
-	_, _ = s.opts.DB.EnrichRunDetailAppearances(r.Context(), detail, s.tradingDaysProvider())
-	_ = s.opts.DB.EnrichRunDetailThemes(r.Context(), detail)
+	if _, err := s.opts.DB.EnrichRunDetailAppearances(r.Context(), detail, s.tradingDaysProvider()); err != nil {
+		slog.Warn("enrich run export appearances failed", "run_id", runID, "err", err)
+	}
+	if err := s.opts.DB.EnrichRunDetailThemes(r.Context(), detail); err != nil {
+		slog.Warn("enrich run export themes failed", "run_id", runID, "err", err)
+	}
 	if format == "codes" {
 		content := db.FormatCodesText(detail.Results)
 		filename := fmt.Sprintf("%s_%s_run%d_codes.txt", detail.Market, detail.Strategy, runID)

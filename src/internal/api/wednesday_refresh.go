@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strings"
 	"sync"
@@ -98,7 +99,9 @@ func (s *Server) handleRefreshWednesdayRun(w http.ResponseWriter, r *http.Reques
 		detail.TuesdayPool = tuesdayPool
 		detail.WednesdayPool = wednesdayPool
 		detail.OverlapPool = overlapPool
-		_ = s.opts.DB.EnrichWednesdayDetailThemes(r.Context(), detail)
+		if err := s.opts.DB.EnrichWednesdayDetailThemes(r.Context(), detail); err != nil {
+			slog.Warn("enrich wednesday refresh themes failed", "run_id", detail.ID, "err", err)
+		}
 
 		writeJSON(w, http.StatusOK, map[string]any{
 			"run_id":           detail.ID,

@@ -963,6 +963,85 @@ func TestFetchLiveQuotesTencentAndEastmoneyFallback(t *testing.T) {
 	}
 }
 
+func TestFetchLiveQuotesSuspendedVsUpstreamError(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 4, 20, 14, 0, 0, 0, shanghaiLoc)
+
+	// 1. All-suspended Tencent response (valid 38+ fields with price=0) returns empty slice, no error, and no Eastmoney fallback.
+	emCalled := false
+	emShouldNotRun := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		emCalled = true
+		w.WriteHeader(http.StatusBadGateway)
+	}))
+	defer emShouldNotRun.Close()
+
+	suspFields := make([]string, 40)
+	suspFields[0] = "1"
+	suspFields[1] = "停牌股"
+	suspFields[2] = "600519"
+	suspFields[3] = "0.00"
+	suspFields[4] = "1500.00"
+	suspTx := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = fmt.Fprintf(w, `v_sh600519="%s";`, strings.Join(suspFields, "~"))
+	}))
+	defer suspTx.Close()
+
+	c1 := newTestClient(Endpoints{
+		TencentQuoteURL:   suspTx.URL + "?q=",
+		EastmoneyUlistURL: emShouldNotRun.URL,
+	}, now, nil)
+	quotes, err := c1.FetchLiveQuotes(ctx, []string{"600519"})
+	if err != nil {
+		t.Fatalf("expected nil error for suspended batch, got %v", err)
+	}
+	if len(quotes) != 0 || emCalled {
+		t.Fatalf("expected empty quotes without Eastmoney fallback, got len=%d emCalled=%v", len(quotes), emCalled)
+	}
+
+	// 2. Tencent HTTP 502 -> Eastmoney all-suspended ("-") returns empty slice, no error.
+	failTx := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusBadGateway)
+	}))
+	defer failTx.Close()
+
+	suspEM := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"data": map[string]any{
+				"diff": []map[string]any{
+					{"f12": "600519", "f2": "-"},
+				},
+			},
+		})
+	}))
+	defer suspEM.Close()
+
+	c2 := newTestClient(Endpoints{
+		TencentQuoteURL:   failTx.URL + "?q=",
+		EastmoneyUlistURL: suspEM.URL,
+	}, now, nil)
+	quotes, err = c2.FetchLiveQuotes(ctx, []string{"600519"})
+	if err != nil {
+		t.Fatalf("expected nil error for suspended Eastmoney batch, got %v", err)
+	}
+	if len(quotes) != 0 {
+		t.Fatalf("expected 0 quotes, got %d", len(quotes))
+	}
+
+	// 3. Empty/unrecognized body on both upstreams still returns an error.
+	emptySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"data":null}`))
+	}))
+	defer emptySrv.Close()
+
+	c3 := newTestClient(Endpoints{
+		TencentQuoteURL:   emptySrv.URL + "?q=",
+		EastmoneyUlistURL: emptySrv.URL,
+	}, now, nil)
+	if _, err := c3.FetchLiveQuotes(ctx, []string{"600519"}); err == nil {
+		t.Fatal("expected error when both upstreams return empty/null payloads")
+	}
+}
+
 func TestFetchAShareIndexDaily(t *testing.T) {
 	ctx := context.Background()
 	now := time.Date(2026, 12, 26, 10, 0, 0, 0, shanghaiLoc)

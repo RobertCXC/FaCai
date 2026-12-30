@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"strings"
 
@@ -208,8 +209,12 @@ func (s *Server) handleExportBatch(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "批量运行记录不存在")
 		return
 	}
-	_, _ = s.opts.DB.EnrichBatchDetailAppearances(r.Context(), detail, s.tradingDaysProvider())
-	_ = s.opts.DB.EnrichBatchDetailThemes(r.Context(), detail)
+	if _, err := s.opts.DB.EnrichBatchDetailAppearances(r.Context(), detail, s.tradingDaysProvider()); err != nil {
+		slog.Warn("enrich batch export appearances failed", "batch_id", batchID, "err", err)
+	}
+	if err := s.opts.DB.EnrichBatchDetailThemes(r.Context(), detail); err != nil {
+		slog.Warn("enrich batch export themes failed", "batch_id", batchID, "err", err)
+	}
 
 	suffix := ""
 	if minHits > 1 {

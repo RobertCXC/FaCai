@@ -1174,201 +1174,219 @@ func (d *DB) ImportThemes(
 		return nil, fmt.Errorf("invalid on_duplicate mode %q: must be skip or update", onDuplicate)
 	}
 
-	var (
-		tx *sql.Tx
-		q  queryExecutor
-	)
-	if dryRun {
-		q = d.Read
-	} else {
-		tx, err = d.Write.BeginTx(ctx, nil)
-		if err != nil {
-			return nil, fmt.Errorf("begin import themes tx: %w", err)
+	run := func(q queryExecutor, tx *sql.Tx) (*ThemeImportReport, error) {
+		now := nowISO()
+		report := &ThemeImportReport{
+			DryRun:      dryRun,
+			Market:      normMarket,
+			OnDuplicate: dupMode,
+			Warnings:    []string{},
+			Themes:      make([]ThemeImportThemeReport, 0, len(payload)),
 		}
-		q = tx
-	}
-	rollback := func() {
-		if tx != nil {
-			_ = tx.Rollback()
-		}
-	}
 
-	now := nowISO()
-	report := &ThemeImportReport{
-		DryRun:      dryRun,
-		Market:      normMarket,
-		OnDuplicate: dupMode,
-		Warnings:    []string{},
-		Themes:      make([]ThemeImportThemeReport, 0, len(payload)),
-	}
+		// Track virtual/created themes and links so duplicate names/symbols within the same payload
+		// produce consistent counts in both dry-run and real transaction commit modes.
+		virtualThemes := make(map[string]map[string]int64)
+		themeIDByName := make(map[string]int64)
 
-	// Track virtual/created themes and links so duplicate names/symbols within the same payload
-	// produce consistent counts in both dry-run and real transaction commit modes.
-	virtualThemes := make(map[string]map[string]int64)
-	themeIDByName := make(map[string]int64)
-
-	for _, t := range payload {
-		themeName, err := validateThemeName(t.Name)
-		if err != nil {
-			rollback()
-			return nil, err
-		}
-		themeDesc, err := validateThemeDesc(t.Description)
-		if err != nil {
-			rollback()
-			return nil, err
-		}
-		rowErrors := make([]ThemeImportStockError, len(t.Errors))
-		copy(rowErrors, t.Errors)
-		warnings := make([]string, len(t.Warnings))
-		copy(warnings, t.Warnings)
-		report.ErrorCount += len(rowErrors)
-
-		var (
-			themeID       *int64
-			action        string
-			existingLinks map[string]int64
-		)
-
-		if knownLinks, seenInPayload := virtualThemes[themeName]; seenInPayload {
-			action = "merge"
-			report.MergedThemes++
-			existingLinks = knownLinks
-			if id, ok := themeIDByName[themeName]; ok {
-				idCopy := id
-				themeID = &idCopy
+		for _, t := range payload {
+			themeName, err := validateThemeName(t.Name)
+			if err != nil {
+				return nil, err
 			}
-		} else {
+			themeDesc, err := validateThemeDesc(t.Description)
+			if err != nil {
+				return nil, err
+			}
+			rowErrors := make([]ThemeImportStockError, len(t.Errors))
+			copy(rowErrors, t.Errors)
+			warnings := make([]string, len(t.Warnings))
+			copy(warnings, t.Warnings)
+			report.ErrorCount += len(rowErrors)
+
 			var (
-				existingID   int64
-				existingDesc string
+				themeID       *int64
+				action        string
+				existingLinks map[string]int64
 			)
-			err = q.QueryRowContext(
-				ctx,
-				"SELECT id, description FROM themes WHERE name = ? AND market = ?",
-				themeName, normMarket,
-			).Scan(&existingID, &existingDesc)
-			if err != nil && !errors.Is(err, sql.ErrNoRows) {
-				rollback()
-				return nil, fmt.Errorf("lookup theme %q: %w", themeName, err)
-			}
 
-			if err == nil {
-				idCopy := existingID
-				themeID = &idCopy
+			if knownLinks, seenInPayload := virtualThemes[themeName]; seenInPayload {
 				action = "merge"
 				report.MergedThemes++
-				existingLinks = make(map[string]int64)
-
-				linkRows, qErr := q.QueryContext(ctx, "SELECT id, symbol FROM stock_themes WHERE theme_id = ?", existingID)
-				if qErr != nil {
-					rollback()
-					return nil, fmt.Errorf("load existing links for theme %d: %w", existingID, qErr)
+				existingLinks = knownLinks
+				if id, ok := themeIDByName[themeName]; ok {
+					idCopy := id
+					themeID = &idCopy
 				}
-				for linkRows.Next() {
-					var (
-						lid int64
-						sym string
-					)
-					if sErr := linkRows.Scan(&lid, &sym); sErr != nil {
-						_ = linkRows.Close()
-						rollback()
-						return nil, sErr
+			} else {
+				var (
+					existingID   int64
+					existingDesc string
+				)
+				err = q.QueryRowContext(
+					ctx,
+					"SELECT id, description FROM themes WHERE name = ? AND market = ?",
+					themeName, normMarket,
+				).Scan(&existingID, &existingDesc)
+				if err != nil && !errors.Is(err, sql.ErrNoRows) {
+					return nil, fmt.Errorf("lookup theme %q: %w", themeName, err)
+				}
+
+				if err == nil {
+					idCopy := existingID
+					themeID = &idCopy
+					action = "merge"
+					report.MergedThemes++
+					existingLinks = make(map[string]int64)
+
+					linkRows, qErr := q.QueryContext(ctx, "SELECT id, symbol FROM stock_themes WHERE theme_id = ?", existingID)
+					if qErr != nil {
+						return nil, fmt.Errorf("load existing links for theme %d: %w", existingID, qErr)
 					}
-					existingLinks[sym] = lid
-				}
-				if rErr := linkRows.Err(); rErr != nil {
+					for linkRows.Next() {
+						var (
+							lid int64
+							sym string
+						)
+						if sErr := linkRows.Scan(&lid, &sym); sErr != nil {
+							_ = linkRows.Close()
+							return nil, sErr
+						}
+						existingLinks[sym] = lid
+					}
+					if rErr := linkRows.Err(); rErr != nil {
+						_ = linkRows.Close()
+						return nil, rErr
+					}
 					_ = linkRows.Close()
-					rollback()
-					return nil, rErr
-				}
-				_ = linkRows.Close()
 
-				if !dryRun {
-					if themeDesc != "" && strings.TrimSpace(existingDesc) == "" {
-						_, execErr := tx.ExecContext(ctx, "UPDATE themes SET description = ?, updated_at = ? WHERE id = ?", themeDesc, now, existingID)
+					if !dryRun {
+						if themeDesc != "" && strings.TrimSpace(existingDesc) == "" {
+							_, execErr := tx.ExecContext(ctx, "UPDATE themes SET description = ?, updated_at = ? WHERE id = ?", themeDesc, now, existingID)
+							if execErr != nil {
+								return nil, fmt.Errorf("update merged theme %d: %w", existingID, execErr)
+							}
+						} else {
+							if _, execErr := tx.ExecContext(ctx, "UPDATE themes SET updated_at = ? WHERE id = ?", now, existingID); execErr != nil {
+								return nil, fmt.Errorf("touch merged theme %d: %w", existingID, execErr)
+							}
+						}
+					}
+					themeIDByName[themeName] = existingID
+				} else {
+					action = "create"
+					report.CreatedThemes++
+					existingLinks = make(map[string]int64)
+					if !dryRun {
+						res, execErr := tx.ExecContext(
+							ctx,
+							`INSERT INTO themes (name, market, description, is_archived, created_at, updated_at)
+							 VALUES (?, ?, ?, 0, ?, ?)`,
+							themeName, normMarket, themeDesc, now, now,
+						)
 						if execErr != nil {
-							rollback()
-							return nil, fmt.Errorf("update merged theme %d: %w", existingID, execErr)
+							return nil, fmt.Errorf("insert theme %q: %w", themeName, execErr)
+						}
+						newID, idErr := res.LastInsertId()
+						if idErr != nil {
+							return nil, idErr
+						}
+						themeID = &newID
+						themeIDByName[themeName] = newID
+					}
+				}
+				virtualThemes[themeName] = existingLinks
+			}
+
+			if themeID != nil {
+				idCopy := *themeID
+				report.LastThemeID = &idCopy
+			}
+
+			tAdded := 0
+			tUpdated := 0
+			tSkipped := 0
+			stockReports := make([]ThemeImportStockReport, 0, len(t.Stocks))
+
+			for _, rawStock := range t.Stocks {
+				sym := strings.ToUpper(strings.TrimSpace(rawStock.Symbol))
+				if sym == "" {
+					return nil, fmt.Errorf("theme %q contains empty stock symbol", themeName)
+				}
+				name := strings.TrimSpace(rawStock.Name)
+				if name == "" {
+					name = sym
+				}
+				sub, sErr := validateSubTheme(rawStock.SubTheme)
+				if sErr != nil {
+					return nil, sErr
+				}
+				logic, sErr := validateCoreLogic(rawStock.CoreLogic)
+				if sErr != nil {
+					return nil, sErr
+				}
+				rel, ch, rec, sErr := validateStockTags(rawStock.Relevance, rawStock.Character, rawStock.Recognition)
+				if sErr != nil {
+					return nil, sErr
+				}
+
+				var status string
+				if linkID, exists := existingLinks[sym]; exists {
+					if dupMode == "update" {
+						tUpdated++
+						report.UpdatedStocks++
+						status = "update"
+						if !dryRun && linkID > 0 {
+							if _, execErr := tx.ExecContext(
+								ctx,
+								`INSERT INTO stocks (symbol, name, market, created_at)
+								 VALUES (?, ?, ?, ?)
+								 ON CONFLICT(symbol) DO UPDATE SET name = excluded.name`,
+								sym, name, normMarket, now,
+							); execErr != nil {
+								return nil, fmt.Errorf("upsert stock %s: %w", sym, execErr)
+							}
+							sets := []string{"updated_at = ?"}
+							args := []any{now}
+							if sub != "" {
+								sets = append(sets, "sub_theme = ?")
+								args = append(args, sub)
+							}
+							if rel != nil {
+								sets = append(sets, "relevance = ?")
+								args = append(args, *rel)
+							}
+							if ch != nil {
+								sets = append(sets, "character = ?")
+								args = append(args, *ch)
+							}
+							if rec != nil {
+								sets = append(sets, "recognition = ?")
+								args = append(args, *rec)
+							}
+							if logic != "" {
+								sets = append(sets, "core_logic = ?")
+								args = append(args, logic)
+							}
+							args = append(args, linkID)
+							if _, execErr := tx.ExecContext(
+								ctx,
+								fmt.Sprintf("UPDATE stock_themes SET %s WHERE id = ?", strings.Join(sets, ", ")),
+								args...,
+							); execErr != nil {
+								return nil, fmt.Errorf("update stock_theme %s: %w", sym, execErr)
+							}
 						}
 					} else {
-						if _, execErr := tx.ExecContext(ctx, "UPDATE themes SET updated_at = ? WHERE id = ?", now, existingID); execErr != nil {
-							rollback()
-							return nil, fmt.Errorf("touch merged theme %d: %w", existingID, execErr)
-						}
+						tSkipped++
+						report.SkippedStocks++
+						status = "skip"
 					}
-				}
-				themeIDByName[themeName] = existingID
-			} else {
-				action = "create"
-				report.CreatedThemes++
-				existingLinks = make(map[string]int64)
-				if !dryRun {
-					res, execErr := tx.ExecContext(
-						ctx,
-						`INSERT INTO themes (name, market, description, is_archived, created_at, updated_at)
-						 VALUES (?, ?, ?, 0, ?, ?)`,
-						themeName, normMarket, themeDesc, now, now,
-					)
-					if execErr != nil {
-						rollback()
-						return nil, fmt.Errorf("insert theme %q: %w", themeName, execErr)
-					}
-					newID, idErr := res.LastInsertId()
-					if idErr != nil {
-						rollback()
-						return nil, idErr
-					}
-					themeID = &newID
-					themeIDByName[themeName] = newID
-				}
-			}
-			virtualThemes[themeName] = existingLinks
-		}
-
-		if themeID != nil {
-			idCopy := *themeID
-			report.LastThemeID = &idCopy
-		}
-
-		tAdded := 0
-		tUpdated := 0
-		tSkipped := 0
-		stockReports := make([]ThemeImportStockReport, 0, len(t.Stocks))
-
-		for _, rawStock := range t.Stocks {
-			sym := strings.ToUpper(strings.TrimSpace(rawStock.Symbol))
-			if sym == "" {
-				rollback()
-				return nil, fmt.Errorf("theme %q contains empty stock symbol", themeName)
-			}
-			name := strings.TrimSpace(rawStock.Name)
-			if name == "" {
-				name = sym
-			}
-			sub, sErr := validateSubTheme(rawStock.SubTheme)
-			if sErr != nil {
-				rollback()
-				return nil, sErr
-			}
-			logic, sErr := validateCoreLogic(rawStock.CoreLogic)
-			if sErr != nil {
-				rollback()
-				return nil, sErr
-			}
-			rel, ch, rec, sErr := validateStockTags(rawStock.Relevance, rawStock.Character, rawStock.Recognition)
-			if sErr != nil {
-				rollback()
-				return nil, sErr
-			}
-
-			var status string
-			if linkID, exists := existingLinks[sym]; exists {
-				if dupMode == "update" {
-					tUpdated++
-					report.UpdatedStocks++
-					status = "update"
-					if !dryRun && linkID > 0 {
+				} else {
+					tAdded++
+					report.AddedStocks++
+					status = "add"
+					if !dryRun && themeID != nil {
 						if _, execErr := tx.ExecContext(
 							ctx,
 							`INSERT INTO stocks (symbol, name, market, created_at)
@@ -1376,120 +1394,74 @@ func (d *DB) ImportThemes(
 							 ON CONFLICT(symbol) DO UPDATE SET name = excluded.name`,
 							sym, name, normMarket, now,
 						); execErr != nil {
-							rollback()
 							return nil, fmt.Errorf("upsert stock %s: %w", sym, execErr)
 						}
-						sets := []string{"updated_at = ?"}
-						args := []any{now}
-						if sub != "" {
-							sets = append(sets, "sub_theme = ?")
-							args = append(args, sub)
-						}
-						if rel != nil {
-							sets = append(sets, "relevance = ?")
-							args = append(args, *rel)
-						}
-						if ch != nil {
-							sets = append(sets, "character = ?")
-							args = append(args, *ch)
-						}
-						if rec != nil {
-							sets = append(sets, "recognition = ?")
-							args = append(args, *rec)
-						}
-						if logic != "" {
-							sets = append(sets, "core_logic = ?")
-							args = append(args, logic)
-						}
-						args = append(args, linkID)
-						if _, execErr := tx.ExecContext(
+						res, execErr := tx.ExecContext(
 							ctx,
-							fmt.Sprintf("UPDATE stock_themes SET %s WHERE id = ?", strings.Join(sets, ", ")),
-							args...,
-						); execErr != nil {
-							rollback()
-							return nil, fmt.Errorf("update stock_theme %s: %w", sym, execErr)
+							`INSERT INTO stock_themes (symbol, theme_id, sub_theme, relevance, character, recognition, core_logic, updated_at)
+							 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+							sym,
+							*themeID,
+							sub,
+							nullableStringArg(rel),
+							nullableStringArg(ch),
+							nullableStringArg(rec),
+							logic,
+							now,
+						)
+						if execErr != nil {
+							return nil, fmt.Errorf("insert stock_theme %s: %w", sym, execErr)
 						}
+						newLinkID, idErr := res.LastInsertId()
+						if idErr != nil {
+							return nil, idErr
+						}
+						existingLinks[sym] = newLinkID
+					} else {
+						existingLinks[sym] = -1
 					}
-				} else {
-					tSkipped++
-					report.SkippedStocks++
-					status = "skip"
 				}
-			} else {
-				tAdded++
-				report.AddedStocks++
-				status = "add"
-				if !dryRun && themeID != nil {
-					if _, execErr := tx.ExecContext(
-						ctx,
-						`INSERT INTO stocks (symbol, name, market, created_at)
-						 VALUES (?, ?, ?, ?)
-						 ON CONFLICT(symbol) DO UPDATE SET name = excluded.name`,
-						sym, name, normMarket, now,
-					); execErr != nil {
-						rollback()
-						return nil, fmt.Errorf("upsert stock %s: %w", sym, execErr)
-					}
-					res, execErr := tx.ExecContext(
-						ctx,
-						`INSERT INTO stock_themes (symbol, theme_id, sub_theme, relevance, character, recognition, core_logic, updated_at)
-						 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-						sym,
-						*themeID,
-						sub,
-						nullableStringArg(rel),
-						nullableStringArg(ch),
-						nullableStringArg(rec),
-						logic,
-						now,
-					)
-					if execErr != nil {
-						rollback()
-						return nil, fmt.Errorf("insert stock_theme %s: %w", sym, execErr)
-					}
-					newLinkID, idErr := res.LastInsertId()
-					if idErr != nil {
-						rollback()
-						return nil, idErr
-					}
-					existingLinks[sym] = newLinkID
-				} else {
-					existingLinks[sym] = -1
-				}
+
+				stockReports = append(stockReports, ThemeImportStockReport{
+					Symbol:      sym,
+					Name:        name,
+					Status:      status,
+					SubTheme:    sub,
+					Relevance:   rel,
+					Character:   ch,
+					Recognition: rec,
+					CoreLogic:   logic,
+				})
 			}
 
-			stockReports = append(stockReports, ThemeImportStockReport{
-				Symbol:      sym,
-				Name:        name,
-				Status:      status,
-				SubTheme:    sub,
-				Relevance:   rel,
-				Character:   ch,
-				Recognition: rec,
-				CoreLogic:   logic,
+			report.Themes = append(report.Themes, ThemeImportThemeReport{
+				ThemeID:      themeID,
+				Name:         themeName,
+				Description:  themeDesc,
+				Action:       action,
+				AddedCount:   tAdded,
+				UpdatedCount: tUpdated,
+				SkippedCount: tSkipped,
+				ErrorCount:   len(rowErrors),
+				Stocks:       stockReports,
+				Errors:       rowErrors,
+				Warnings:     warnings,
 			})
 		}
 
-		report.Themes = append(report.Themes, ThemeImportThemeReport{
-			ThemeID:      themeID,
-			Name:         themeName,
-			Description:  themeDesc,
-			Action:       action,
-			AddedCount:   tAdded,
-			UpdatedCount: tUpdated,
-			SkippedCount: tSkipped,
-			ErrorCount:   len(rowErrors),
-			Stocks:       stockReports,
-			Errors:       rowErrors,
-			Warnings:     warnings,
-		})
+		return report, nil
 	}
 
-	if !dryRun {
-		if err := tx.Commit(); err != nil {
-			return nil, fmt.Errorf("commit import themes tx: %w", err)
-		}
+	if dryRun {
+		return run(d.Read, nil)
+	}
+	var report *ThemeImportReport
+	if err := d.withTx(ctx, "import themes tx", func(tx *sql.Tx) error {
+		var runErr error
+		report, runErr = run(tx, tx)
+		return runErr
+	}); err != nil {
+		return nil, err
 	}
 	return report, nil
 }

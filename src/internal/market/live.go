@@ -69,7 +69,7 @@ func (c *Client) FetchLiveQuotesWithOptions(ctx context.Context, codes []string,
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
-	if txErr == nil && len(quotes) > 0 {
+	if txErr == nil {
 		return orderLiveQuotes(items, quotes), nil
 	}
 
@@ -98,7 +98,7 @@ func (c *Client) FetchLiveQuotesWithOptions(ctx context.Context, codes []string,
 		}
 		return orderLiveQuotes(items, quotes), nil
 	}
-	if emErr == nil && len(emQuotes) > 0 {
+	if emErr == nil {
 		return orderLiveQuotes(items, emQuotes), nil
 	}
 
@@ -133,7 +133,6 @@ func chunkLiveCodeItems(items []liveCodeItem, size int) [][]liveCodeItem {
 func runLiveQuoteBatches(
 	ctx context.Context,
 	items []liveCodeItem,
-	emptyErrMsg string,
 	fetchBatch func(context.Context, []liveCodeItem) (map[string]LiveQuote, error),
 ) (map[string]LiveQuote, error) {
 	chunks := chunkLiveCodeItems(items, liveQuoteBatchSize)
@@ -192,14 +191,14 @@ func runLiveQuoteBatches(
 		if firstErr != nil {
 			return nil, firstErr
 		}
-		return nil, errors.New(emptyErrMsg)
+		return out, nil
 	}
 	return out, firstErr
 }
 
 func (c *Client) fetchLiveQuotesTencent(ctx context.Context, items []liveCodeItem) (map[string]LiveQuote, error) {
 	httpClient := c.ashareHTTP(c.ashareUseProxy)
-	return runLiveQuoteBatches(ctx, items, "tencent live quotes returned empty", func(ctx context.Context, batch []liveCodeItem) (map[string]LiveQuote, error) {
+	return runLiveQuoteBatches(ctx, items, func(ctx context.Context, batch []liveCodeItem) (map[string]LiveQuote, error) {
 		syms := make([]string, len(batch))
 		for i, it := range batch {
 			syms[i] = it.txSymbol
@@ -227,7 +226,9 @@ func (c *Client) fetchLiveQuotesTencent(ctx context.Context, items []liveCodeIte
 		}
 
 		part := make(map[string]LiveQuote, len(batch))
-		parseTencentQuoteBody(body, part)
+		if parseTencentQuoteBody(body, part) == 0 {
+			return nil, errors.New("tencent live quotes returned empty")
+		}
 		return part, nil
 	})
 }
@@ -235,7 +236,9 @@ func (c *Client) fetchLiveQuotesTencent(ctx context.Context, items []liveCodeIte
 // parseTencentQuoteBody extracts ASCII numeric fields from Tencent qt.gtimg.cn responses
 // without needing an external GBK decoder. It safely skips GBK 2-byte sequences so a rare
 // trail byte equal to 0x7E ('~') inside parts[1] (stock name) cannot corrupt field alignment.
-func parseTencentQuoteBody(body []byte, out map[string]LiveQuote) {
+// It returns the number of valid quote records parsed (including suspended stocks with price <= 0).
+func parseTencentQuoteBody(body []byte, out map[string]LiveQuote) int {
+	parsedRecords := 0
 	prefix := []byte("v_")
 	offset := 0
 	for offset < len(body) {
@@ -266,6 +269,7 @@ func parseTencentQuoteBody(body []byte, out map[string]LiveQuote) {
 		if len(parts) < 38 {
 			continue
 		}
+		parsedRecords++
 		code := strings.TrimSpace(parts[2])
 		if code == "" && len(sym) > 2 {
 			code = sym[2:]
@@ -310,6 +314,7 @@ func parseTencentQuoteBody(body []byte, out map[string]LiveQuote) {
 			Source:    "腾讯实时",
 		}
 	}
+	return parsedRecords
 }
 
 func splitTencentGBKFields(raw []byte) []string {
@@ -344,7 +349,7 @@ func (c *Client) fetchLiveQuotesEastmoney(ctx context.Context, items []liveCodeI
 		fields = "f12,f2,f3,f6"
 	}
 
-	return runLiveQuoteBatches(ctx, items, "eastmoney live quotes returned empty", func(ctx context.Context, batch []liveCodeItem) (map[string]LiveQuote, error) {
+	return runLiveQuoteBatches(ctx, items, func(ctx context.Context, batch []liveCodeItem) (map[string]LiveQuote, error) {
 		secids := make([]string, len(batch))
 		for i, it := range batch {
 			secids[i] = it.emSecID
@@ -380,7 +385,7 @@ func (c *Client) fetchLiveQuotesEastmoney(ctx context.Context, items []liveCodeI
 		}
 		part := make(map[string]LiveQuote, len(batch))
 		if payload.Data == nil {
-			return part, nil
+			return nil, errors.New("eastmoney live quotes returned empty data")
 		}
 		for _, row := range payload.Data.Diff {
 			code := strings.TrimSpace(asString(row["f12"]))

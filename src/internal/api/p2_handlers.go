@@ -3,6 +3,7 @@ package api
 import (
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
@@ -282,7 +283,9 @@ func (s *Server) handleExportWednesdayRun(w http.ResponseWriter, r *http.Request
 		writeError(w, http.StatusNotFound, "周三见记录不存在")
 		return
 	}
-	_ = s.opts.DB.EnrichWednesdayDetailThemes(r.Context(), detail)
+	if err := s.opts.DB.EnrichWednesdayDetailThemes(r.Context(), detail); err != nil {
+		slog.Warn("enrich wednesday export themes failed", "run_id", runID, "err", err)
+	}
 
 	var rows []map[string]any
 	switch pool {

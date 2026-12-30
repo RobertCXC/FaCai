@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
@@ -208,7 +209,7 @@ func (s *Server) fetchHistoricalDateQuotes(ctx context.Context, codes []string, 
 				if ctx.Err() != nil {
 					return
 				}
-				reqCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+				reqCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
 				rawBars, _, err := s.market.FetchAShareDaily(reqCtx, code, 8, false)
 				cancel()
 				if err != nil || len(rawBars) == 0 {
@@ -300,7 +301,9 @@ func (s *Server) handleRefreshTuesdayRun(w http.ResponseWriter, r *http.Request)
 		screener.SortTuesdayWindow3Pool(window3Pool)
 		detail.MatchedPool = matchedPool
 		detail.Window3Pool = window3Pool
-		_ = s.opts.DB.EnrichTuesdayDetailThemes(r.Context(), detail)
+		if eErr := s.opts.DB.EnrichTuesdayDetailThemes(r.Context(), detail); eErr != nil {
+			slog.Warn("enrich tuesday themes failed", "run_id", detail.ID, "err", eErr)
+		}
 
 		writeJSON(w, http.StatusOK, map[string]any{
 			"run_id":           detail.ID,
@@ -491,8 +494,11 @@ func (s *Server) handleRefreshTuesdayRun(w http.ResponseWriter, r *http.Request)
 	}
 
 	// Align QFQ tue_high on remaining Window 2 stocks (when missing or not yet synced on todayStr)
-	// without ever adding/removing Window 2 membership.
-	if !detail.Window3Frozen && len(detail.MatchedPool) > 0 {
+	// without ever adding/removing Window 2 membership. Must run only after 09:25 on Wed or on past days.
+	syncTuesdayQFQHigh := func() {
+		if detail.Window3Frozen || len(detail.MatchedPool) == 0 {
+			return
+		}
 		needSyncCodes := make([]string, 0, len(detail.MatchedPool))
 		for _, row := range detail.MatchedPool {
 			code, _ := row["code"].(string)
@@ -511,20 +517,22 @@ func (s *Server) handleRefreshTuesdayRun(w http.ResponseWriter, r *http.Request)
 				needSyncCodes = append(needSyncCodes, code)
 			}
 		}
-		if len(needSyncCodes) > 0 {
-			histTueQuotes := s.fetchHistoricalDateQuotes(r.Context(), needSyncCodes, detail.TueDate)
-			qfqHighMap := make(map[string]float64, len(histTueQuotes))
-			for c, q := range histTueQuotes {
-				if q.High > 0 {
-					qfqHighMap[c] = q.High
-				}
+		if len(needSyncCodes) == 0 {
+			return
+		}
+		histTueQuotes := s.fetchHistoricalDateQuotes(r.Context(), needSyncCodes, detail.TueDate)
+		qfqHighMap := make(map[string]float64, len(histTueQuotes))
+		for c, q := range histTueQuotes {
+			if q.High > 0 {
+				qfqHighMap[c] = q.High
 			}
-			if len(qfqHighMap) > 0 {
-				syncedW2, sErr := s.opts.DB.SyncTuesdayWindow2QFQHigh(r.Context(), detail.ID, qfqHighMap, todayStr)
-				if sErr == nil && syncedW2 != nil {
-					detail.MatchedPool = syncedW2
-				}
-			}
+		}
+		if len(qfqHighMap) == 0 {
+			return
+		}
+		syncedW2, sErr := s.opts.DB.SyncTuesdayWindow2QFQHigh(r.Context(), detail.ID, qfqHighMap, todayStr)
+		if sErr == nil && syncedW2 != nil {
+			detail.MatchedPool = syncedW2
 		}
 	}
 
@@ -562,6 +570,7 @@ func (s *Server) handleRefreshTuesdayRun(w http.ResponseWriter, r *http.Request)
 	// Past Wednesday (todayStr > detail.WedDate) while Window 3 was not yet frozen:
 	// settle once from exact Wednesday QFQ daily bars (never Thursday live quotes!) and freeze Window 3.
 	if todayStr > detail.WedDate {
+		syncTuesdayQFQHigh()
 		w2Codes := make([]string, 0, len(detail.MatchedPool)+len(detail.Window3Pool))
 		for _, row := range detail.MatchedPool {
 			if c, _ := row["code"].(string); c != "" {
@@ -632,6 +641,7 @@ func (s *Server) handleRefreshTuesdayRun(w http.ResponseWriter, r *http.Request)
 	}
 
 	// Wednesday trading hours (todayStr == detail.WedDate && hm >= 09:25 && !Window3Frozen)
+	syncTuesdayQFQHigh()
 	queryCodes := make([]string, 0, len(detail.MatchedPool)+len(detail.Window3Pool))
 	seenQuery := make(map[string]struct{}, len(detail.MatchedPool)+len(detail.Window3Pool))
 	for _, pool := range [][]map[string]any{detail.MatchedPool, detail.Window3Pool} {
@@ -734,7 +744,9 @@ func (s *Server) handleExportTuesdayRun(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	screener.SortTuesdayWindow3Pool(detail.Window3Pool)
-	_ = s.opts.DB.EnrichTuesdayDetailThemes(r.Context(), detail)
+	if err := s.opts.DB.EnrichTuesdayDetailThemes(r.Context(), detail); err != nil {
+		slog.Warn("enrich tuesday export themes failed", "run_id", runID, "err", err)
+	}
 
 	rows := detail.MatchedPool
 	switch pool {

@@ -491,3 +491,112 @@ func TestTuesdayWindow3HTTPAtomicTransferAndPostCloseFreeze(t *testing.T) {
 	}
 }
 
+func TestTuesdayWednesdayPreMarketDoesNotLockQFQHigh(t *testing.T) {
+	ctx := context.Background()
+	database, err := db.Open(ctx, filepath.Join(t.TempDir(), "tuesday_qfq_premarket.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = database.Close() }()
+
+	runID, err := database.SaveTuesdayRun(ctx, db.TuesdayRunInput{
+		WeekMonday:    "2026-12-28",
+		PrevTradeDate: "2026-12-25",
+		MonDate:       "2026-12-28",
+		TueDate:       "2026-12-29",
+		WedDate:       "2026-12-30",
+		TopN:          2500,
+		FrozenAt:      "2026-12-28 15:05:00",
+		CandidatePool: []map[string]any{
+			{"code": "600519", "symbol": "600519.SH", "tx_symbol": "sh600519", "name": "贵州茅台", "mon_amount": 2e9},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Freeze Window 2 on Tuesday close with unadjusted tue_high=100.00.
+	if _, _, err := database.UpdateTuesdayWindow2(ctx, runID, []map[string]any{
+		{"code": "600519", "symbol": "600519.SH", "tx_symbol": "sh600519", "name": "贵州茅台", "mon_amount": 2e9, "tue_high": 100.0, "tue_amount": 3e9},
+	}, true, "15:00", "15:01:00"); err != nil {
+		t.Fatal(err)
+	}
+
+	sh, _ := time.LoadLocation("Asia/Shanghai")
+	curNow := time.Date(2026, 12, 30, 8, 50, 0, 0, sh) // Wed pre-market (< 09:25)
+
+	klineCalls := 0
+	klineSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		klineCalls++
+		// Ex-dividend adjusted Tuesday bar: tue_high drops from 100.0 to 50.0!
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"code": 0,
+			"data": map[string]any{
+				"sh600519": map[string]any{
+					"qfqday": [][]any{
+						{"2026-12-29", "49.0", "49.5", "50.0", "48.5", "100000", "{}", "0", "300000"},
+					},
+				},
+			},
+		})
+	}))
+	defer klineSrv.Close()
+
+	quoteSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		f := make([]string, 45)
+		f[0], f[1], f[2], f[3], f[30], f[32], f[33], f[34], f[35], f[37] = "1", "MOUTAI", "600519", "51.00", "20261230093500", "3.03", "52.00", "49.80", "51.00/100/500000000", "50000"
+		_, _ = fmt.Fprintf(w, `v_sh600519="%s";`, strings.Join(f, "~"))
+	}))
+	defer quoteSrv.Close()
+
+	mkt := market.NewClient(market.ClientOptions{
+		Endpoints: market.Endpoints{
+			TencentKlineURL: klineSrv.URL + "?param=",
+			TencentQuoteURL: quoteSrv.URL + "/q=",
+		},
+	})
+	ts := httptest.NewServer(NewHandler(Options{
+		Mode:    config.ModeServer,
+		RootCtx: ctx,
+		DB:      database,
+		Market:  mkt,
+		NowFn:   func() time.Time { return curNow },
+	}))
+	defer ts.Close()
+
+	postRefresh := func() map[string]any {
+		t.Helper()
+		resp, err := http.Post(fmt.Sprintf("%s/api/tuesday/%d/refresh", ts.URL, runID), "application/json", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		var out map[string]any
+		if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+
+	// 1. Pre-market (08:50 < 09:25): must NOT sync QFQ or set tue_high_qfq_date.
+	rPre := postRefresh()
+	if rPre["market_state"] != "wed_pre_market" || klineCalls != 0 {
+		t.Fatalf("expected wed_pre_market with 0 QFQ kline calls, got state=%v klineCalls=%d", rPre["market_state"], klineCalls)
+	}
+	w2Pre := rPre["matched_pool"].([]any)[0].(map[string]any)
+	if w2Pre["tue_high"] != 100.0 || w2Pre["tue_high_qfq_date"] != nil {
+		t.Fatalf("expected pre-market tue_high=100 untouched and no qfq date lock, got %+v", w2Pre)
+	}
+
+	// 2. After 09:25 (09:35): QFQ sync runs, updates tue_high to 50.0, and Wed high 52.0 > 50.0 transfers to W3!
+	curNow = time.Date(2026, 12, 30, 9, 35, 0, 0, sh)
+	rOpen := postRefresh()
+	if rOpen["market_state"] != "wed_trading" || klineCalls == 0 {
+		t.Fatalf("expected wed_trading with QFQ kline sync, got state=%v klineCalls=%d", rOpen["market_state"], klineCalls)
+	}
+	w3 := rOpen["window3_pool"].([]any)
+	if len(w3) != 1 || w3[0].(map[string]any)["tue_high"] != 50.0 {
+		t.Fatalf("expected 600519 transferred to W3 with synced tue_high=50.0, got %+v", w3)
+	}
+}
+

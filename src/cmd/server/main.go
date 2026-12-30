@@ -101,16 +101,22 @@ func runCLI(ctx context.Context, mktName string, provider screener.MarketProvide
 }
 
 func main() {
+	if code := runMain(); code != 0 {
+		os.Exit(code)
+	}
+}
+
+func runMain() int {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
 	cliMarket, err := parseCLIMode(os.Args[1:], os.Stderr)
 	if err != nil {
 		if errors.Is(err, flag.ErrHelp) {
-			os.Exit(0)
+			return 0
 		}
 		_, _ = fmt.Fprintln(os.Stderr, err)
-		os.Exit(1)
+		return 1
 	}
 
 	if cliMarket != "" {
@@ -124,21 +130,21 @@ func main() {
 		}
 		if runErr != nil {
 			_, _ = fmt.Fprintln(os.Stderr, runErr)
-			os.Exit(1)
+			return 1
 		}
-		return
+		return 0
 	}
 
 	cfg, err := config.Load(config.ModeServer)
 	if err != nil {
 		slog.Error("load config failed", "err", err)
-		os.Exit(1)
+		return 1
 	}
 
 	database, err := db.Open(ctx, cfg.DBPath)
 	if err != nil {
 		slog.Error("open db failed", "path", cfg.DBPath, "err", err)
-		os.Exit(1)
+		return 1
 	}
 	defer func() {
 		if err := database.Close(); err != nil {
@@ -149,7 +155,7 @@ func main() {
 	distFS, err := src.FrontendDist()
 	if err != nil {
 		slog.Error("load embedded frontend failed", "err", err)
-		os.Exit(1)
+		return 1
 	}
 
 	lbClient := longbridge.NewClient(cfg.DataDir)
@@ -177,19 +183,26 @@ func main() {
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 
+	errCh := make(chan error, 1)
 	go func() {
 		slog.Info("GiveMeMoney Web server listening", "url", "http://"+cfg.ServerAddr, "data_dir", cfg.DataDir)
 		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			slog.Error("http server exited unexpectedly", "err", err)
-			os.Exit(1)
+			errCh <- err
 		}
 	}()
 
-	<-ctx.Done()
-	slog.Info("shutting down...")
-	shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	if err := srv.Shutdown(shutCtx); err != nil {
-		slog.Warn("http shutdown failed", "err", err)
+	select {
+	case err := <-errCh:
+		slog.Error("http server exited unexpectedly", "err", err)
+		stop()
+		return 1
+	case <-ctx.Done():
+		slog.Info("shutting down...")
+		shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := srv.Shutdown(shutCtx); err != nil {
+			slog.Warn("http shutdown failed", "err", err)
+		}
+		return 0
 	}
 }
