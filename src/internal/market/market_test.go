@@ -78,6 +78,105 @@ func TestTTLCacheLifecycleAndConcurrency(t *testing.T) {
 	wg.Wait()
 }
 
+func TestBoundedTTLCacheEvictionAndFetchCoreConceptsCache(t *testing.T) {
+	now := time.Date(2026, 12, 30, 10, 0, 0, 0, shanghaiLoc)
+	bc := NewBoundedTTLCache[string, int](time.Hour, 3)
+	bc.nowFn = func() time.Time { return now }
+
+	bc.SetWithTTL("expired_first", 1, 5*time.Minute)
+	bc.Set("keep_a", 2)
+	bc.Set("keep_b", 3)
+
+	// Advance past expired_first TTL; inserting keep_c should prune expired_first rather than evicting keep_a.
+	now = now.Add(6 * time.Minute)
+	bc.Set("keep_c", 4)
+	if _, ok := bc.Get("expired_first"); ok {
+		t.Fatal("expected expired_first pruned")
+	}
+	if v, ok := bc.Get("keep_a"); !ok || v != 2 {
+		t.Fatalf("expected keep_a preserved after pruning expired entry, got (%d,%v)", v, ok)
+	}
+
+	// Touch keep_a via Set so keep_b becomes oldest, then insert keep_d -> keep_b must be evicted.
+	bc.Set("keep_a", 20)
+	bc.Set("keep_d", 5)
+	if bc.Len() != 3 {
+		t.Fatalf("expected bounded Len()=3, got %d", bc.Len())
+	}
+	if _, ok := bc.Get("keep_b"); ok {
+		t.Fatal("expected oldest entry keep_b evicted")
+	}
+	if v, ok := bc.Get("keep_a"); !ok || v != 20 {
+		t.Fatalf("expected updated keep_a=20 retained, got (%d,%v)", v, ok)
+	}
+
+	// FetchCoreConcepts positive (24h TTL) & empty (10m TTL) caching + cancelled ctx isolation.
+	var f10Calls atomic.Int64
+	f10Srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		f10Calls.Add(1)
+		switch r.URL.Query().Get("code") {
+		case "SH600519":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"ssbk": []map[string]any{{"BOARD_NAME": "白酒概念"}, {"BOARD_NAME": "超级品牌"}},
+			})
+		case "SZ000001":
+			_ = json.NewEncoder(w).Encode(map[string]any{"ssbk": []any{}})
+		default:
+			w.WriteHeader(http.StatusInternalServerError)
+		}
+	}))
+	defer f10Srv.Close()
+
+	client := newTestClient(Endpoints{EastmoneyF10URL: f10Srv.URL}, now, nil)
+	client.nowFn = func() time.Time { return now }
+	client.conceptsCache.nowFn = func() time.Time { return now }
+
+	got1, err := client.FetchCoreConcepts(context.Background(), "600519.SH", false)
+	if err != nil || len(got1) != 2 {
+		t.Fatalf("unexpected concepts: %v err=%v", got1, err)
+	}
+	got1[0] = "mutated" // Mutating caller slice must not corrupt cache.
+
+	got2, err := client.FetchCoreConcepts(context.Background(), "sh600519", false)
+	if err != nil || len(got2) != 2 || got2[0] != "白酒概念" || f10Calls.Load() != 1 {
+		t.Fatalf("expected cached concepts without extra call, got=%v calls=%d err=%v", got2, f10Calls.Load(), err)
+	}
+
+	// Empty result cached for 10m.
+	empty1, err := client.FetchCoreConcepts(context.Background(), "000001", false)
+	if err != nil || len(empty1) != 0 {
+		t.Fatalf("expected empty slice, got %v err=%v", empty1, err)
+	}
+	if _, err := client.FetchCoreConcepts(context.Background(), "000001.SZ", false); err != nil || f10Calls.Load() != 2 {
+		t.Fatalf("expected empty result cached within 10m, calls=%d err=%v", f10Calls.Load(), err)
+	}
+
+	// After 11m: empty expires (refetches), positive still hits 24h cache.
+	now = now.Add(11 * time.Minute)
+	if _, err := client.FetchCoreConcepts(context.Background(), "000001", false); err != nil || f10Calls.Load() != 3 {
+		t.Fatalf("expected empty cache expired after 11m, calls=%d err=%v", f10Calls.Load(), err)
+	}
+	if _, err := client.FetchCoreConcepts(context.Background(), "600519", false); err != nil || f10Calls.Load() != 3 {
+		t.Fatalf("expected positive cache still valid after 11m, calls=%d err=%v", f10Calls.Load(), err)
+	}
+
+	// After 24h: positive expires and refetches.
+	now = now.Add(24 * time.Hour)
+	if _, err := client.FetchCoreConcepts(context.Background(), "600519", false); err != nil || f10Calls.Load() != 4 {
+		t.Fatalf("expected positive cache expired after 24h, calls=%d err=%v", f10Calls.Load(), err)
+	}
+
+	// Cancelled ctx returns ctx.Err() without hitting upstream.
+	cCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := client.FetchCoreConcepts(cCtx, "300750", false); !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled, got %v", err)
+	}
+	if f10Calls.Load() != 4 {
+		t.Fatalf("expected no upstream call on pre-cancelled ctx, calls=%d", f10Calls.Load())
+	}
+}
+
 func TestAShareDailyCacheRolloverAndTradingHours(t *testing.T) {
 	dc := newAShareDailyCache[string, string]()
 	// Monday 10:00 CST (trading hours)
