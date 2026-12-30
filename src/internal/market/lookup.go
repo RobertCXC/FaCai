@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"strings"
@@ -140,7 +141,7 @@ func (c *Client) lookupAShareTencent(ctx context.Context, txSymbol string) (name
 	}
 
 	var body tencentKlineResp
-	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, maxUpstreamBodyBytes)).Decode(&body); err != nil {
 		return "", false, err
 	}
 	if !body.Code.Valid || body.Code.Val != 0 {
@@ -166,12 +167,12 @@ func (c *Client) lookupAShareTencent(ctx context.Context, txSymbol string) (name
 func (c *Client) lookupAShareEastmoney(ctx context.Context, emSecID string) (name string, networkOK bool, err error) {
 	q := url.Values{}
 	q.Set("secid", emSecID)
-	q.Set("fields1", "f1,f2,f3,f4,f5,f6")
-	q.Set("fields2", "f51,f52,f53")
+	q.Set("fields1", "f1")
+	q.Set("fields2", "f51")
 	q.Set("klt", "101")
 	q.Set("fqt", "1")
 	q.Set("end", "20500101")
-	q.Set("lmt", "5")
+	q.Set("lmt", "1")
 	reqURL := c.endpoints.EastmoneyKlineURL + "?" + q.Encode()
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, reqURL, nil)
@@ -191,7 +192,7 @@ func (c *Client) lookupAShareEastmoney(ctx context.Context, emSecID string) (nam
 	}
 
 	var payload eastmoneyKlineResp
-	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, maxUpstreamBodyBytes)).Decode(&payload); err != nil {
 		return "", false, err
 	}
 	if payload.Data == nil {
@@ -241,7 +242,7 @@ func (c *Client) lookupUS(ctx context.Context, tvTicker, yfSymbol, stdSym string
 }
 
 func (c *Client) lookupUSYahoo(ctx context.Context, tvTicker, yfSymbol string) (name string, networkOK bool, err error) {
-	bars, shortName, regPrice, status, err := c.fetchYahooChart(ctx, yfSymbol, "5d")
+	bars, shortName, regPrice, status, err := c.fetchYahooChart(ctx, yfSymbol, "2d")
 	if err != nil {
 		if err == ErrStockNotFound && status == http.StatusOK {
 			return "", true, nil
@@ -290,7 +291,7 @@ func (c *Client) lookupUSTradingView(ctx context.Context, tvTicker string) (name
 	}
 
 	var parsed tvScanResponse
-	if err := json.NewDecoder(resp.Body).Decode(&parsed); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, maxUpstreamBodyBytes)).Decode(&parsed); err != nil {
 		return "", false, err
 	}
 	for _, item := range parsed.Data {

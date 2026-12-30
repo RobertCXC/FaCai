@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -15,10 +16,10 @@ import (
 )
 
 const (
-	eastmoneyFSAshare             = "m:0+t:6,m:0+t:80,m:1+t:2,m:1+t:23"
-	eastmoneyFSAshareWithBSE      = "m:0+t:6,m:0+t:80,m:1+t:2,m:1+t:23,m:0+t:81+s:2048"
-	eastmoneyClistFields          = "f2,f3,f5,f6,f7,f8,f10,f12,f13,f14,f15,f16,f17,f18,f20,f21,f24,f25,f26,f100"
-	eastmoneyMinimalTurnoverFields = "f2,f3,f6,f12,f13,f14,f20,f100"
+	eastmoneyFSAshare              = "m:0+t:6,m:0+t:80,m:1+t:2,m:1+t:23"
+	eastmoneyFSAshareWithBSE       = "m:0+t:6,m:0+t:80,m:1+t:2,m:1+t:23,m:0+t:81+s:2048"
+	eastmoneyClistFields           = "f2,f3,f5,f6,f7,f8,f10,f12,f13,f14,f20,f24,f26,f100"
+	eastmoneyMinimalTurnoverFields = "f12,f13,f14,f100"
 	tencentRankPageSize    = 200
 	tencentRankMaxOffset   = 6000
 	eastmoneyMaxPages      = 65
@@ -277,7 +278,7 @@ func (c *Client) fetchTencentRankPage(ctx context.Context, httpClient *http.Clie
 			lastErr = err
 		} else if resp.StatusCode == http.StatusOK {
 			var payload tencentRankResp
-			decErr := json.NewDecoder(resp.Body).Decode(&payload)
+			decErr := json.NewDecoder(io.LimitReader(resp.Body, maxUpstreamBodyBytes)).Decode(&payload)
 			_ = resp.Body.Close()
 			if decErr == nil && payload.Code.Valid && payload.Code.Val == 0 {
 				return payload.Data.RankList, nil
@@ -558,7 +559,7 @@ func (c *Client) fetchEastmoneySnapshotsWithOpts(ctx context.Context, strategy s
 			} else {
 				if resp.StatusCode == http.StatusOK {
 					var payload eastmoneyClistResp
-					decErr := json.NewDecoder(resp.Body).Decode(&payload)
+					decErr := json.NewDecoder(io.LimitReader(resp.Body, maxUpstreamBodyBytes)).Decode(&payload)
 					_ = resp.Body.Close()
 					if decErr == nil && payload.Data != nil && payload.Data.Diff != nil {
 						return payload.Data.Diff, nil
@@ -600,14 +601,10 @@ func (c *Client) fetchEastmoneySnapshotsWithOpts(ctx context.Context, strategy s
 			}
 			mktPrefix, mktFlag := ashareMarketPrefix(code6, flagPtr)
 
-			var mcapYi, floatCapYi *float64
+			var mcapYi *float64
 			if v, ok := ParseFlexFloat(item["f20"]); ok {
 				yi := v / 1e8
 				mcapYi = &yi
-			}
-			if v, ok := ParseFlexFloat(item["f21"]); ok {
-				yi := v / 1e8
-				floatCapYi = &yi
 			}
 			var listDate *int
 			if ld, ok := ParseFlexInt(item["f26"]); ok {
@@ -631,14 +628,11 @@ func (c *Client) fetchEastmoneySnapshotsWithOpts(ctx context.Context, strategy s
 				Close:        floatPtrOrNil(item["f2"]),
 				ChangePct:    floatPtrOrNil(item["f3"]),
 				AmplitudePct: floatPtrOrNil(item["f7"]),
-				High:         floatPtrOrNil(item["f15"]),
-				Low:          floatPtrOrNil(item["f16"]),
 				TurnoverRate: floatPtrOrNil(item["f8"]),
 				VolRatio:     floatPtrOrNil(item["f10"]),
 				Volume:       floatPtrOrNil(item["f5"]),
 				Amount:       floatPtrOrNil(item["f6"]),
 				MarketCapYi:  mcapYi,
-				FloatCapYi:   floatCapYi,
 				Perf60D:      floatPtrOrNil(item["f24"]),
 				ListDate:     listDate,
 				IsST:         IsSTAShareName(name),
@@ -789,7 +783,7 @@ func (c *Client) fetchSinaSnapshotsWithOpts(ctx context.Context, minDayAmountYua
 			break
 		}
 		var items []sinaListItem
-		decErr := json.NewDecoder(resp.Body).Decode(&items)
+		decErr := json.NewDecoder(io.LimitReader(resp.Body, maxUpstreamBodyBytes)).Decode(&items)
 		_ = resp.Body.Close()
 		if decErr != nil {
 			if page == 1 {
@@ -992,7 +986,7 @@ func (c *Client) fetchAShareDailyTencent(ctx context.Context, txSymbol string, d
 		} else {
 			if resp.StatusCode == http.StatusOK {
 				var body tencentKlineResp
-				decErr := json.NewDecoder(resp.Body).Decode(&body)
+				decErr := json.NewDecoder(io.LimitReader(resp.Body, maxUpstreamBodyBytes)).Decode(&body)
 				_ = resp.Body.Close()
 				cancel()
 				if decErr != nil {
@@ -1098,7 +1092,7 @@ func (c *Client) fetchAShareDailyEastmoney(ctx context.Context, emSecID string, 
 	httpClient := c.ashareHTTP(useProxy)
 	q := url.Values{}
 	q.Set("secid", emSecID)
-	q.Set("fields1", "f1,f2,f3,f4,f5,f6")
+	q.Set("fields1", "f1")
 	q.Set("fields2", "f51,f52,f53,f54,f55,f56,f57")
 	q.Set("klt", "101")
 	q.Set("fqt", "1")
@@ -1122,7 +1116,7 @@ func (c *Client) fetchAShareDailyEastmoney(ctx context.Context, emSecID string, 
 		return nil, fmt.Errorf("eastmoney kline HTTP %d", resp.StatusCode)
 	}
 	var payload eastmoneyKlineResp
-	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, maxUpstreamBodyBytes)).Decode(&payload); err != nil {
 		return nil, err
 	}
 	if payload.Data == nil || len(payload.Data.Klines) == 0 {

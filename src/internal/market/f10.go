@@ -3,6 +3,7 @@ package market
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/url"
 	"strings"
@@ -68,7 +69,7 @@ func (c *Client) FetchCoreConcepts(ctx context.Context, code string, useProxy bo
 	}
 
 	var payload f10CoreConceptionResp
-	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, maxUpstreamBodyBytes)).Decode(&payload); err != nil {
 		c.cacheCoreConcepts(code6, []string{})
 		return []string{}, nil
 	}

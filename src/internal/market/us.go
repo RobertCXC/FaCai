@@ -45,7 +45,6 @@ var (
 		"exchange",
 		"close",
 		"change",
-		"volume",
 		"average_volume_30d_calc",
 		"relative_volume_10d_calc",
 		"market_cap_basic",
@@ -232,7 +231,7 @@ func (c *Client) postTradingViewScan(ctx context.Context, payload map[string]any
 	}
 
 	var parsed tvScanResponse
-	if err := json.NewDecoder(resp.Body).Decode(&parsed); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, maxUpstreamBodyBytes)).Decode(&parsed); err != nil {
 		return nil, fmt.Errorf("TradingView 扫描接口返回非 JSON 响应: %w", err)
 	}
 
@@ -443,7 +442,7 @@ func (c *Client) fetchYahooChart(ctx context.Context, yfSymbol, rng string) ([]B
 		}
 
 		var cr yahooChartResp
-		decErr := json.NewDecoder(resp.Body).Decode(&cr)
+		decErr := json.NewDecoder(io.LimitReader(resp.Body, maxUpstreamBodyBytes)).Decode(&cr)
 		_ = resp.Body.Close()
 		if decErr != nil {
 			return nil, "", 0, resp.StatusCode, decErr

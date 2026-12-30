@@ -30,6 +30,7 @@ const (
 	defaultConceptsCacheTTL = 24 * time.Hour
 	defaultConceptsEmptyTTL = 10 * time.Minute
 	defaultConceptsCacheMax = 8192
+	maxUpstreamBodyBytes    = 16 << 20 // 16 MiB cap on upstream HTTP responses
 
 	defaultTencentRankURL     = "https://proxy.finance.qq.com/cgi/cgi-bin/rank/hs/getBoardRankList"
 	defaultTencentKlineURL    = "https://proxy.finance.qq.com/ifzqgtimg/appstock/app/newfqkline/get"

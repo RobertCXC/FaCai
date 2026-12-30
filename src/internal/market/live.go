@@ -378,7 +378,7 @@ func (c *Client) fetchLiveQuotesEastmoney(ctx context.Context, items []liveCodeI
 		}
 
 		var payload eastmoneyUlistResp
-		decErr := json.NewDecoder(resp.Body).Decode(&payload)
+		decErr := json.NewDecoder(io.LimitReader(resp.Body, maxUpstreamBodyBytes)).Decode(&payload)
 		_ = resp.Body.Close()
 		if decErr != nil {
 			return nil, decErr
