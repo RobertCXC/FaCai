@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
-import { CheckCircle2, FolderPlus, Layers, Loader2, X } from 'lucide-react';
+import { CheckCircle2, FolderPlus, Layers, Loader2 } from 'lucide-react';
 import { api } from '../api/client';
+import { ModalShell } from './common/ModalShell';
 import {
   CHARACTER_OPTIONS,
   RECOGNITION_OPTIONS,
@@ -77,14 +78,6 @@ export const AddToThemeModal: React.FC<AddToThemeModalProps> = ({
     };
   }, [market]);
 
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [onClose]);
-
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setSubmitting(true);
@@ -132,35 +125,13 @@ export const AddToThemeModal: React.FC<AddToThemeModalProps> = ({
   };
 
   return (
-    <div
-      className="fixed inset-0 z-[60] bg-zinc-900/30 flex items-center justify-center p-4"
-      onClick={onClose}
-      role="dialog"
-      aria-modal="true"
-      aria-label="将选股标的加入细分主题"
+    <ModalShell
+      onClose={onClose}
+      maxWidthClass="max-w-lg"
+      icon={<Layers className="w-4 h-4 text-brand shrink-0" />}
+      title={`将选股标的加入${market === 'ashare' ? ' A 股' : '美股'}细分主题`}
     >
-      <div
-        className="w-full max-w-lg rounded-xl bg-surface shadow-modal overflow-hidden"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="px-5 py-3.5 border-b border-hairline flex items-center justify-between">
-          <div className="flex items-center gap-2">
-            <Layers className="w-4 h-4 text-brand" />
-            <h2 className="text-sm font-semibold text-ink">
-              将选股标的加入{market === 'ashare' ? ' A 股' : '美股'}细分主题
-            </h2>
-          </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="关闭弹窗"
-            className="p-1.5 rounded-lg text-ink-muted hover:text-ink hover:bg-subtle transition-colors cursor-pointer"
-          >
-            <X className="w-4 h-4" />
-          </button>
-        </div>
-
-        <form onSubmit={handleSubmit} className="p-5 space-y-4">
+      <form onSubmit={handleSubmit} className="p-5 space-y-4">
           {/* Selected stocks preview */}
           <div className="rounded-lg bg-canvas p-3 space-y-1.5">
             <div className="text-[11px] font-medium text-ink-secondary tabular-nums">
@@ -331,7 +302,6 @@ export const AddToThemeModal: React.FC<AddToThemeModalProps> = ({
             </button>
           </div>
         </form>
-      </div>
-    </div>
+    </ModalShell>
   );
 };

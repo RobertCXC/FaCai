@@ -3,11 +3,11 @@ import {
   AlertCircle,
   CalendarDays,
   CandlestickChart,
-  Loader2,
   Sparkles,
-  X,
 } from 'lucide-react';
 import { api } from '../api/client';
+import { ModalShell } from './common/ModalShell';
+import { LoadingState } from './common/StatusStates';
 import { PATTERN_BADGE_CLASSES } from '../styles/tokens';
 import { getMoveDirectionColors } from '../utils/colorScheme';
 import {
@@ -85,53 +85,51 @@ export const AppearanceHistoryModal: React.FC<AppearanceHistoryModalProps> = ({
   const summary = data?.summary;
 
   return (
-    <div
-      className="fixed inset-0 z-50 bg-zinc-900/30 flex items-center justify-center p-4"
-      onClick={onClose}
-      role="dialog"
-      aria-modal="true"
-      aria-label={`${symbol} ${name} 近30天上榜记录`}
-    >
-      <div
-        className="w-full max-w-2xl max-h-[85vh] flex flex-col rounded-xl bg-surface shadow-modal overflow-hidden"
-        onClick={(e) => e.stopPropagation()}
-      >
-        {/* Header */}
-        <div className="px-5 py-3.5 border-b border-hairline flex items-center justify-between gap-4 shrink-0">
-          <div className="flex items-center gap-2.5 flex-wrap min-w-0">
-            <CalendarDays className="w-4 h-4 text-ink-secondary shrink-0" />
-            <span className="font-mono text-base font-bold text-ink">{symbol}</span>
-            <span className="text-sm font-medium text-ink-secondary truncate">{name}</span>
-            <span className="text-[11px] font-mono px-2 py-0.5 rounded-full bg-subtle text-ink-secondary">
-              {isAshare ? 'A股' : '美股'}
+    <ModalShell
+      onClose={onClose}
+      maxWidthClass="max-w-2xl"
+      maxHeightClass="max-h-[85vh]"
+      ariaLabel={`${symbol} ${name} 近30天上榜记录`}
+      closeLabel="关闭上榜记录弹窗"
+      headerContent={
+        <>
+          <CalendarDays className="w-4 h-4 text-ink-secondary shrink-0" />
+          <span className="font-mono text-base font-bold text-ink">{symbol}</span>
+          <span className="text-sm font-medium text-ink-secondary truncate">{name}</span>
+          <span className="text-[11px] font-mono px-2 py-0.5 rounded-full bg-subtle text-ink-secondary">
+            {isAshare ? 'A股' : '美股'}
+          </span>
+          {summary && (
+            <span
+              className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-mono tabular-nums ${getAppearanceBadgeTone(summary.days_30d)}`}
+            >
+              近30天上榜 {summary.days_30d}
+              {summary.observed_days_30d > 0 ? `/${summary.observed_days_30d}` : ''} 天
             </span>
-            {summary && (
-              <span
-                className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-mono tabular-nums ${getAppearanceBadgeTone(summary.days_30d)}`}
-              >
-                近30天上榜 {summary.days_30d}
-                {summary.observed_days_30d > 0 ? `/${summary.observed_days_30d}` : ''} 天
-              </span>
-            )}
-          </div>
+          )}
+        </>
+      }
+      footer={
+        onOpenKline ? (
           <button
             type="button"
-            onClick={onClose}
-            aria-label="关闭上榜记录弹窗"
-            className="p-1.5 rounded-lg text-ink-muted hover:text-ink hover:bg-subtle transition-colors cursor-pointer shrink-0"
+            onClick={() => {
+              onClose();
+              onOpenKline();
+            }}
+            className="inline-flex items-center gap-1.5 h-8 px-3.5 rounded-lg text-xs font-semibold bg-brand hover:bg-brand-hover text-white transition-colors cursor-pointer"
           >
-            <X className="w-4 h-4" />
+            <CandlestickChart className="w-3.5 h-3.5" />
+            {klineButtonLabel}
           </button>
-        </div>
-
-        {/* Body */}
-        <div className="flex-1 overflow-y-auto p-5 space-y-4">
-          {loading ? (
-            <div className="py-16 flex flex-col items-center justify-center gap-2 text-ink-secondary text-xs">
-              <Loader2 className="w-5 h-5 animate-spin text-brand" />
-              正在统计近 30 天上榜记录...
-            </div>
-          ) : error ? (
+        ) : undefined
+      }
+    >
+      {/* Body */}
+      <div className="flex-1 overflow-y-auto p-5 space-y-4">
+        {loading ? (
+          <LoadingState text="正在统计近 30 天上榜记录..." />
+        ) : error ? (
             <div className="py-12 flex flex-col items-center justify-center gap-2 text-crimson text-xs text-center">
               <AlertCircle className="w-5 h-5" />
               {error}
@@ -298,24 +296,6 @@ export const AppearanceHistoryModal: React.FC<AppearanceHistoryModalProps> = ({
             </>
           ) : null}
         </div>
-
-        {/* Footer */}
-        {onOpenKline && (
-          <div className="px-5 py-3 border-t border-hairline bg-canvas/50 flex justify-end shrink-0">
-            <button
-              type="button"
-              onClick={() => {
-                onClose();
-                onOpenKline();
-              }}
-              className="inline-flex items-center gap-1.5 h-8 px-3.5 rounded-lg text-xs font-semibold bg-brand hover:bg-brand-hover text-white transition-colors cursor-pointer"
-            >
-              <CandlestickChart className="w-3.5 h-3.5" />
-              {klineButtonLabel}
-            </button>
-          </div>
-        )}
-      </div>
-    </div>
+    </ModalShell>
   );
 };

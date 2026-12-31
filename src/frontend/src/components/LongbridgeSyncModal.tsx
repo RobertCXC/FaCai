@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
-import { AlertTriangle, CheckCircle2, Eye, Loader2, Send, ShieldCheck, X } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, Eye, Loader2, Send, ShieldCheck } from 'lucide-react';
 import { api } from '../api/client';
+import { ModalShell } from './common/ModalShell';
 import type {
   BatchDetail,
   LongbridgeStatus,
@@ -38,14 +39,6 @@ export const LongbridgeSyncModal: React.FC<LongbridgeSyncModalProps> = ({
       });
   }, []);
 
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [onClose]);
-
   const handleAction = async (dryRun: boolean) => {
     setBusy(true);
     setError(null);
@@ -70,37 +63,17 @@ export const LongbridgeSyncModal: React.FC<LongbridgeSyncModalProps> = ({
   const maxStrategies = batch ? Math.max(1, batch.strategies.length) : 1;
 
   return (
-    <div
-      className="fixed inset-0 z-50 bg-zinc-900/30 flex items-center justify-center p-4"
-      onClick={onClose}
-      role="dialog"
-      aria-modal="true"
-      aria-label="同步至长桥自选分组"
+    <ModalShell
+      onClose={onClose}
+      maxWidthClass="max-w-xl"
+      icon={<ShieldCheck className="w-4 h-4 text-brand shrink-0" />}
+      title={
+        batch
+          ? `同步批次 #${batch.id} 汇总标的至长桥自选分组`
+          : '同步至长桥（Longbridge）自选分组'
+      }
     >
-      <div
-        className="w-full max-w-xl rounded-xl bg-surface shadow-modal overflow-hidden"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="px-5 py-3.5 border-b border-hairline flex items-center justify-between">
-          <div className="flex items-center gap-2">
-            <ShieldCheck className="w-4 h-4 text-brand" />
-            <h2 className="text-sm font-semibold text-ink">
-              {batch
-                ? `同步批次 #${batch.id} 汇总标的至长桥自选分组`
-                : '同步至长桥（Longbridge）自选分组'}
-            </h2>
-          </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="关闭弹窗"
-            className="p-1.5 rounded-lg text-ink-muted hover:text-ink hover:bg-subtle transition-colors cursor-pointer"
-          >
-            <X className="w-4 h-4" />
-          </button>
-        </div>
-
-        <div className="p-5 space-y-4">
+      <div className="p-5 space-y-4">
           {/* Status banner */}
           {status && (
             <div
@@ -224,7 +197,6 @@ export const LongbridgeSyncModal: React.FC<LongbridgeSyncModalProps> = ({
             </div>
           )}
         </div>
-      </div>
-    </div>
+    </ModalShell>
   );
 };

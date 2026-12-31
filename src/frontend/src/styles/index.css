@@ -58,6 +58,16 @@
     outline-offset: 1px;
   }
 
+  /* Native top-layer modal scroll containment (prevent page scroll under dialog) */
+  dialog:modal {
+    overscroll-behavior: contain;
+  }
+  dialog::backdrop {
+    background-color: rgba(24, 24, 27, 0.3);
+    overflow: hidden;
+    overscroll-behavior: contain;
+  }
+
   /* Crisp light-mode scrollbars */
   ::-webkit-scrollbar {
     width: 6px;

@@ -37,3 +37,7 @@ export function normalizeSymbolForMarket(raw: string, market: MarketType): strin
   }
   return clean.replace(/\.US$/, '');
 }
+
+export function getStockCode(row: { code?: unknown; symbol?: unknown }): string {
+  return String(row.code || row.symbol || '');
+}

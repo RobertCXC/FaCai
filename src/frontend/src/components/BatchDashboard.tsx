@@ -1,12 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
-  ArrowDown,
-  ArrowUp,
-  ArrowUpDown,
   BarChart3,
   CandlestickChart,
-  ChevronDown,
-  ChevronUp,
   Download,
   FileText,
   FolderPlus,
@@ -18,10 +13,14 @@ import {
   Timer,
 } from 'lucide-react';
 import { api, downloadExportFile } from '../api/client';
+import { useTableSelection } from '../hooks/useTableSelection';
 import { PATTERN_BADGE_CLASSES } from '../styles/tokens';
 import { getMoveDirectionColors } from '../utils/colorScheme';
 import { downloadBatchCodes, downloadBatchCsv } from '../utils/staticExport';
+import { getStockCode } from '../utils/stockCode';
 import { AppearanceBadge } from './AppearanceBadge';
+import { OverviewCollapsible } from './common/OverviewCollapsible';
+import { SortableTh } from './common/SortableTh';
 import { StockThemeCell, compareStockTaxonomy, matchesStockTaxonomy } from './StockThemeCell';
 import {
   FALLBACK_STRATEGIES,
@@ -84,7 +83,6 @@ export const BatchDashboard: React.FC<BatchDashboardProps> = ({
   const [selectedBoard, setSelectedBoard] = useState<string>('ALL');
   const [sortKey, setSortKey] = useState<ResonanceSortKey>('match_count');
   const [sortAsc, setSortAsc] = useState(false);
-  const [selectedCodes, setSelectedCodes] = useState<Set<string>>(new Set());
   const [exportError, setExportError] = useState<string | null>(null);
   const [overviewOpen, setOverviewOpen] = useState(false);
 
@@ -102,17 +100,6 @@ export const BatchDashboard: React.FC<BatchDashboardProps> = ({
       setExportError(err instanceof Error ? err.message : '导出失败');
     }
   };
-
-  useEffect(() => {
-    setSelectedCodes(new Set());
-    setMinHits(1);
-    setAppearanceFilter('ALL');
-    setFilterStrategy('ALL');
-    setSelectedBoard('ALL');
-    setSearch('');
-    setSortKey('match_count');
-    setSortAsc(false);
-  }, [batch.id]);
 
   const isAshare = batch.market === 'ashare';
   const { upText: upColor, downText: downColor } = getMoveDirectionColors(colorScheme);
@@ -180,7 +167,7 @@ export const BatchDashboard: React.FC<BatchDashboardProps> = ({
       const boardVal = String((isAshare ? row.board : row.exchange) || '');
       if (selectedBoard !== 'ALL' && boardVal !== selectedBoard) return false;
       if (kw) {
-        const code = String(row.code || row.symbol || '').toLowerCase();
+        const code = getStockCode(row).toLowerCase();
         const name = String(row.name || '').toLowerCase();
         if (!code.includes(kw) && !name.includes(kw) && !matchesStockTaxonomy(row, kw)) return false;
       }
@@ -237,42 +224,30 @@ export const BatchDashboard: React.FC<BatchDashboardProps> = ({
     isAshare,
   ]);
 
-  const filteredCodes = useMemo(
-    () => filteredRows.map((r) => String(r.code || r.symbol || '')).filter(Boolean),
-    [filteredRows],
-  );
-  const allFilteredSelected =
-    filteredCodes.length > 0 && filteredCodes.every((c) => selectedCodes.has(c));
+  const {
+    selectedCodes,
+    allSelected: allFilteredSelected,
+    toggleOne: toggleSelectCode,
+    toggleAll: toggleSelectAllFiltered,
+    clear: clearSelection,
+  } = useTableSelection(filteredRows, getStockCode);
 
-  const toggleSelectAllFiltered = () => {
-    setSelectedCodes((prev) => {
-      const next = new Set(prev);
-      if (allFilteredSelected) {
-        filteredCodes.forEach((c) => next.delete(c));
-      } else {
-        filteredCodes.forEach((c) => next.add(c));
-      }
-      return next;
-    });
-  };
-
-  const toggleSelectCode = (code: string) => {
-    setSelectedCodes((prev) => {
-      const next = new Set(prev);
-      if (next.has(code)) {
-        next.delete(code);
-      } else {
-        next.add(code);
-      }
-      return next;
-    });
-  };
+  useEffect(() => {
+    clearSelection();
+    setMinHits(1);
+    setAppearanceFilter('ALL');
+    setFilterStrategy('ALL');
+    setSelectedBoard('ALL');
+    setSearch('');
+    setSortKey('match_count');
+    setSortAsc(false);
+  }, [batch.id, clearSelection]);
 
   const handleBatchAddSelected = () => {
     const chosen = batch.resonance_results
-      .filter((r) => selectedCodes.has(String(r.code || r.symbol || '')))
+      .filter((r) => selectedCodes.has(getStockCode(r)))
       .map((r) => ({
-        symbol: String(r.code || r.symbol || ''),
+        symbol: getStockCode(r),
         name: String(r.name || ''),
       }))
       .filter((item) => item.symbol);
@@ -288,15 +263,6 @@ export const BatchDashboard: React.FC<BatchDashboardProps> = ({
       setSortKey(key);
       setSortAsc(key === 'taxonomy');
     }
-  };
-
-  const renderSortIcon = (key: ResonanceSortKey) => {
-    if (sortKey !== key) return <ArrowUpDown className="w-3 h-3 text-ink-muted/60" />;
-    return sortAsc ? (
-      <ArrowUp className="w-3 h-3 text-brand" />
-    ) : (
-      <ArrowDown className="w-3 h-3 text-brand" />
-    );
   };
 
   const maxStrategyResultCount = Math.max(
@@ -382,137 +348,86 @@ export const BatchDashboard: React.FC<BatchDashboardProps> = ({
       {activeTab === 'resonance' ? (
         <div className="space-y-3.5">
           {/* Collapsible Resonance Overview (default collapsed so results table sits up top) */}
-          <div className="space-y-2.5">
-            <div className="rounded-xl bg-surface px-4 py-2.5 shadow-card flex flex-wrap items-center justify-between gap-2">
-              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-ink-secondary">
-                <span className="font-semibold text-ink">共振汇总概览</span>
-                {!overviewOpen && (
-                  <span className="font-mono tabular-nums text-[11px] text-ink-muted">
-                    {batch.strategies.length} 策略 · 去重 {batch.total_unique_count} 只 · 共振{' '}
-                    <span className="text-emerald font-semibold">{batch.resonance_count}</span> 只 ·
-                    耗时 {batch.duration_sec > 0 ? `${batch.duration_sec.toFixed(1)}s` : '已缓存'}
+          <OverviewCollapsible
+            title="共振汇总概览"
+            open={overviewOpen}
+            onToggle={() => setOverviewOpen((v) => !v)}
+            summary={
+              <>
+                {batch.strategies.length} 策略 · 去重 {batch.total_unique_count} 只 · 共振{' '}
+                <span className="text-emerald font-semibold">{batch.resonance_count}</span> 只 ·
+                耗时 {batch.duration_sec > 0 ? `${batch.duration_sec.toFixed(1)}s` : '已缓存'}
+              </>
+            }
+            kpis={[
+              {
+                label: '联合运行策略',
+                value: batch.strategies.length,
+                icon: <Layers className="w-3.5 h-3.5" />,
+                subtext: batch.strategies
+                  .map((sid) => getStrategyShortName(sid, strategies))
+                  .join(' · '),
+              },
+              {
+                label: '去重命中总数',
+                value: batch.total_unique_count,
+                icon: <BarChart3 className="w-3.5 h-3.5" />,
+                subtext: `数据源：${batch.data_source || '未知'}`,
+              },
+              {
+                label: '多策略共振标的',
+                value: batch.resonance_count,
+                valueClassName: 'text-emerald',
+                icon: <Sparkles className="w-3.5 h-3.5" />,
+                iconContainerClassName: 'bg-emerald-bg text-emerald',
+                subtext: '同时命中 >= 2 个策略的强信号',
+              },
+              {
+                label: '批量总耗时',
+                value: batch.duration_sec > 0 ? `${batch.duration_sec.toFixed(1)}s` : '已缓存',
+                icon: <Timer className="w-3.5 h-3.5" />,
+                subtext: (
+                  <span className="font-mono tabular-nums">
+                    {batch.created_at.slice(0, 19).replace('T', ' ')}
                   </span>
-                )}
-              </div>
-              <button
-                type="button"
-                onClick={() => setOverviewOpen((v) => !v)}
-                aria-expanded={overviewOpen}
-                className="inline-flex items-center gap-1 text-[11px] font-medium text-ink-muted hover:text-ink transition-colors cursor-pointer shrink-0"
-              >
-                {overviewOpen ? (
-                  <>
-                    收起概览 <ChevronUp className="w-3.5 h-3.5" />
-                  </>
-                ) : (
-                  <>
-                    展开概览 <ChevronDown className="w-3.5 h-3.5" />
-                  </>
-                )}
-              </button>
+                ),
+              },
+            ]}
+          >
+            {/* Per-Strategy Hit Overview Strip */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+              {batch.run_details.map((childRun) => {
+                const ratio = Math.round((childRun.result_count / maxStrategyResultCount) * 100);
+                return (
+                  <button
+                    key={childRun.id}
+                    type="button"
+                    onClick={() => onActiveTabChange(childRun.id)}
+                    className="text-left rounded-xl bg-surface px-3.5 py-3 shadow-card hover:bg-row-hover transition-colors cursor-pointer group"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-semibold text-ink truncate group-hover:text-brand">
+                        {getStrategyName(childRun.strategy, strategies)}
+                      </span>
+                      <span className="text-xs font-mono font-bold tabular-nums text-ink shrink-0">
+                        {childRun.result_count} 只
+                      </span>
+                    </div>
+                    <div className="mt-2 h-1.5 w-full rounded-full bg-subtle overflow-hidden">
+                      <div
+                        className="h-full rounded-full bg-brand/80 transition-all"
+                        style={{ width: `${Math.max(4, ratio)}%` }}
+                      />
+                    </div>
+                    <div className="mt-1.5 text-[11px] text-ink-muted flex items-center justify-between">
+                      <span>点击查看独立漏斗与明细</span>
+                      <span className="font-mono">#{childRun.id}</span>
+                    </div>
+                  </button>
+                );
+              })}
             </div>
-
-            {overviewOpen && (
-              <div className="space-y-3.5">
-                {/* 4 KPI Cards */}
-                <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-                  <div className="rounded-xl bg-surface px-4 py-3.5 shadow-card">
-                    <div className="flex items-start justify-between gap-2">
-                      <span className="text-xs font-medium text-ink-secondary">联合运行策略</span>
-                      <span className="w-7 h-7 rounded-full bg-subtle text-ink-muted flex items-center justify-center shrink-0">
-                        <Layers className="w-3.5 h-3.5" />
-                      </span>
-                    </div>
-                    <div className="mt-1 text-2xl font-bold font-mono tabular-nums text-ink tracking-tight">
-                      {batch.strategies.length}
-                    </div>
-                    <div className="mt-1 text-[11px] text-ink-muted truncate">
-                      {batch.strategies.map((sid) => getStrategyShortName(sid, strategies)).join(' · ')}
-                    </div>
-                  </div>
-
-                  <div className="rounded-xl bg-surface px-4 py-3.5 shadow-card">
-                    <div className="flex items-start justify-between gap-2">
-                      <span className="text-xs font-medium text-ink-secondary">去重命中总数</span>
-                      <span className="w-7 h-7 rounded-full bg-subtle text-ink-muted flex items-center justify-center shrink-0">
-                        <BarChart3 className="w-3.5 h-3.5" />
-                      </span>
-                    </div>
-                    <div className="mt-1 text-2xl font-bold font-mono tabular-nums text-ink tracking-tight">
-                      {batch.total_unique_count}
-                    </div>
-                    <div className="mt-1 text-[11px] text-ink-muted truncate">
-                      数据源：{batch.data_source || '未知'}
-                    </div>
-                  </div>
-
-                  <div className="rounded-xl bg-surface px-4 py-3.5 shadow-card">
-                    <div className="flex items-start justify-between gap-2">
-                      <span className="text-xs font-medium text-ink-secondary">多策略共振标的</span>
-                      <span className="w-7 h-7 rounded-full bg-emerald-bg text-emerald flex items-center justify-center shrink-0">
-                        <Sparkles className="w-3.5 h-3.5" />
-                      </span>
-                    </div>
-                    <div className="mt-1 text-2xl font-bold font-mono tabular-nums text-emerald tracking-tight">
-                      {batch.resonance_count}
-                    </div>
-                    <div className="mt-1 text-[11px] text-ink-muted tabular-nums">
-                      同时命中 &ge; 2 个策略的强信号
-                    </div>
-                  </div>
-
-                  <div className="rounded-xl bg-surface px-4 py-3.5 shadow-card">
-                    <div className="flex items-start justify-between gap-2">
-                      <span className="text-xs font-medium text-ink-secondary">批量总耗时</span>
-                      <span className="w-7 h-7 rounded-full bg-subtle text-ink-muted flex items-center justify-center shrink-0">
-                        <Timer className="w-3.5 h-3.5" />
-                      </span>
-                    </div>
-                    <div className="mt-1 text-2xl font-bold font-mono tabular-nums text-ink tracking-tight">
-                      {batch.duration_sec > 0 ? `${batch.duration_sec.toFixed(1)}s` : '已缓存'}
-                    </div>
-                    <div className="mt-1 text-[11px] font-mono tabular-nums text-ink-muted truncate">
-                      {batch.created_at.slice(0, 19).replace('T', ' ')}
-                    </div>
-                  </div>
-                </div>
-
-                {/* Per-Strategy Hit Overview Strip */}
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-                  {batch.run_details.map((childRun) => {
-                    const ratio = Math.round((childRun.result_count / maxStrategyResultCount) * 100);
-                    return (
-                      <button
-                        key={childRun.id}
-                        type="button"
-                        onClick={() => onActiveTabChange(childRun.id)}
-                        className="text-left rounded-xl bg-surface px-3.5 py-3 shadow-card hover:bg-row-hover transition-colors cursor-pointer group"
-                      >
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="text-xs font-semibold text-ink truncate group-hover:text-brand">
-                            {getStrategyName(childRun.strategy, strategies)}
-                          </span>
-                          <span className="text-xs font-mono font-bold tabular-nums text-ink shrink-0">
-                            {childRun.result_count} 只
-                          </span>
-                        </div>
-                        <div className="mt-2 h-1.5 w-full rounded-full bg-subtle overflow-hidden">
-                          <div
-                            className="h-full rounded-full bg-brand/80 transition-all"
-                            style={{ width: `${Math.max(4, ratio)}%` }}
-                          />
-                        </div>
-                        <div className="mt-1.5 text-[11px] text-ink-muted flex items-center justify-between">
-                          <span>点击查看独立漏斗与明细</span>
-                          <span className="font-mono">#{childRun.id}</span>
-                        </div>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            )}
-          </div>
+          </OverviewCollapsible>
 
           {/* Resonance Summary Table */}
           <section className="rounded-xl bg-surface shadow-card overflow-hidden">
@@ -722,83 +637,81 @@ export const BatchDashboard: React.FC<BatchDashboardProps> = ({
                     )}
                     <th className="py-3 px-3.5">#</th>
                     <th className="py-3 px-3.5">代码 / 名称</th>
-                    <th
-                      className="py-3 px-3.5 cursor-pointer hover:text-ink select-none"
-                      onClick={() => toggleSort('match_count')}
-                    >
-                      <span className="inline-flex items-center gap-1">
-                        命中策略 {renderSortIcon('match_count')}
-                      </span>
-                    </th>
-                    <th
-                      className="py-3 px-3.5 text-right cursor-pointer hover:text-ink select-none"
-                      onClick={() => toggleSort('days_30d')}
+                    <SortableTh
+                      label="命中策略"
+                      sortKey="match_count"
+                      currentKey={sortKey}
+                      asc={sortAsc}
+                      onSort={toggleSort}
+                    />
+                    <SortableTh
+                      label="30日出现"
+                      sortKey="days_30d"
+                      currentKey={sortKey}
+                      asc={sortAsc}
+                      onSort={toggleSort}
+                      align="right"
                       title="近 30 天内出现在选股结果中的去重交易日数（越高频通常越可靠）"
-                    >
-                      <span className="inline-flex items-center justify-end gap-1">
-                        30日出现 {renderSortIcon('days_30d')}
-                      </span>
-                    </th>
+                    />
                     <th className="py-3 px-3.5">{isAshare ? '板块' : '交易所'}</th>
-                    <th
-                      className="py-3 px-3.5 cursor-pointer hover:text-ink select-none"
-                      onClick={() => toggleSort('taxonomy')}
+                    <SortableTh
+                      label="行业 / 主题"
+                      sortKey="taxonomy"
+                      currentKey={sortKey}
+                      asc={sortAsc}
+                      onSort={toggleSort}
                       title="按行业与主题中文拼音排序（无行业/主题排在最后）"
-                    >
-                      <span className="inline-flex items-center gap-1">
-                        行业 / 主题 {renderSortIcon('taxonomy')}
-                      </span>
-                    </th>
-                    <th
-                      className="py-3 px-3.5 text-right cursor-pointer hover:text-ink select-none"
-                      onClick={() => toggleSort('close')}
-                    >
-                      <span className="inline-flex items-center justify-end gap-1">
-                        收盘价 {renderSortIcon('close')}
-                      </span>
-                    </th>
-                    <th
-                      className="py-3 px-3.5 text-right cursor-pointer hover:text-ink select-none"
-                      onClick={() => toggleSort('change_pct')}
-                    >
-                      <span className="inline-flex items-center justify-end gap-1">
-                        涨跌幅 {renderSortIcon('change_pct')}
-                      </span>
-                    </th>
+                    />
+                    <SortableTh
+                      label="收盘价"
+                      sortKey="close"
+                      currentKey={sortKey}
+                      asc={sortAsc}
+                      onSort={toggleSort}
+                      align="right"
+                    />
+                    <SortableTh
+                      label="涨跌幅"
+                      sortKey="change_pct"
+                      currentKey={sortKey}
+                      asc={sortAsc}
+                      onSort={toggleSort}
+                      align="right"
+                    />
                     {hasAnyRs && (
-                      <th
-                        className="py-3 px-3.5 text-right cursor-pointer hover:text-ink select-none"
-                        onClick={() => toggleSort('rs_score')}
-                      >
-                        <span className="inline-flex items-center justify-end gap-1">
-                          RS评分 {renderSortIcon('rs_score')}
-                        </span>
-                      </th>
+                      <SortableTh
+                        label="RS评分"
+                        sortKey="rs_score"
+                        currentKey={sortKey}
+                        asc={sortAsc}
+                        onSort={toggleSort}
+                        align="right"
+                      />
                     )}
-                    <th
-                      className="py-3 px-3.5 text-right cursor-pointer hover:text-ink select-none"
-                      onClick={() => toggleSort('relative_volume_10d')}
-                    >
-                      <span className="inline-flex items-center justify-end gap-1">
-                        10日量比 {renderSortIcon('relative_volume_10d')}
-                      </span>
-                    </th>
-                    <th
-                      className="py-3 px-3.5 text-right cursor-pointer hover:text-ink select-none"
-                      onClick={() => toggleSort('dist_sma10_pct')}
-                    >
-                      <span className="inline-flex items-center justify-end gap-1">
-                        偏离MA10 {renderSortIcon('dist_sma10_pct')}
-                      </span>
-                    </th>
-                    <th
-                      className="py-3 px-3.5 text-right cursor-pointer hover:text-ink select-none"
-                      onClick={() => toggleSort('market_cap')}
-                    >
-                      <span className="inline-flex items-center justify-end gap-1">
-                        市值({isAshare ? '亿' : 'B'}) {renderSortIcon('market_cap')}
-                      </span>
-                    </th>
+                    <SortableTh
+                      label="10日量比"
+                      sortKey="relative_volume_10d"
+                      currentKey={sortKey}
+                      asc={sortAsc}
+                      onSort={toggleSort}
+                      align="right"
+                    />
+                    <SortableTh
+                      label="偏离MA10"
+                      sortKey="dist_sma10_pct"
+                      currentKey={sortKey}
+                      asc={sortAsc}
+                      onSort={toggleSort}
+                      align="right"
+                    />
+                    <SortableTh
+                      label={`市值(${isAshare ? '亿' : 'B'})`}
+                      sortKey="market_cap"
+                      currentKey={sortKey}
+                      asc={sortAsc}
+                      onSort={toggleSort}
+                      align="right"
+                    />
                     <th className="py-3 px-3.5">形态标签</th>
                     <th className="py-3 px-3.5 text-center">操作</th>
                   </tr>

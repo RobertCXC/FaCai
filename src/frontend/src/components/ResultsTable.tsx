@@ -1,8 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
-  ArrowDown,
-  ArrowUp,
-  ArrowUpDown,
   CandlestickChart,
   Download,
   FileText,
@@ -12,10 +9,13 @@ import {
   Send,
 } from 'lucide-react';
 import { api, downloadExportFile } from '../api/client';
+import { useTableSelection } from '../hooks/useTableSelection';
 import { PATTERN_BADGE_CLASSES } from '../styles/tokens';
 import { getMoveDirectionColors } from '../utils/colorScheme';
 import { downloadRunCodes, downloadRunCsv } from '../utils/staticExport';
+import { getStockCode } from '../utils/stockCode';
 import { AppearanceBadge } from './AppearanceBadge';
+import { SortableTh } from './common/SortableTh';
 import { StockThemeCell, compareStockTaxonomy, matchesStockTaxonomy } from './StockThemeCell';
 import {
   FALLBACK_STRATEGIES,
@@ -86,7 +86,6 @@ export const ResultsTable: React.FC<ResultsTableProps> = ({
   const [appearanceFilter, setAppearanceFilter] = useState<AppearanceFilter>('ALL');
   const [sortKey, setSortKey] = useState<SortKey>(defaultSortKey);
   const [sortAsc, setSortAsc] = useState(false);
-  const [selectedCodes, setSelectedCodes] = useState<Set<string>>(new Set());
   const [exportError, setExportError] = useState<string | null>(null);
 
   const handleExport = async (format: 'csv' | 'codes') => {
@@ -102,15 +101,6 @@ export const ResultsTable: React.FC<ResultsTableProps> = ({
       setExportError(err instanceof Error ? err.message : '导出失败');
     }
   };
-
-  useEffect(() => {
-    setSelectedCodes(new Set());
-    setSelectedPattern('ALL');
-    setSelectedBoard('ALL');
-    setAppearanceFilter('ALL');
-    setSortKey(defaultSortKey);
-    setSortAsc(false);
-  }, [run.id, defaultSortKey]);
 
   const isAshare = run.market === 'ashare';
   const isStage2 = hasRsMetrics;
@@ -145,7 +135,7 @@ export const ResultsTable: React.FC<ResultsTableProps> = ({
         if (appearanceFilter === '5' && days < 5) return false;
       }
       if (kw) {
-        const code = String(row.code || row.symbol || '').toLowerCase();
+        const code = getStockCode(row).toLowerCase();
         const name = String(row.name || '').toLowerCase();
         if (!code.includes(kw) && !name.includes(kw) && !matchesStockTaxonomy(row, kw)) return false;
       }
@@ -193,42 +183,28 @@ export const ResultsTable: React.FC<ResultsTableProps> = ({
     isAshare,
   ]);
 
-  const filteredCodes = useMemo(
-    () => filteredRows.map((r) => String(r.code || r.symbol || '')).filter(Boolean),
-    [filteredRows],
-  );
-  const allFilteredSelected =
-    filteredCodes.length > 0 && filteredCodes.every((c) => selectedCodes.has(c));
+  const {
+    selectedCodes,
+    allSelected: allFilteredSelected,
+    toggleOne: toggleSelectCode,
+    toggleAll: toggleSelectAllFiltered,
+    clear: clearSelection,
+  } = useTableSelection(filteredRows, getStockCode);
 
-  const toggleSelectAllFiltered = () => {
-    setSelectedCodes((prev) => {
-      const next = new Set(prev);
-      if (allFilteredSelected) {
-        filteredCodes.forEach((c) => next.delete(c));
-      } else {
-        filteredCodes.forEach((c) => next.add(c));
-      }
-      return next;
-    });
-  };
-
-  const toggleSelectCode = (code: string) => {
-    setSelectedCodes((prev) => {
-      const next = new Set(prev);
-      if (next.has(code)) {
-        next.delete(code);
-      } else {
-        next.add(code);
-      }
-      return next;
-    });
-  };
+  useEffect(() => {
+    clearSelection();
+    setSelectedPattern('ALL');
+    setSelectedBoard('ALL');
+    setAppearanceFilter('ALL');
+    setSortKey(defaultSortKey);
+    setSortAsc(false);
+  }, [run.id, defaultSortKey, clearSelection]);
 
   const handleBatchAddSelected = () => {
     const chosen = run.results
-      .filter((r) => selectedCodes.has(String(r.code || r.symbol || '')))
+      .filter((r) => selectedCodes.has(getStockCode(r)))
       .map((r) => ({
-        symbol: String(r.code || r.symbol || ''),
+        symbol: getStockCode(r),
         name: String(r.name || ''),
       }))
       .filter((item) => item.symbol);
@@ -244,15 +220,6 @@ export const ResultsTable: React.FC<ResultsTableProps> = ({
       setSortKey(key);
       setSortAsc(key === 'taxonomy');
     }
-  };
-
-  const renderSortIcon = (key: SortKey) => {
-    if (sortKey !== key) return <ArrowUpDown className="w-3 h-3 text-ink-muted/60" />;
-    return sortAsc ? (
-      <ArrowUp className="w-3 h-3 text-brand" />
-    ) : (
-      <ArrowDown className="w-3 h-3 text-brand" />
-    );
   };
 
   return (
@@ -427,115 +394,114 @@ export const ResultsTable: React.FC<ResultsTableProps> = ({
               )}
               <th className="py-3 px-3.5">#</th>
               <th className="py-3 px-3.5">代码 / 名称</th>
-              <th
-                className="py-3 px-3.5 text-right cursor-pointer hover:text-ink select-none"
-                onClick={() => toggleSort('days_30d')}
+              <SortableTh
+                label="30日出现"
+                sortKey="days_30d"
+                currentKey={sortKey}
+                asc={sortAsc}
+                onSort={toggleSort}
+                align="right"
                 title="近 30 天内出现在选股结果中的去重交易日数（越高频通常越可靠）"
-              >
-                <span className="inline-flex items-center justify-end gap-1">
-                  30日出现 {renderSortIcon('days_30d')}
-                </span>
-              </th>
+              />
               <th className="py-3 px-3.5">{isAshare ? '板块' : '交易所'}</th>
-              <th
-                className="py-3 px-3.5 cursor-pointer hover:text-ink select-none"
-                onClick={() => toggleSort('taxonomy')}
+              <SortableTh
+                label="行业 / 主题"
+                sortKey="taxonomy"
+                currentKey={sortKey}
+                asc={sortAsc}
+                onSort={toggleSort}
                 title="按行业与主题中文拼音排序（无行业/主题排在最后）"
-              >
-                <span className="inline-flex items-center gap-1">
-                  行业 / 主题 {renderSortIcon('taxonomy')}
-                </span>
-              </th>
-              <th
-                className="py-3 px-3.5 text-right cursor-pointer hover:text-ink select-none"
-                onClick={() => toggleSort('close')}
-              >
-                <span className="inline-flex items-center justify-end gap-1">
-                  收盘价 {renderSortIcon('close')}
-                </span>
-              </th>
-              <th
-                className="py-3 px-3.5 text-right cursor-pointer hover:text-ink select-none"
-                onClick={() => toggleSort('change_pct')}
-              >
-                <span className="inline-flex items-center justify-end gap-1">
-                  涨跌幅 {renderSortIcon('change_pct')}
-                </span>
-              </th>
+              />
+              <SortableTh
+                label="收盘价"
+                sortKey="close"
+                currentKey={sortKey}
+                asc={sortAsc}
+                onSort={toggleSort}
+                align="right"
+              />
+              <SortableTh
+                label="涨跌幅"
+                sortKey="change_pct"
+                currentKey={sortKey}
+                asc={sortAsc}
+                onSort={toggleSort}
+                align="right"
+              />
               {hasSetupMetrics && (
-                <th
-                  className="py-3 px-3.5 text-right cursor-pointer hover:text-ink select-none"
-                  onClick={() => toggleSort('setup_score')}
-                >
-                  <span className="inline-flex items-center justify-end gap-1">
-                    形态评分 {renderSortIcon('setup_score')}
-                  </span>
-                </th>
+                <SortableTh
+                  label="形态评分"
+                  sortKey="setup_score"
+                  currentKey={sortKey}
+                  asc={sortAsc}
+                  onSort={toggleSort}
+                  align="right"
+                />
               )}
               {hasQualityMetrics && (
-                <th
-                  className="py-3 px-3.5 text-right cursor-pointer hover:text-ink select-none"
-                  onClick={() => toggleSort('chart_quality_score')}
-                >
-                  <span className="inline-flex items-center justify-end gap-1">
-                    画质 {renderSortIcon('chart_quality_score')}
-                  </span>
-                </th>
+                <SortableTh
+                  label="画质"
+                  sortKey="chart_quality_score"
+                  currentKey={sortKey}
+                  asc={sortAsc}
+                  onSort={toggleSort}
+                  align="right"
+                />
               )}
               {isStage2 && (
-                <th
-                  className="py-3 px-3.5 text-right cursor-pointer hover:text-ink select-none"
-                  onClick={() => toggleSort('rs_score')}
-                >
-                  <span className="inline-flex items-center justify-end gap-1">
-                    RS评分 {renderSortIcon('rs_score')}
-                  </span>
-                </th>
+                <SortableTh
+                  label="RS评分"
+                  sortKey="rs_score"
+                  currentKey={sortKey}
+                  asc={sortAsc}
+                  onSort={toggleSort}
+                  align="right"
+                />
               )}
               {hasAlignedDays && (
-                <th
-                  className="py-3 px-3.5 text-right cursor-pointer hover:text-ink select-none"
-                  onClick={() => toggleSort('aligned_days')}
-                >
-                  <span className="inline-flex items-center justify-end gap-1">
-                    齐头天数 {renderSortIcon('aligned_days')}
-                  </span>
-                </th>
+                <SortableTh
+                  label="齐头天数"
+                  sortKey="aligned_days"
+                  currentKey={sortKey}
+                  asc={sortAsc}
+                  onSort={toggleSort}
+                  align="right"
+                />
               )}
               {isStage2 && (
-                <th
-                  className="py-3 px-3.5 text-right cursor-pointer hover:text-ink select-none"
-                  onClick={() => toggleSort('pct_from_52w_high')}
-                >
-                  <span className="inline-flex items-center justify-end gap-1">
-                    距52周高 {renderSortIcon('pct_from_52w_high')}
-                  </span>
-                </th>
+                <SortableTh
+                  label="距52周高"
+                  sortKey="pct_from_52w_high"
+                  currentKey={sortKey}
+                  asc={sortAsc}
+                  onSort={toggleSort}
+                  align="right"
+                />
               )}
-              <th
-                className="py-3 px-3.5 text-right cursor-pointer hover:text-ink select-none"
-                onClick={() => toggleSort('relative_volume_10d')}
-              >
-                <span className="inline-flex items-center justify-end gap-1">
-                  10日量比 {renderSortIcon('relative_volume_10d')}
-                </span>
-              </th>
-              <th
-                className="py-3 px-3.5 text-right cursor-pointer hover:text-ink select-none"
-                onClick={() => toggleSort('dist_sma10_pct')}
-              >
-                <span className="inline-flex items-center justify-end gap-1">
-                  偏离MA10 {renderSortIcon('dist_sma10_pct')}
-                </span>
-              </th>
-              <th
-                className="py-3 px-3.5 text-right cursor-pointer hover:text-ink select-none"
-                onClick={() => toggleSort('market_cap')}
-              >
-                <span className="inline-flex items-center justify-end gap-1">
-                  市值({isAshare ? '亿' : 'B'}) {renderSortIcon('market_cap')}
-                </span>
-              </th>
+              <SortableTh
+                label="10日量比"
+                sortKey="relative_volume_10d"
+                currentKey={sortKey}
+                asc={sortAsc}
+                onSort={toggleSort}
+                align="right"
+              />
+              <SortableTh
+                label="偏离MA10"
+                sortKey="dist_sma10_pct"
+                currentKey={sortKey}
+                asc={sortAsc}
+                onSort={toggleSort}
+                align="right"
+              />
+              <SortableTh
+                label={`市值(${isAshare ? '亿' : 'B'})`}
+                sortKey="market_cap"
+                currentKey={sortKey}
+                asc={sortAsc}
+                onSort={toggleSort}
+                align="right"
+              />
               <th className="py-3 px-3.5">形态标签</th>
               <th className="py-3 px-3.5 text-center">操作</th>
             </tr>

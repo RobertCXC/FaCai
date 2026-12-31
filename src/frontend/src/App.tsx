@@ -4,6 +4,7 @@ import { api, isDesktopRuntime } from './api/client';
 import { AddToThemeModal, type PendingThemeStock } from './components/AddToThemeModal';
 import { AppearanceHistoryModal } from './components/AppearanceHistoryModal';
 import { BatchDashboard } from './components/BatchDashboard';
+import { EmptyState, ErrorBanner } from './components/common/StatusStates';
 import { FunnelAndCharts } from './components/FunnelAndCharts';
 import { HistorySidebar, type HistorySelection } from './components/HistorySidebar';
 import { KlineModal } from './components/KlineModal';
@@ -705,16 +706,7 @@ export const App: React.FC = () => {
           <div className="flex-1 flex flex-col min-w-0 overflow-hidden">
             {errorBanner && (
               <div className="max-w-[1480px] w-full mx-auto px-4 pt-3 shrink-0">
-                <div className="rounded-xl bg-crimson-bg px-4 py-3 text-xs text-crimson shadow-card flex items-center justify-between">
-                  <span>{errorBanner}</span>
-                  <button
-                    type="button"
-                    onClick={() => setErrorBanner(null)}
-                    className="text-crimson hover:underline ml-4 font-medium cursor-pointer"
-                  >
-                    关闭
-                  </button>
-                </div>
+                <ErrorBanner message={errorBanner} onDismiss={() => setErrorBanner(null)} />
               </div>
             )}
             <TuesdayWorkspace
@@ -767,16 +759,7 @@ export const App: React.FC = () => {
           <div className="flex-1 flex flex-col min-w-0 overflow-hidden">
             {errorBanner && (
               <div className="max-w-[1480px] w-full mx-auto px-4 pt-3 shrink-0">
-                <div className="rounded-xl bg-crimson-bg px-4 py-3 text-xs text-crimson shadow-card flex items-center justify-between">
-                  <span>{errorBanner}</span>
-                  <button
-                    type="button"
-                    onClick={() => setErrorBanner(null)}
-                    className="text-crimson hover:underline ml-4 font-medium cursor-pointer"
-                  >
-                    关闭
-                  </button>
-                </div>
+                <ErrorBanner message={errorBanner} onDismiss={() => setErrorBanner(null)} />
               </div>
             )}
             <WednesdayWorkspace
@@ -852,16 +835,7 @@ export const App: React.FC = () => {
 
               {/* Error Banner */}
               {errorBanner && (
-                <div className="rounded-xl bg-crimson-bg px-4 py-3 text-xs text-crimson shadow-card flex items-center justify-between">
-                  <span>{errorBanner}</span>
-                  <button
-                    type="button"
-                    onClick={() => setErrorBanner(null)}
-                    className="text-crimson hover:underline ml-4 font-medium cursor-pointer"
-                  >
-                    关闭
-                  </button>
-                </div>
+                <ErrorBanner message={errorBanner} onDismiss={() => setErrorBanner(null)} />
               )}
 
               {/* Live Task Progress */}
@@ -964,13 +938,11 @@ export const App: React.FC = () => {
                   />
                 </div>
               ) : (
-                <div className="rounded-xl bg-surface shadow-card py-20 text-center space-y-2.5">
-                  <Radar className="w-7 h-7 text-brand mx-auto" />
-                  <div className="text-sm font-semibold text-ink">尚未选定运行记录</div>
-                  <p className="text-xs text-ink-secondary max-w-md mx-auto leading-relaxed">
-                    在上方选择 A 股或美股市场并勾选一个或多个策略，点击「一键运行」，系统将共享拉取行情与日线，自动生成各策略筛选漏斗与多策略共振看板。
-                  </p>
-                </div>
+                <EmptyState
+                  icon={<Radar className="w-7 h-7 text-brand mx-auto" />}
+                  title="尚未选定运行记录"
+                  description="在上方选择 A 股或美股市场并勾选一个或多个策略，点击「一键运行」，系统将共享拉取行情与日线，自动生成各策略筛选漏斗与多策略共振看板。"
+                />
               )}
             </div>
           </main>

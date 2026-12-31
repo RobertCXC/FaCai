@@ -10,9 +10,9 @@ import {
   Loader2,
   Sparkles,
   Upload,
-  X,
 } from 'lucide-react';
 import { api } from '../api/client';
+import { ModalShell } from './common/ModalShell';
 import {
   CHARACTER_OPTIONS,
   RECOGNITION_OPTIONS,
@@ -197,14 +197,6 @@ export const ThemeImportModal: React.FC<ThemeImportModalProps> = ({
   const copyTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [onClose]);
-
-  useEffect(() => {
     return () => {
       if (copyTimerRef.current !== null) {
         window.clearTimeout(copyTimerRef.current);
@@ -262,35 +254,52 @@ export const ThemeImportModal: React.FC<ThemeImportModalProps> = ({
     (report.created_themes > 0 || report.added_stocks > 0 || report.updated_stocks > 0);
 
   return (
-    <div
-      className="fixed inset-0 z-50 bg-zinc-900/30 flex items-center justify-center p-4"
-      onClick={onClose}
-      role="dialog"
-      aria-modal="true"
-      aria-label="标准格式导入题材"
-    >
-      <div
-        className="w-full max-w-3xl max-h-[88vh] rounded-xl bg-surface shadow-modal flex flex-col overflow-hidden"
-        onClick={(e) => e.stopPropagation()}
-      >
-        {/* Header */}
-        <div className="px-5 py-3.5 border-b border-hairline flex items-center justify-between shrink-0">
-          <div className="flex items-center gap-2.5">
-            <Upload className="w-4 h-4 text-brand" />
-            <h2 className="text-sm font-semibold text-ink">题材库标准格式与快速导入</h2>
-            <span className="text-[11px] font-mono px-2 py-0.5 rounded-full bg-subtle text-ink-secondary">
-              {market === 'ashare' ? 'A股' : '美股'}
-            </span>
-          </div>
+    <ModalShell
+      onClose={onClose}
+      maxWidthClass="max-w-3xl"
+      maxHeightClass="max-h-[88vh]"
+      icon={<Upload className="w-4 h-4 text-brand shrink-0" />}
+      title="题材库标准格式与快速导入"
+      badge={
+        <span className="text-[11px] font-mono px-2 py-0.5 rounded-full bg-subtle text-ink-secondary">
+          {market === 'ashare' ? 'A股' : '美股'}
+        </span>
+      }
+      footer={
+        <>
           <button
             type="button"
             onClick={onClose}
-            aria-label="关闭弹窗"
-            className="p-1.5 rounded-lg text-ink-muted hover:text-ink hover:bg-subtle transition-colors cursor-pointer"
+            className="h-8 px-3.5 rounded-lg text-xs font-medium text-ink-secondary hover:text-ink bg-surface hover:bg-row-hover border border-control cursor-pointer"
           >
-            <X className="w-4 h-4" />
+            {committed ? '完成' : '取消'}
           </button>
-        </div>
+
+          {activeTab === 'import' && !committed && (
+            <>
+              <button
+                type="button"
+                disabled={loading || !content.trim()}
+                onClick={() => runImport(true)}
+                className="inline-flex items-center gap-1.5 h-8 px-3.5 rounded-lg text-xs font-medium text-ink bg-subtle hover:bg-hairline disabled:opacity-40 cursor-pointer"
+              >
+                {loading && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                预览校验
+              </button>
+              <button
+                type="button"
+                disabled={loading || !canCommit}
+                onClick={() => runImport(false)}
+                className="inline-flex items-center gap-1.5 h-8 px-4 rounded-lg text-xs font-semibold bg-brand hover:bg-brand-hover text-white disabled:opacity-40 cursor-pointer"
+              >
+                {loading && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                确认导入
+              </button>
+            </>
+          )}
+        </>
+      }
+    >
 
         {/* Mode Tabs & Market Switcher */}
         <div className="px-5 py-2.5 border-b border-hairline bg-canvas flex flex-wrap items-center justify-between gap-2 shrink-0">
@@ -731,41 +740,6 @@ export const ThemeImportModal: React.FC<ThemeImportModalProps> = ({
             </div>
           )}
         </div>
-
-        {/* Footer */}
-        <div className="px-5 py-3.5 border-t border-hairline bg-surface flex items-center justify-end gap-2 shrink-0">
-          <button
-            type="button"
-            onClick={onClose}
-            className="h-8 px-3.5 rounded-lg text-xs font-medium text-ink-secondary hover:text-ink bg-surface hover:bg-row-hover border border-control cursor-pointer"
-          >
-            {committed ? '完成' : '取消'}
-          </button>
-
-          {activeTab === 'import' && !committed && (
-            <>
-              <button
-                type="button"
-                disabled={loading || !content.trim()}
-                onClick={() => runImport(true)}
-                className="inline-flex items-center gap-1.5 h-8 px-3.5 rounded-lg text-xs font-medium text-ink bg-subtle hover:bg-hairline disabled:opacity-40 cursor-pointer"
-              >
-                {loading && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                预览校验
-              </button>
-              <button
-                type="button"
-                disabled={loading || !canCommit}
-                onClick={() => runImport(false)}
-                className="inline-flex items-center gap-1.5 h-8 px-4 rounded-lg text-xs font-semibold bg-brand hover:bg-brand-hover text-white disabled:opacity-40 cursor-pointer"
-              >
-                {loading && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                确认导入
-              </button>
-            </>
-          )}
-        </div>
-      </div>
-    </div>
+    </ModalShell>
   );
 };

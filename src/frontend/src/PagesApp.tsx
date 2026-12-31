@@ -4,7 +4,6 @@ import {
   CalendarDays,
   Clock,
   ExternalLink,
-  Loader2,
   Radar,
   Sparkles,
 } from 'lucide-react';
@@ -12,6 +11,7 @@ import { openExternalURL } from './api/client';
 import { AppearanceHistoryModal } from './components/AppearanceHistoryModal';
 import { BatchDashboard } from './components/BatchDashboard';
 import { HistorySidebarShell } from './components/common/HistorySidebarShell';
+import { EmptyState, LoadingState } from './components/common/StatusStates';
 import { KlineModal } from './components/KlineModal';
 import {
   FALLBACK_STRATEGIES,
@@ -398,36 +398,39 @@ export const PagesApp: React.FC = () => {
           {/* Main Content */}
           <main className="flex-1 min-w-0 p-4 lg:p-6 space-y-4">
             {loadingManifest ? (
-              <div className="py-24 flex flex-col items-center justify-center gap-2 text-ink-secondary text-sm">
-                <Loader2 className="w-6 h-6 animate-spin text-brand" />
-                正在加载每日选股数据...
-              </div>
+              <LoadingState className="py-24" text="正在加载每日选股数据..." />
             ) : error && !activeBatch ? (
-              <div className="max-w-xl mx-auto mt-10 rounded-xl bg-surface shadow-card p-6 text-center space-y-3">
-                <AlertCircle className="w-7 h-7 text-ochre mx-auto" />
-                <h2 className="text-base font-semibold text-ink">暂无可展示的选股快照</h2>
-                <p className="text-xs text-ink-secondary leading-relaxed">{error}</p>
-                <p className="text-[11px] text-ink-muted leading-relaxed">
-                  首次部署后，可前往 GitHub 仓库的 Actions 页面手动触发一次
-                  <span className="font-mono text-ink"> Daily A-Share Screener </span>
-                  或
-                  <span className="font-mono text-ink"> Daily US Screener </span>
-                  生成首份日报。
-                </p>
-              </div>
+              <EmptyState
+                className="max-w-xl mx-auto mt-10 rounded-xl bg-surface shadow-card p-6 text-center space-y-3"
+                icon={<AlertCircle className="w-7 h-7 text-ochre mx-auto" />}
+                title={<span className="text-base">暂无可展示的选股快照</span>}
+                description={error}
+                action={
+                  <p className="text-[11px] text-ink-muted leading-relaxed">
+                    首次部署后，可前往 GitHub 仓库的 Actions 页面手动触发一次
+                    <span className="font-mono text-ink"> Daily A-Share Screener </span>
+                    或
+                    <span className="font-mono text-ink"> Daily US Screener </span>
+                    生成首份日报。
+                  </p>
+                }
+              />
             ) : marketSummaries.length === 0 ? (
-              <div className="max-w-xl mx-auto mt-10 rounded-xl bg-surface shadow-card p-6 text-center space-y-2">
-                <CalendarDays className="w-7 h-7 text-ink-muted mx-auto" />
-                <h2 className="text-base font-semibold text-ink">
-                  {market === 'ashare' ? 'A 股' : '美股'}暂无已归档日报
-                </h2>
-                <p className="text-xs text-ink-secondary">
-                {market === 'ashare'
-                  ? '每个开市日北京时间 15:30 自动运行 7 套策略并发布。'
-                  : '每个开市日北京时间 22:45 自动运行 7 套策略并发布。'}
-              </p>
-            </div>
-          ) : (
+              <EmptyState
+                className="max-w-xl mx-auto mt-10 rounded-xl bg-surface shadow-card p-6 text-center space-y-2"
+                icon={<CalendarDays className="w-7 h-7 text-ink-muted mx-auto" />}
+                title={
+                  <span className="text-base">
+                    {market === 'ashare' ? 'A 股' : '美股'}暂无已归档日报
+                  </span>
+                }
+                description={
+                  market === 'ashare'
+                    ? '每个开市日北京时间 15:30 自动运行 7 套策略并发布。'
+                    : '每个开市日北京时间 22:45 自动运行 7 套策略并发布。'
+                }
+              />
+            ) : (
             <>
               {/* Mobile Date Picker & Status Strip */}
               <div className="rounded-xl bg-surface shadow-card px-4 py-3 flex flex-wrap items-center justify-between gap-2.5">
@@ -483,10 +486,10 @@ export const PagesApp: React.FC = () => {
               </div>
 
               {loadingBatch || !activeBatch ? (
-                <div className="py-20 flex flex-col items-center justify-center gap-2 text-ink-secondary text-xs">
-                  <Loader2 className="w-5 h-5 animate-spin text-brand" />
-                  正在加载 {activeSummary?.trade_date} 选股结果...
-                </div>
+                <LoadingState
+                  className="py-20"
+                  text={`正在加载 ${activeSummary?.trade_date} 选股结果...`}
+                />
               ) : (
                 <BatchDashboard
                   batch={activeBatch}
