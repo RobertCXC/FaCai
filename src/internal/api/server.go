@@ -15,7 +15,6 @@ import (
 	"path"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -54,7 +53,7 @@ type Server struct {
 	newYorkLoc     *time.Location
 	router         chi.Router
 	nowFn          func() time.Time
-	refreshMu      sync.Mutex
+	refreshLocks   *keyedLockManager
 }
 
 // GenerateToken returns a cryptographically random hex token for desktop loopback auth.
@@ -112,6 +111,7 @@ func NewHandler(opts Options) http.Handler {
 		newYorkLoc:     ny,
 		router:         chi.NewRouter(),
 		nowFn:          nowFn,
+		refreshLocks:   newKeyedLockManager(),
 	}
 
 	s.router.Use(middleware.Recoverer)
