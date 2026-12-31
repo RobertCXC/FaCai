@@ -102,7 +102,7 @@ func EvaluateAShareLivermore(
 		"chart_quality_score": quality.Score,
 		"overhead_supply_pct": quality.OverhangRatio,
 		"pattern_tag":         patternTag,
-		"stop_loss_7pct":      RoundHalfEven(latestClose*0.93, 2),
+		"stop_loss_7pct":      CalcStopLoss7Pct(latestClose),
 	}
 	return CleanMap(row), "kept"
 }
@@ -165,7 +165,7 @@ func FilterUSLivermore(rows []USCandidate) ([]map[string]any, map[string]int) {
 		if math.Abs(distSMA10Pct) <= 3.0 {
 			patternTag = "回踩10日线"
 		}
-		stopLoss7Pct := RoundHalfEven(closeF*0.93, 2)
+		stopLoss7Pct := CalcStopLoss7Pct(closeF)
 
 		filtered = append(filtered, CleanMap(map[string]any{
 			"symbol":              ticker,

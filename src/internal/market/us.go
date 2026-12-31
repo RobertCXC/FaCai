@@ -10,7 +10,6 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/RobertCXC/FaCai/src/internal/series"
@@ -19,25 +18,6 @@ import (
 var (
 	usExchangePrefixRe = regexp.MustCompile(`^(?:NASDAQ|NYSE|AMEX|ARCA|BATS|OTC):`)
 	usTickerRe         = regexp.MustCompile(`^[A-Z][A-Z0-9]{0,7}(?:\.[A-Z0-9]{1,3})?$`)
-
-	usBlacklist = map[string]struct{}{
-		"AAPL":  {},
-		"MSFT":  {},
-		"NVDA":  {},
-		"AMZN":  {},
-		"MU":    {},
-		"META":  {},
-		"TSLA":  {},
-		"AMD":   {},
-		"WMT":   {},
-		"GOOGL": {},
-		"GOOG":  {},
-		"SPCX":  {},
-		"AVGO":  {},
-		"COST":  {},
-		"CSCO":  {},
-		"PLTR":  {},
-	}
 
 	tvColumns = []string{
 		"name",
@@ -63,10 +43,27 @@ var (
 	}
 )
 
-// IsBlacklistedUSSymbol reports whether ticker (TradingView style, e.g. "AAPL") is in the QQQM overlap blacklist.
-func IsBlacklistedUSSymbol(ticker string) bool {
-	_, ok := usBlacklist[strings.ToUpper(strings.TrimSpace(ticker))]
-	return ok
+// USScanFilter represents one declarative TradingView scanner filter clause.
+type USScanFilter struct {
+	Left      string `json:"left"`
+	Operation string `json:"operation"`
+	Right     any    `json:"right"`
+}
+
+// USScanQuery represents a strategy-agnostic TradingView America Scanner query.
+type USScanQuery struct {
+	Filters   []USScanFilter
+	SortBy    string
+	SortOrder string
+	Columns   []string
+	Limit     int
+}
+
+// DefaultTradingViewColumns returns a copy of the default TradingView America Scanner columns.
+func DefaultTradingViewColumns() []string {
+	cols := make([]string, len(tvColumns))
+	copy(cols, tvColumns)
+	return cols
 }
 
 // NormalizeUSSymbol validates and converts a US symbol (e.g. "NASDAQ:BRK-B", "BRK.B.US", "nvda")
@@ -85,104 +82,27 @@ func NormalizeUSSymbol(raw string) (tvTicker, yfSymbol string, err error) {
 	return ticker, strings.ReplaceAll(ticker, ".", "-"), nil
 }
 
-// BuildTradingViewPayload constructs the exact TradingView America Scanner request body
-// matching livermore_sync.py.
-func BuildTradingViewPayload(strategy string, limit int) (map[string]any, error) {
-	baseFilters := func() []map[string]any {
-		return []map[string]any{
-			{"left": "exchange", "operation": "in_range", "right": []string{"NYSE", "NASDAQ"}},
-			{"left": "close", "operation": "greater", "right": 10},
-			{"left": "average_volume_30d_calc", "operation": "greater", "right": 300000},
-		}
+// BuildTradingViewScanPayload converts a declarative USScanQuery into a TradingView America Scanner request body.
+func BuildTradingViewScanPayload(q USScanQuery) (map[string]any, error) {
+	if q.Limit <= 0 {
+		return nil, fmt.Errorf("%w: TradingView 扫描 limit 必须大于 0", ErrInvalidInput)
 	}
-
-	var filters []map[string]any
-	var sortBy string
-
-	switch strategy {
-	case "stage2":
-		filters = append(baseFilters(),
-			map[string]any{"left": "market_cap_basic", "operation": "greater", "right": 2_000_000_000},
-			map[string]any{"left": "close", "operation": "greater", "right": "SMA50"},
-			map[string]any{"left": "SMA10", "operation": "greater", "right": "SMA50"},
-			map[string]any{"left": "SMA50", "operation": "greater", "right": "SMA150"},
-			map[string]any{"left": "SMA150", "operation": "greater", "right": "SMA200"},
-			map[string]any{"left": "Perf.6M", "operation": "greater", "right": 0},
-			map[string]any{"left": "Perf.Y", "operation": "greater", "right": 0},
-		)
-		sortBy = "Perf.6M"
-	case "livermore":
-		filters = []map[string]any{
-			{"left": "exchange", "operation": "in_range", "right": []string{"NYSE", "NASDAQ"}},
-			{"left": "close", "operation": "greater", "right": 10},
-			{"left": "average_volume_30d_calc", "operation": "greater", "right": 500000},
-			{"left": "market_cap_basic", "operation": "greater", "right": 2_000_000_000},
-			{"left": "close", "operation": "greater", "right": "SMA50"},
-			{"left": "SMA50", "operation": "greater", "right": "SMA200"},
-			{"left": "relative_volume_10d_calc", "operation": "greater", "right": 1.5},
-		}
-		sortBy = "relative_volume_10d_calc"
-	case "vcp":
-		filters = append(baseFilters(),
-			map[string]any{"left": "market_cap_basic", "operation": "greater", "right": 2_000_000_000},
-			map[string]any{"left": "close", "operation": "greater", "right": "SMA50"},
-			map[string]any{"left": "SMA50", "operation": "greater", "right": "SMA150"},
-			map[string]any{"left": "SMA150", "operation": "greater", "right": "SMA200"},
-			map[string]any{"left": "Perf.6M", "operation": "greater", "right": 0},
-		)
-		sortBy = "Perf.3M"
-	case "pocket_pivot":
-		filters = append(baseFilters(),
-			map[string]any{"left": "market_cap_basic", "operation": "greater", "right": 2_000_000_000},
-			map[string]any{"left": "close", "operation": "greater", "right": "SMA50"},
-			map[string]any{"left": "close", "operation": "greater", "right": "SMA200"},
-			map[string]any{"left": "change", "operation": "in_range", "right": []float64{1.0, 15.0}},
-			map[string]any{"left": "relative_volume_10d_calc", "operation": "greater", "right": 0.8},
-		)
-		sortBy = "relative_volume_10d_calc"
-	case "n_pullback":
-		filters = append(baseFilters(),
-			map[string]any{"left": "market_cap_basic", "operation": "greater", "right": 2_000_000_000},
-			map[string]any{"left": "close", "operation": "greater", "right": "SMA50"},
-			map[string]any{"left": "SMA50", "operation": "greater", "right": "SMA200"},
-			map[string]any{"left": "Perf.1M", "operation": "greater", "right": 2},
-			map[string]any{"left": "change", "operation": "in_range", "right": []float64{-3.0, 9.0}},
-		)
-		sortBy = "Perf.1M"
-	case "ep_htf_fresh":
-		filters = append(baseFilters(),
-			map[string]any{"left": "market_cap_basic", "operation": "greater", "right": 1_000_000_000},
-			map[string]any{"left": "close", "operation": "greater", "right": "SMA50"},
-			map[string]any{"left": "change", "operation": "greater", "right": 5.5},
-			map[string]any{"left": "relative_volume_10d_calc", "operation": "greater", "right": 1.8},
-		)
-		sortBy = "change"
-	case "ep_htf":
-		filters = append(baseFilters(),
-			map[string]any{"left": "market_cap_basic", "operation": "greater", "right": 1_000_000_000},
-			map[string]any{"left": "close", "operation": "greater", "right": "SMA50"},
-			map[string]any{"left": "Perf.1M", "operation": "greater", "right": 8},
-			map[string]any{"left": "change", "operation": "greater", "right": -3.5},
-		)
-		sortBy = "Perf.1M"
-	case "weekly_breakout":
-		filters = append(baseFilters(),
-			map[string]any{"left": "market_cap_basic", "operation": "greater", "right": 2_000_000_000},
-			map[string]any{"left": "close", "operation": "greater", "right": "SMA50"},
-			map[string]any{"left": "close", "operation": "greater", "right": "SMA200"},
-			map[string]any{"left": "Perf.1M", "operation": "greater", "right": 0},
-			map[string]any{"left": "Perf.6M", "operation": "greater", "right": -15},
-			map[string]any{"left": "Perf.6M", "operation": "less", "right": 85},
-		)
-		sortBy = "relative_volume_10d_calc"
-	default:
-		return nil, fmt.Errorf("%w: 不支持的美股选股策略：%s", ErrInvalidInput, strategy)
+	cols := q.Columns
+	if len(cols) == 0 {
+		cols = DefaultTradingViewColumns()
+	} else {
+		cp := make([]string, len(cols))
+		copy(cp, cols)
+		cols = cp
 	}
+	filters := make([]USScanFilter, len(q.Filters))
+	copy(filters, q.Filters)
 
-	cols := make([]string, len(tvColumns))
-	copy(cols, tvColumns)
-
-	return map[string]any{
+	sortOrder := strings.TrimSpace(q.SortOrder)
+	if sortOrder == "" {
+		sortOrder = "desc"
+	}
+	payload := map[string]any{
 		"filter":  filters,
 		"options": map[string]any{"lang": "en"},
 		"markets": []string{"america"},
@@ -191,9 +111,12 @@ func BuildTradingViewPayload(strategy string, limit int) (map[string]any, error)
 			"tickers": []string{},
 		},
 		"columns": cols,
-		"sort":    map[string]any{"sortBy": sortBy, "sortOrder": "desc"},
-		"range":   []int{0, limit},
-	}, nil
+		"range":   []int{0, q.Limit},
+	}
+	if strings.TrimSpace(q.SortBy) != "" {
+		payload["sort"] = map[string]any{"sortBy": strings.TrimSpace(q.SortBy), "sortOrder": sortOrder}
+	}
+	return payload, nil
 }
 
 type tvScanResponse struct {
@@ -204,7 +127,10 @@ type tvScanResponse struct {
 	} `json:"data"`
 }
 
-func (c *Client) postTradingViewScan(ctx context.Context, payload map[string]any) ([]USSnapshot, error) {
+func (c *Client) postTradingViewScan(ctx context.Context, payload map[string]any, cols []string) ([]USSnapshot, error) {
+	if len(cols) == 0 {
+		cols = tvColumns
+	}
 	bodyBytes, err := json.Marshal(payload)
 	if err != nil {
 		return nil, err
@@ -233,11 +159,11 @@ func (c *Client) postTradingViewScan(ctx context.Context, payload map[string]any
 
 	out := make([]USSnapshot, 0, len(parsed.Data))
 	for _, item := range parsed.Data {
-		if len(item.D) < len(tvColumns) {
+		if len(item.D) < len(cols) {
 			continue
 		}
-		raw := make(map[string]any, len(tvColumns)+1)
-		for i, col := range tvColumns {
+		raw := make(map[string]any, len(cols)+1)
+		for i, col := range cols {
 			raw[col] = item.D[i]
 		}
 		raw["tv_symbol"] = item.S
@@ -276,89 +202,60 @@ func (c *Client) postTradingViewScan(ctx context.Context, payload map[string]any
 	return out, nil
 }
 
-// FetchUSSnapshots queries TradingView America Scanner for the given strategy
-// and filters out BLACKLIST_SYMBOLS. The top parameter is only used as a floor
-// to expand the scan pool when larger than the strategy default; it does NOT
-// truncate the raw candidate pool before downstream pattern/K-line verification.
-func (c *Client) FetchUSSnapshots(ctx context.Context, strategy string, top int) ([]USSnapshot, string, error) {
+// ScanUSSnapshots executes one or more declarative TradingView scanner queries concurrently,
+// deduplicates results by Ticker, and returns the raw market snapshots without strategy filtering.
+func (c *Client) ScanUSSnapshots(ctx context.Context, queries []USScanQuery) ([]USSnapshot, string, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, "", err
 	}
+	if len(queries) == 0 {
+		return nil, "", fmt.Errorf("%w: 美股扫描查询不能为空", ErrInvalidInput)
+	}
 
-	var rows []USSnapshot
-	if strategy == "ep_htf" {
-		freshLimit := 120
-		if top > freshLimit {
-			freshLimit = top
+	type compiledQuery struct {
+		payload map[string]any
+		cols    []string
+	}
+	compiled := make([]compiledQuery, len(queries))
+	for i, q := range queries {
+		cols := q.Columns
+		if len(cols) == 0 {
+			cols = DefaultTradingViewColumns()
 		}
-		htfLimit := 200
-		if top > htfLimit {
-			htfLimit = top
-		}
-		freshPayload, err := BuildTradingViewPayload("ep_htf_fresh", freshLimit)
+		payload, err := BuildTradingViewScanPayload(q)
 		if err != nil {
 			return nil, "", err
 		}
-		htfPayload, err := BuildTradingViewPayload("ep_htf", htfLimit)
+		compiled[i] = compiledQuery{payload: payload, cols: cols}
+	}
+
+	pages, errs, ctxErr := runBounded(ctx, compiled, min(len(compiled), 4), func(ctx context.Context, cq compiledQuery) ([]USSnapshot, error) {
+		return c.postTradingViewScan(ctx, cq.payload, cq.cols)
+	})
+	if ctxErr != nil {
+		return nil, "", ctxErr
+	}
+	for _, err := range errs {
 		if err != nil {
 			return nil, "", err
 		}
-		var (
-			freshRows []USSnapshot
-			htfRows   []USSnapshot
-			freshErr  error
-			htfErr    error
-			wg        sync.WaitGroup
-		)
-		wg.Go(func() {
-			freshRows, freshErr = c.postTradingViewScan(ctx, freshPayload)
-		})
-		wg.Go(func() {
-			htfRows, htfErr = c.postTradingViewScan(ctx, htfPayload)
-		})
-		wg.Wait()
-		if freshErr != nil {
-			return nil, "", freshErr
-		}
-		if htfErr != nil {
-			return nil, "", htfErr
-		}
-		seen := make(map[string]struct{}, len(freshRows)+len(htfRows))
-		rows = make([]USSnapshot, 0, len(freshRows)+len(htfRows))
-		for _, r := range append(freshRows, htfRows...) {
+	}
+
+	if len(pages) == 1 {
+		return pages[0], "TradingView", nil
+	}
+	seen := make(map[string]struct{})
+	rows := make([]USSnapshot, 0)
+	for _, page := range pages {
+		for _, r := range page {
 			if _, dup := seen[r.Ticker]; dup {
 				continue
 			}
 			seen[r.Ticker] = struct{}{}
 			rows = append(rows, r)
 		}
-	} else {
-		defaultLimit := 300
-		if strategy == "livermore" {
-			defaultLimit = 80
-		}
-		scanLimit := defaultLimit
-		if top > scanLimit {
-			scanLimit = top
-		}
-		payload, err := BuildTradingViewPayload(strategy, scanLimit)
-		if err != nil {
-			return nil, "", err
-		}
-		rows, err = c.postTradingViewScan(ctx, payload)
-		if err != nil {
-			return nil, "", err
-		}
 	}
-
-	filtered := make([]USSnapshot, 0, len(rows))
-	for _, r := range rows {
-		if IsBlacklistedUSSymbol(r.Ticker) {
-			continue
-		}
-		filtered = append(filtered, r)
-	}
-	return filtered, "TradingView", nil
+	return rows, "TradingView", nil
 }
 
 type yahooChartResp struct {

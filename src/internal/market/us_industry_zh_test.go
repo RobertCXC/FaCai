@@ -35,9 +35,9 @@ func TestTranslateUSSectorAndIndustry(t *testing.T) {
 }
 
 func TestTradingViewScanIncludesSectorAndIndustry(t *testing.T) {
-	payload, err := BuildTradingViewPayload("stage2", 10)
+	payload, err := BuildTradingViewScanPayload(USScanQuery{SortBy: "Perf.6M", Limit: 10})
 	if err != nil {
-		t.Fatalf("BuildTradingViewPayload: %v", err)
+		t.Fatalf("BuildTradingViewScanPayload: %v", err)
 	}
 	cols, ok := payload["columns"].([]string)
 	if !ok {
@@ -84,9 +84,9 @@ func TestTradingViewScanIncludesSectorAndIndustry(t *testing.T) {
 	defer tvSrv.Close()
 
 	c := newTestClient(Endpoints{TradingViewScanURL: tvSrv.URL}, time.Now(), nil)
-	snaps, _, err := c.FetchUSSnapshots(context.Background(), "stage2", 10)
+	snaps, _, err := c.ScanUSSnapshots(context.Background(), []USScanQuery{{SortBy: "Perf.6M", Limit: 10}})
 	if err != nil {
-		t.Fatalf("FetchUSSnapshots: %v", err)
+		t.Fatalf("ScanUSSnapshots: %v", err)
 	}
 	if len(snaps) != 1 {
 		t.Fatalf("got %d snapshots, want 1", len(snaps))

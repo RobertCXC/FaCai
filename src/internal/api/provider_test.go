@@ -67,3 +67,51 @@ func TestMarketProviderAShareEarlyStopRelaxed(t *testing.T) {
 		t.Fatalf("expected trailing stock 002867 included, got %s", rows[len(rows)-1].Code)
 	}
 }
+
+func TestMarketProviderUSBlacklistAndQueryTranslation(t *testing.T) {
+	var ranges [][]int
+	tvSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var payload struct {
+			Range []int `json:"range"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		ranges = append(ranges, payload.Range)
+		cols := market.DefaultTradingViewColumns()
+		makeRow := func(sym string) []any {
+			row := make([]any, len(cols))
+			row[0] = sym
+			row[1] = sym + " Inc."
+			row[2] = "NASDAQ"
+			row[3] = 100.0
+			row[4] = 2.0
+			return row
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"totalCount": 2,
+			"data": []map[string]any{
+				{"s": "NASDAQ:AAPL", "d": makeRow("AAPL")},
+				{"s": "NASDAQ:CRWD", "d": makeRow("CRWD")},
+			},
+		})
+	}))
+	defer tvSrv.Close()
+
+	client := market.NewClient(market.ClientOptions{
+		Endpoints: market.Endpoints{TradingViewScanURL: tvSrv.URL},
+	})
+	provider := newMarketProvider(client)
+
+	rows, src, err := provider.FetchUSSnapshots(context.Background(), "vcp", 2)
+	if err != nil || src != "TradingView" {
+		t.Fatalf("FetchUSSnapshots failed: src=%q err=%v", src, err)
+	}
+	if len(rows) != 1 || rows[0].Symbol != "CRWD" {
+		t.Fatalf("expected AAPL filtered by screener blacklist leaving CRWD, got %+v", rows)
+	}
+	if len(ranges) != 1 || ranges[0][1] != 300 {
+		t.Fatalf("expected vcp scan limit 300, got %v", ranges)
+	}
+}

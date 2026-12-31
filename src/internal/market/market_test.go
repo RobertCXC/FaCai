@@ -640,13 +640,13 @@ func TestUSSnapshotsYahooAdjustAndFallback(t *testing.T) {
 		t.Fatalf("unexpected normalize result: %q %q err=%v", tvTick, yfSym, err)
 	}
 
-	// TradingView blacklist filtering.
-	snaps, src, err := c.FetchUSSnapshots(ctx, "stage2", 30)
+	// Raw declarative TradingView scan returns all matched rows without strategy blacklist filtering.
+	snaps, src, err := c.ScanUSSnapshots(ctx, []USScanQuery{{SortBy: "Perf.6M", Limit: 30}})
 	if err != nil || src != "TradingView" {
 		t.Fatalf("unexpected TV error: src=%q err=%v", src, err)
 	}
-	if len(snaps) != 1 || snaps[0].Ticker != "CRWD" || snaps[0].Symbol != "CRWD.US" {
-		t.Fatalf("expected only CRWD after blacklist filter, got %+v", snaps)
+	if len(snaps) != 2 || snaps[0].Ticker != "AAPL" || snaps[1].Ticker != "CRWD" || snaps[1].Symbol != "CRWD.US" {
+		t.Fatalf("expected raw TV snapshots [AAPL CRWD], got %+v", snaps)
 	}
 
 	// Yahoo adjclose auto-adjustment (ratio 0.5).
@@ -827,9 +827,9 @@ func TestGetKlineDailyWeeklyMAsAndCache(t *testing.T) {
 	if daily.LatestAmount == nil || *daily.LatestAmount != wantLatestAmt {
 		t.Fatalf("expected daily latest_amount=%v, got %v", wantLatestAmt, daily.LatestAmount)
 	}
-	expectedSL := roundToEven(160.0*0.93, 2)
-	if daily.StopLoss7Pct == nil || *daily.StopLoss7Pct != expectedSL {
-		t.Fatalf("expected stop_loss_7pct=%v, got %v", expectedSL, daily.StopLoss7Pct)
+	// StopLoss7Pct is a strategy rule computed by screener/api rather than market.GetKline.
+	if daily.StopLoss7Pct != nil {
+		t.Fatalf("expected market.GetKline StopLoss7Pct=nil, got %v", *daily.StopLoss7Pct)
 	}
 
 	// Second call hits klineCache and returns an independent clone.
@@ -1290,7 +1290,7 @@ func TestFetchAShareIndexDaily(t *testing.T) {
 	}
 }
 
-func TestFetchUSSnapshotsDoesNotTruncateToTop(t *testing.T) {
+func TestScanUSSnapshotsConcurrentDeduplication(t *testing.T) {
 	ctx := context.Background()
 	now := time.Date(2026, 4, 20, 16, 0, 0, 0, shanghaiLoc)
 
@@ -1326,35 +1326,36 @@ func TestFetchUSSnapshotsDoesNotTruncateToTop(t *testing.T) {
 
 	c := newTestClient(Endpoints{TradingViewScanURL: tvSrv.URL}, now, nil)
 
-	// top=2 must NOT truncate the raw candidate pool before downstream strategy filtering.
-	snaps, _, err := c.FetchUSSnapshots(ctx, "vcp", 2)
+	snaps, _, err := c.ScanUSSnapshots(ctx, []USScanQuery{{SortBy: "Perf.3M", Limit: 300}})
 	if err != nil {
-		t.Fatalf("FetchUSSnapshots(vcp, 2) failed: %v", err)
+		t.Fatalf("ScanUSSnapshots single failed: %v", err)
 	}
 	if len(snaps) != 5 {
-		t.Fatalf("expected all 5 raw candidates preserved (not truncated to top=2), got %d", len(snaps))
+		t.Fatalf("expected all 5 raw candidates preserved, got %d", len(snaps))
 	}
 	if len(seenRanges) != 1 || seenRanges[0][1] != 300 {
-		t.Fatalf("expected TradingView range [0, 300] for vcp with top=2, got %v", seenRanges)
+		t.Fatalf("expected TradingView range [0, 300], got %v", seenRanges)
 	}
 
-	// ep_htf runs concurrently and must keep full 120 / 200 scan limits even when top=30.
 	mu.Lock()
 	seenRanges = nil
 	mu.Unlock()
-	snaps, _, err = c.FetchUSSnapshots(ctx, "ep_htf", 30)
+	snaps, _, err = c.ScanUSSnapshots(ctx, []USScanQuery{
+		{SortBy: "change", Limit: 120},
+		{SortBy: "Perf.1M", Limit: 200},
+	})
 	if err != nil {
-		t.Fatalf("FetchUSSnapshots(ep_htf, 30) failed: %v", err)
+		t.Fatalf("ScanUSSnapshots multi failed: %v", err)
 	}
 	if len(snaps) != 5 {
-		t.Fatalf("expected 5 deduplicated candidates for ep_htf, got %d", len(snaps))
+		t.Fatalf("expected 5 deduplicated candidates for multi-query scan, got %d", len(snaps))
 	}
 	gotLimits := []int{seenRanges[0][1], seenRanges[1][1]}
 	if gotLimits[0] > gotLimits[1] {
 		gotLimits[0], gotLimits[1] = gotLimits[1], gotLimits[0]
 	}
 	if len(seenRanges) != 2 || gotLimits[0] != 120 || gotLimits[1] != 200 {
-		t.Fatalf("expected ep_htf ranges [0,120] and [0,200] with top=30, got %v", seenRanges)
+		t.Fatalf("expected ranges [0,120] and [0,200], got %v", seenRanges)
 	}
 }
 
@@ -1459,44 +1460,27 @@ func TestUSDailyCacheDownwardSlice(t *testing.T) {
 	}
 }
 
-func TestBuildTradingViewPayloadPushedFilters(t *testing.T) {
-	hasFilter := func(payload map[string]any, left, op string) (any, bool) {
-		filters, _ := payload["filter"].([]map[string]any)
-		for _, f := range filters {
-			if f["left"] == left && f["operation"] == op {
-				return f["right"], true
-			}
-		}
-		return nil, false
-	}
-
-	pp, err := BuildTradingViewPayload("pocket_pivot", 100)
+func TestBuildTradingViewScanPayloadDeclarative(t *testing.T) {
+	payload, err := BuildTradingViewScanPayload(USScanQuery{
+		Filters: []USScanFilter{
+			{Left: "change", Operation: "in_range", Right: []float64{1.0, 15.0}},
+		},
+		SortBy: "Perf.6M",
+		Limit:  100,
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	val, ok := hasFilter(pp, "change", "in_range")
-	rng, isSlice := val.([]float64)
-	if !ok || !isSlice || len(rng) != 2 || rng[0] != 1.0 || rng[1] != 15.0 {
-		t.Fatalf("pocket_pivot change filter unexpected: %#v (ok=%v)", val, ok)
+	filters, ok := payload["filter"].([]USScanFilter)
+	if !ok || len(filters) != 1 || filters[0].Left != "change" {
+		t.Fatalf("unexpected filter slice: %#v", payload["filter"])
 	}
-
-	np, err := BuildTradingViewPayload("n_pullback", 100)
-	if err != nil {
-		t.Fatal(err)
+	rng, ok := payload["range"].([]int)
+	if !ok || len(rng) != 2 || rng[0] != 0 || rng[1] != 100 {
+		t.Fatalf("unexpected range: %#v", payload["range"])
 	}
-	val, ok = hasFilter(np, "change", "in_range")
-	rng, isSlice = val.([]float64)
-	if !ok || !isSlice || len(rng) != 2 || rng[0] != -3.0 || rng[1] != 9.0 {
-		t.Fatalf("n_pullback change filter unexpected: %#v (ok=%v)", val, ok)
-	}
-
-	ep, err := BuildTradingViewPayload("ep_htf", 100)
-	if err != nil {
-		t.Fatal(err)
-	}
-	val, ok = hasFilter(ep, "change", "greater")
-	if !ok || val != -3.5 {
-		t.Fatalf("ep_htf change filter unexpected: %#v (ok=%v)", val, ok)
+	if _, err := BuildTradingViewScanPayload(USScanQuery{Limit: 0}); err == nil {
+		t.Fatalf("expected error for non-positive limit")
 	}
 }
 

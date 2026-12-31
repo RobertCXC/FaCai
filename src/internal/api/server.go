@@ -619,6 +619,10 @@ func (s *Server) handleGetKline(w http.ResponseWriter, r *http.Request) {
 		writeMarketError(w, err)
 		return
 	}
+	if data != nil && data.LatestClose != nil && data.StopLoss7Pct == nil {
+		sl := screener.CalcStopLoss7Pct(*data.LatestClose)
+		data.StopLoss7Pct = &sl
+	}
 	writeJSON(w, http.StatusOK, data)
 }
 

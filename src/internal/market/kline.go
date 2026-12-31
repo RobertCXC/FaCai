@@ -158,12 +158,10 @@ func buildKlineData(market, symbol, interval, source string, bars []Bar) *KlineD
 		maMap[fmt.Sprintf("ma%d", w)] = pts
 	}
 
-	var latestClose, latestAmount, stopLoss *float64
+	var latestClose, latestAmount *float64
 	if len(closes) > 0 {
 		lc := roundToEven(closes[len(closes)-1], 2)
-		sl := roundToEven(lc*0.93, 2)
 		latestClose = &lc
-		stopLoss = &sl
 	}
 	if market == MarketAShare && len(daily) > 0 {
 		if amt := daily[len(daily)-1].Amount; !isInvalidFloat(amt) && amt > 0 {
@@ -183,7 +181,6 @@ func buildKlineData(market, symbol, interval, source string, bars []Bar) *KlineD
 		MA:           maMap,
 		LatestClose:  latestClose,
 		LatestAmount: latestAmount,
-		StopLoss7Pct: stopLoss,
 	}
 }
 

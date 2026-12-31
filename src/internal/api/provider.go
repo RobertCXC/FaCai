@@ -87,7 +87,29 @@ func (p *marketProvider) FetchCoreConcepts(ctx context.Context, code string, use
 }
 
 func (p *marketProvider) FetchUSSnapshots(ctx context.Context, strategy string, top int) ([]screener.USCandidate, string, error) {
-	rows, src, err := p.client.FetchUSSnapshots(ctx, strategy, top)
+	stratQueries, err := screener.BuildUSScanQueries(strategy, top)
+	if err != nil {
+		return nil, "", err
+	}
+	mktQueries := make([]market.USScanQuery, len(stratQueries))
+	for i, sq := range stratQueries {
+		filters := make([]market.USScanFilter, len(sq.Filters))
+		for j, f := range sq.Filters {
+			filters[j] = market.USScanFilter{
+				Left:      f.Left,
+				Operation: f.Operation,
+				Right:     f.Right,
+			}
+		}
+		mktQueries[i] = market.USScanQuery{
+			Filters:   filters,
+			SortBy:    sq.SortBy,
+			SortOrder: sq.SortOrder,
+			Limit:     sq.Limit,
+		}
+	}
+
+	rows, src, err := p.client.ScanUSSnapshots(ctx, mktQueries)
 	if err != nil {
 		return nil, src, err
 	}
@@ -97,6 +119,9 @@ func (p *marketProvider) FetchUSSnapshots(ctx context.Context, strategy string, 
 		ticker := strings.TrimSpace(r.Ticker)
 		if ticker == "" {
 			ticker = strings.TrimSuffix(strings.ToUpper(strings.TrimSpace(r.Symbol)), ".US")
+		}
+		if screener.IsBlacklistedUSSymbol(ticker) {
+			continue
 		}
 		out = append(out, screener.USCandidate{
 			Symbol:            ticker,

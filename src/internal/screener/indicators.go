@@ -303,7 +303,7 @@ func ComputeCommonMetrics(bars []Bar) CommonMetrics {
 		SMA200_1MChgPct:     sma200Chg1M,
 		VolContractionRatio: contractionRatio,
 		Vol5To30Ratio:       vol5To30,
-		StopLoss7Pct:        RoundHalfEven(latestClose*0.93, 2),
+		StopLoss7Pct:        CalcStopLoss7Pct(latestClose),
 	}
 }
 

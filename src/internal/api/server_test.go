@@ -467,4 +467,8 @@ func TestP0KlineAndLookupEndpoints(t *testing.T) {
 	if resp.StatusCode != http.StatusOK || len(kline.Candles) != 5 || kline.LatestClose == nil || *kline.LatestClose != 105 {
 		t.Fatalf("unexpected kline: status=%d %+v", resp.StatusCode, kline)
 	}
+	expectedSL := screener.CalcStopLoss7Pct(105)
+	if kline.StopLoss7Pct == nil || *kline.StopLoss7Pct != expectedSL {
+		t.Fatalf("expected stop_loss_7pct=%v, got %v", expectedSL, kline.StopLoss7Pct)
+	}
 }

@@ -470,7 +470,7 @@ func EvaluateAShareStage2(
 		"chart_quality_score":   quality.Score,
 		"overhead_supply_pct":   quality.OverhangRatio,
 		"pattern_tag":           "",
-		"stop_loss_7pct":        RoundHalfEven(latestClose*0.93, 2),
+		"stop_loss_7pct":        CalcStopLoss7Pct(latestClose),
 	}
 	row["pattern_tag"] = ClassifyAShareStage2Pattern(row)
 	return CleanMap(row), "kept"
@@ -586,7 +586,7 @@ func PreFilterUSStage2(rows []USCandidate) ([]map[string]any, map[string]int) {
 			"vol_5_30_ratio":        nil,
 			"dist_sma10_pct":        distSMA10Pct,
 			"pattern_tag":           "",
-			"stop_loss_7pct":        RoundHalfEven(closeF*0.93, 2),
+			"stop_loss_7pct":        CalcStopLoss7Pct(closeF),
 		}
 		item["pattern_tag"] = ClassifyUSStage2Pattern(item)
 		preFiltered = append(preFiltered, CleanMap(item))
