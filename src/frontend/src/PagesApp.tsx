@@ -13,6 +13,8 @@ import { BatchDashboard } from './components/BatchDashboard';
 import { HistorySidebarShell } from './components/common/HistorySidebarShell';
 import { EmptyState, LoadingState } from './components/common/StatusStates';
 import { KlineModal } from './components/KlineModal';
+import { useStockModals } from './hooks/useStockModals';
+import { getStockCode } from './utils/stockCode';
 import {
   FALLBACK_STRATEGIES,
   type ColorScheme,
@@ -64,22 +66,18 @@ export const PagesApp: React.FC = () => {
   const [activeTab, setActiveTab] = useState<'resonance' | number>('resonance');
   const [colorScheme, setColorScheme] = useState<ColorScheme>('cn');
 
-  const [klineTarget, setKlineTarget] = useState<{
-    market: MarketType;
-    stock: StockRow;
-    asOf: string;
-    list?: StockRow[];
-    index?: number;
-  } | null>(null);
+  const {
+    klineTarget,
+    appearanceTarget,
+    openKline,
+    closeKline,
+    navigateKline,
+    openAppearance,
+    closeAppearance,
+    inspectAppearanceFromKline,
+    openKlineFromAppearance,
+  } = useStockModals();
   const klineCacheRef = useRef<Record<string, StaticKlineFile>>({});
-
-  const [appearanceTarget, setAppearanceTarget] = useState<{
-    market: MarketType;
-    symbol: string;
-    name: string;
-    asOf: string;
-    stock: StockRow;
-  } | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -194,7 +192,7 @@ export const PagesApp: React.FC = () => {
   const handleOpenKline = useCallback(
     (stock: StockRow, list?: StockRow[], index?: number) => {
       if (!activeBatch) return;
-      setKlineTarget({
+      openKline({
         market,
         stock,
         asOf: activeBatch.trade_date,
@@ -202,7 +200,7 @@ export const PagesApp: React.FC = () => {
         index,
       });
     },
-    [activeBatch, market],
+    [activeBatch, market, openKline],
   );
 
   const staticKlineLoader = useMemo(() => {
@@ -233,9 +231,9 @@ export const PagesApp: React.FC = () => {
   const handleInspectAppearance = useCallback(
     (stock: StockRow) => {
       if (!activeBatch) return;
-      const symbol = String(stock.code || stock.symbol || '').trim();
+      const symbol = getStockCode(stock).trim();
       if (!symbol) return;
-      setAppearanceTarget({
+      openAppearance({
         market,
         symbol,
         name: String(stock.name || symbol),
@@ -243,7 +241,7 @@ export const PagesApp: React.FC = () => {
         stock,
       });
     },
-    [activeBatch, market],
+    [activeBatch, market, openAppearance],
   );
 
   const staticHistoryLoader = useMemo(() => {
@@ -519,33 +517,15 @@ export const PagesApp: React.FC = () => {
           stock={klineTarget.stock}
           stocks={klineTarget.list}
           currentIndex={klineTarget.index}
-          onNavigate={(nextIndex) => {
-            setKlineTarget((prev) => {
-              if (!prev || !prev.list || !prev.list[nextIndex]) return prev;
-              return { ...prev, stock: prev.list[nextIndex], index: nextIndex };
-            });
-          }}
+          onNavigate={navigateKline}
           asOf={klineTarget.asOf}
           colorScheme={colorScheme}
           hideAppearanceFetch
           staticKlineLoader={staticKlineLoader}
           externalUrl={buildExternalKlineUrl(klineTarget.market, klineTarget.stock)}
           externalLabel={klineTarget.market === 'ashare' ? '在东方财富打开' : '在 TradingView 打开'}
-          onClose={() => setKlineTarget(null)}
-          onInspectAppearance={() => {
-            const target = klineTarget;
-            setKlineTarget(null);
-            const symbol = String(target.stock.code || target.stock.symbol || '').trim();
-            if (symbol) {
-              setAppearanceTarget({
-                market: target.market,
-                symbol,
-                name: String(target.stock.name || symbol),
-                asOf: target.asOf,
-                stock: target.stock,
-              });
-            }
-          }}
+          onClose={closeKline}
+          onInspectAppearance={inspectAppearanceFromKline}
         />
       )}
 
@@ -560,14 +540,8 @@ export const PagesApp: React.FC = () => {
           colorScheme={colorScheme}
           staticHistoryLoader={staticHistoryLoader}
           klineButtonLabel="查看交互式 K 线"
-          onClose={() => setAppearanceTarget(null)}
-          onOpenKline={() =>
-            setKlineTarget({
-              market: appearanceTarget.market,
-              stock: appearanceTarget.stock,
-              asOf: appearanceTarget.asOf,
-            })
-          }
+          onClose={closeAppearance}
+          onOpenKline={openKlineFromAppearance}
         />
       )}
     </div>

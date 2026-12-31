@@ -1,6 +1,9 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { BarChart3, Flame, Layers, Radar, Sparkles, TrendingUp } from 'lucide-react';
 import { api, isDesktopRuntime } from './api/client';
+import { useScreenerTask } from './hooks/useScreenerTask';
+import { useStockModals } from './hooks/useStockModals';
+import { getStockCode } from './utils/stockCode';
 import { AddToThemeModal, type PendingThemeStock } from './components/AddToThemeModal';
 import { AppearanceHistoryModal } from './components/AppearanceHistoryModal';
 import { BatchDashboard } from './components/BatchDashboard';
@@ -29,7 +32,6 @@ import {
   type MarketType,
   type RunDetail,
   type RunSummary,
-  type StockRow,
   type StrategyInfo,
   type TaskStatus,
   type ThemeMarketType,
@@ -90,24 +92,9 @@ export const App: React.FC = () => {
   const [batchDetail, setBatchDetail] = useState<BatchDetail | null>(null);
   const [batchActiveTab, setBatchActiveTab] = useState<'resonance' | number>('resonance');
 
-  const [activeTask, setActiveTask] = useState<TaskStatus | null>(null);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
 
   const [colorScheme, setColorScheme] = useState<ColorScheme>('cn');
-  const [klineTarget, setKlineTarget] = useState<{
-    market: MarketType;
-    stock: StockRow;
-    asOf?: string;
-    list?: StockRow[];
-    index?: number;
-  } | null>(null);
-  const [appearanceTarget, setAppearanceTarget] = useState<{
-    market: MarketType | ThemeMarketType;
-    symbol: string;
-    name: string;
-    asOf?: string;
-    stock?: StockRow;
-  } | null>(null);
   const [longbridgeTarget, setLongbridgeTarget] = useState<
     | { kind: 'run'; run: RunDetail }
     | { kind: 'batch'; batch: BatchDetail; minHits: number }
@@ -129,7 +116,17 @@ export const App: React.FC = () => {
     themeId: number;
   } | null>(null);
 
-  const sseCleanupRef = useRef<(() => void) | null>(null);
+  const {
+    klineTarget,
+    appearanceTarget,
+    openKline,
+    closeKline,
+    navigateKline,
+    openAppearance,
+    closeAppearance,
+    inspectAppearanceFromKline,
+    openKlineFromAppearance,
+  } = useStockModals();
 
   const standaloneRuns = useMemo(
     () => runs.filter((r) => r.batch_id == null),
@@ -196,26 +193,6 @@ export const App: React.FC = () => {
       }
     },
     [],
-  );
-
-  const dismissFinishedTask = useCallback(() => {
-    setActiveTask((prev) => (prev && prev.status !== 'running' ? null : prev));
-  }, []);
-
-  const handleSelectRun = useCallback(
-    async (runId: number) => {
-      dismissFinishedTask();
-      await loadRunDetail(runId);
-    },
-    [dismissFinishedTask, loadRunDetail],
-  );
-
-  const handleSelectBatch = useCallback(
-    async (batchId: number, initialTab: 'resonance' | number = 'resonance') => {
-      dismissFinishedTask();
-      await loadBatchDetail(batchId, initialTab);
-    },
-    [dismissFinishedTask, loadBatchDetail],
   );
 
   const refreshHistory = useCallback(
@@ -359,47 +336,41 @@ export const App: React.FC = () => {
     [loadTuesdayRunDetail, tuesdayDetail?.id, tuesdayRuns],
   );
 
-  const attachTaskStream = useCallback(
-    (taskId: string) => {
-      sseCleanupRef.current?.();
-      sseCleanupRef.current = api.subscribeTaskEvents(taskId, (status) => {
-        setActiveTask(status);
-        if (status.status === 'completed') {
-          if (status.strategy === 'tuesday_see') {
-            void refreshTuesdayHistory(false).then(() => {
-              if (status.run_id) {
-                void loadTuesdayRunDetail(status.run_id);
-              } else {
-                void loadLatestTuesday();
-              }
-            });
-            return;
+  const handleTaskCompleted = useCallback(
+    (status: TaskStatus) => {
+      if (status.strategy === 'tuesday_see') {
+        void refreshTuesdayHistory(false).then(() => {
+          if (status.run_id) {
+            void loadTuesdayRunDetail(status.run_id);
+          } else {
+            void loadLatestTuesday();
           }
-          if (status.strategy === 'wednesday_see') {
-            void refreshWednesdayHistory(false).then(() => {
-              if (status.run_id) {
-                void loadWednesdayRunDetail(status.run_id);
-              } else {
-                void loadLatestWednesday();
-              }
-            });
-            return;
+        });
+        return;
+      }
+      if (status.strategy === 'wednesday_see') {
+        void refreshWednesdayHistory(false).then(() => {
+          if (status.run_id) {
+            void loadWednesdayRunDetail(status.run_id);
+          } else {
+            void loadLatestWednesday();
           }
+        });
+        return;
+      }
+      if (status.batch_id) {
+        void refreshHistory(false).then(() => {
           if (status.batch_id) {
-            refreshHistory(false).then(() => {
-              if (status.batch_id) {
-                loadBatchDetail(status.batch_id, 'resonance');
-              }
-            });
-          } else if (status.run_id) {
-            refreshHistory(false).then(() => {
-              if (status.run_id) {
-                loadRunDetail(status.run_id);
-              }
-            });
+            void loadBatchDetail(status.batch_id, 'resonance');
           }
-        }
-      });
+        });
+      } else if (status.run_id) {
+        void refreshHistory(false).then(() => {
+          if (status.run_id) {
+            void loadRunDetail(status.run_id);
+          }
+        });
+      }
     },
     [
       loadBatchDetail,
@@ -414,28 +385,41 @@ export const App: React.FC = () => {
     ],
   );
 
+  const {
+    activeTask,
+    isRunning,
+    startTask,
+    cancelTask: handleCancelRun,
+    dismissTask,
+    dismissFinishedTask,
+  } = useScreenerTask({
+    onCompleted: handleTaskCompleted,
+    onError: setErrorBanner,
+  });
+
+  const handleSelectRun = useCallback(
+    async (runId: number) => {
+      dismissFinishedTask();
+      await loadRunDetail(runId);
+    },
+    [dismissFinishedTask, loadRunDetail],
+  );
+
+  const handleSelectBatch = useCallback(
+    async (batchId: number, initialTab: 'resonance' | number = 'resonance') => {
+      dismissFinishedTask();
+      await loadBatchDetail(batchId, initialTab);
+    },
+    [dismissFinishedTask, loadBatchDetail],
+  );
+
   useEffect(() => {
     refreshHistory(true);
     if (isDesktop) {
       void refreshTuesdayHistory(true);
       void refreshWednesdayHistory(true);
     }
-    api
-      .getActiveTask()
-      .then((task) => {
-        if (task && task.status === 'running') {
-          setActiveTask(task);
-          attachTaskStream(task.task_id);
-        }
-      })
-      .catch(() => {
-        // ignore
-      });
-
-    return () => {
-      sseCleanupRef.current?.();
-    };
-  }, [attachTaskStream, isDesktop, refreshHistory, refreshTuesdayHistory, refreshWednesdayHistory]);
+  }, [isDesktop, refreshHistory, refreshTuesdayHistory, refreshWednesdayHistory]);
 
   const currentSelectedStrategies = selectedStrategiesByMarket[market];
 
@@ -463,20 +447,9 @@ export const App: React.FC = () => {
           { ...usParams, strategy: sid },
         );
       }
-      setActiveTask(task);
-      attachTaskStream(task.task_id);
+      startTask(task);
     } catch (err: unknown) {
       setErrorBanner(err instanceof Error ? err.message : '启动选股任务失败');
-    }
-  };
-
-  const handleCancelRun = async () => {
-    if (!activeTask) return;
-    try {
-      const updated = await api.cancelTask(activeTask.task_id);
-      setActiveTask(updated);
-    } catch (err: unknown) {
-      setErrorBanner(err instanceof Error ? err.message : '取消任务失败');
     }
   };
 
@@ -492,8 +465,7 @@ export const App: React.FC = () => {
         top_n: opts.top_n,
         week_monday: opts.week_monday,
       });
-      setActiveTask(task);
-      attachTaskStream(task.task_id);
+      startTask(task);
     } catch (err: unknown) {
       setErrorBanner(err instanceof Error ? err.message : '启动「周三见」任务失败');
     }
@@ -511,8 +483,7 @@ export const App: React.FC = () => {
         top_n: opts.top_n,
         week_monday: opts.week_monday,
       });
-      setActiveTask(task);
-      attachTaskStream(task.task_id);
+      startTask(task);
     } catch (err: unknown) {
       setErrorBanner(err instanceof Error ? err.message : '启动「周二见」任务失败');
     }
@@ -568,8 +539,6 @@ export const App: React.FC = () => {
       setErrorBanner(err instanceof Error ? err.message : '删除历史记录失败');
     }
   };
-
-  const isRunning = activeTask?.status === 'running';
 
   return (
     <div className="h-screen flex flex-col overflow-hidden bg-canvas text-ink">
@@ -685,14 +654,14 @@ export const App: React.FC = () => {
           colorScheme={colorScheme}
           onConsumeInitialTarget={() => setThemeTarget(null)}
           onInspectAppearance={(target) =>
-            setAppearanceTarget({
+            openAppearance({
               market: target.market,
               symbol: target.symbol,
               name: target.name,
             })
           }
           onOpenKline={(stock, targetMarket, list, index) =>
-            setKlineTarget({ market: targetMarket, stock, list, index })
+            openKline({ market: targetMarket, stock, list, index })
           }
         />
       ) : isDesktop && activeTab === 'tuesday' ? (
@@ -715,7 +684,7 @@ export const App: React.FC = () => {
               colorScheme={colorScheme}
               onStartRun={handleStartTuesdayRun}
               onCancelTask={handleCancelRun}
-              onDismissTask={() => setActiveTask(null)}
+              onDismissTask={dismissTask}
               onAddStocksToTheme={(stocks) =>
                 setPendingThemeStocks({
                   market: 'ashare',
@@ -743,7 +712,7 @@ export const App: React.FC = () => {
                 );
               }}
               onOpenKline={(stock, list, index) =>
-                setKlineTarget({ market: 'ashare', stock, list, index })
+                openKline({ market: 'ashare', stock, list, index })
               }
             />
           </div>
@@ -768,7 +737,7 @@ export const App: React.FC = () => {
               colorScheme={colorScheme}
               onStartRun={handleStartWednesdayRun}
               onCancelTask={handleCancelRun}
-              onDismissTask={() => setActiveTask(null)}
+              onDismissTask={dismissTask}
               onAddStocksToTheme={(stocks) =>
                 setPendingThemeStocks({
                   market: 'ashare',
@@ -797,7 +766,7 @@ export const App: React.FC = () => {
                 );
               }}
               onOpenKline={(stock, list, index) =>
-                setKlineTarget({ market: 'ashare', stock, list, index })
+                openKline({ market: 'ashare', stock, list, index })
               }
             />
           </div>
@@ -843,7 +812,7 @@ export const App: React.FC = () => {
                 <TaskProgressBar
                   task={activeTask}
                   strategies={strategies}
-                  onDismiss={() => setActiveTask(null)}
+                  onDismiss={dismissTask}
                 />
               )}
 
@@ -856,7 +825,7 @@ export const App: React.FC = () => {
                   activeTab={batchActiveTab}
                   onActiveTabChange={setBatchActiveTab}
                   onSelectStock={(stock, list, index) =>
-                    setKlineTarget({
+                    openKline({
                       market: batchDetail.market,
                       stock,
                       asOf: batchDetail.created_at,
@@ -865,9 +834,9 @@ export const App: React.FC = () => {
                     })
                   }
                   onInspectAppearance={(stock, asOf) =>
-                    setAppearanceTarget({
+                    openAppearance({
                       market: batchDetail.market,
-                      symbol: String(stock.code || stock.symbol || ''),
+                      symbol: getStockCode(stock),
                       name: String(stock.name || ''),
                       asOf: asOf || batchDetail.created_at,
                       stock,
@@ -909,7 +878,7 @@ export const App: React.FC = () => {
                     strategies={strategies}
                     colorScheme={colorScheme}
                     onSelectStock={(stock, list, index) =>
-                      setKlineTarget({
+                      openKline({
                         market: runDetail.market,
                         stock,
                         asOf: runDetail.created_at,
@@ -918,9 +887,9 @@ export const App: React.FC = () => {
                       })
                     }
                     onInspectAppearance={(stock) =>
-                      setAppearanceTarget({
+                      openAppearance({
                         market: runDetail.market,
-                        symbol: String(stock.code || stock.symbol || ''),
+                        symbol: getStockCode(stock),
                         name: String(stock.name || ''),
                         asOf: runDetail.created_at,
                         stock,
@@ -956,17 +925,12 @@ export const App: React.FC = () => {
           stock={klineTarget.stock}
           stocks={klineTarget.list}
           currentIndex={klineTarget.index}
-          onNavigate={(nextIndex) => {
-            setKlineTarget((prev) => {
-              if (!prev || !prev.list || !prev.list[nextIndex]) return prev;
-              return { ...prev, stock: prev.list[nextIndex], index: nextIndex };
-            });
-          }}
+          onNavigate={navigateKline}
           asOf={klineTarget.asOf}
           colorScheme={colorScheme}
           disableKeyboard={Boolean(pendingThemeStocks)}
           onAddToTheme={() => {
-            const sym = String(klineTarget.stock.code || klineTarget.stock.symbol || '').trim();
+            const sym = getStockCode(klineTarget.stock).trim();
             if (!sym) return;
             setPendingThemeStocks({
               market: klineTarget.market,
@@ -978,18 +942,8 @@ export const App: React.FC = () => {
               ],
             });
           }}
-          onClose={() => setKlineTarget(null)}
-          onInspectAppearance={() => {
-            const current = klineTarget;
-            setKlineTarget(null);
-            setAppearanceTarget({
-              market: current.market,
-              symbol: String(current.stock.code || current.stock.symbol || ''),
-              name: String(current.stock.name || ''),
-              asOf: current.asOf,
-              stock: current.stock,
-            });
-          }}
+          onClose={closeKline}
+          onInspectAppearance={inspectAppearanceFromKline}
         />
       )}
 
@@ -1002,18 +956,8 @@ export const App: React.FC = () => {
           asOf={appearanceTarget.asOf}
           strategies={strategies}
           colorScheme={colorScheme}
-          onClose={() => setAppearanceTarget(null)}
-          onOpenKline={
-            appearanceTarget.stock
-              ? () => {
-                  setKlineTarget({
-                    market: appearanceTarget.market,
-                    stock: appearanceTarget.stock!,
-                    asOf: appearanceTarget.asOf,
-                  });
-                }
-              : undefined
-          }
+          onClose={closeAppearance}
+          onOpenKline={appearanceTarget.stock ? openKlineFromAppearance : undefined}
         />
       )}
 
@@ -1052,7 +996,7 @@ export const App: React.FC = () => {
             }
           }}
           onNavigateToTheme={(targetMarket, targetThemeId) => {
-            setKlineTarget(null);
+            closeKline();
             setThemeTarget({ market: targetMarket, themeId: targetThemeId });
             setActiveTab('themes');
           }}
