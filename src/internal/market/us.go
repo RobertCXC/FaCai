@@ -1,12 +1,10 @@
 package market
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"math"
 	"net/http"
 	"net/url"
@@ -209,29 +207,25 @@ func (c *Client) postTradingViewScan(ctx context.Context, payload map[string]any
 	if err != nil {
 		return nil, err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.endpoints.TradingViewScanURL, bytes.NewReader(bodyBytes))
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("User-Agent", DefaultUserAgent)
-	req.Header.Set("Content-Type", "application/json")
-
-	resp, err := c.usClient.Do(req)
+	rawBody, status, err := c.doBytes(ctx, c.usClient, http.MethodPost, c.endpoints.TradingViewScanURL, bodyBytes, RequestOptions{
+		Headers: map[string]string{"Content-Type": "application/json"},
+	})
 	if err != nil {
 		return nil, fmt.Errorf("请求 TradingView 扫描接口失败: %w", err)
 	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode == http.StatusTooManyRequests {
+	if status == http.StatusTooManyRequests {
 		return nil, errors.New("TradingView 扫描接口触发频率限制（HTTP 429），请稍后再试")
 	}
-	if resp.StatusCode >= 400 {
-		snippet, _ := io.ReadAll(io.LimitReader(resp.Body, 200))
-		return nil, fmt.Errorf("TradingView 扫描接口返回异常状态码 HTTP %d: %s", resp.StatusCode, string(snippet))
+	if status >= 400 {
+		snippet := string(rawBody)
+		if len(snippet) > 200 {
+			snippet = snippet[:200]
+		}
+		return nil, fmt.Errorf("TradingView 扫描接口返回异常状态码 HTTP %d: %s", status, snippet)
 	}
 
 	var parsed tvScanResponse
-	if err := json.NewDecoder(io.LimitReader(resp.Body, maxUpstreamBodyBytes)).Decode(&parsed); err != nil {
+	if err := json.Unmarshal(rawBody, &parsed); err != nil {
 		return nil, fmt.Errorf("TradingView 扫描接口返回非 JSON 响应: %w", err)
 	}
 
@@ -401,104 +395,105 @@ func (c *Client) fetchYahooChart(ctx context.Context, yfSymbol, rng string) ([]B
 		url.QueryEscape(rng),
 	)
 
-	var lastStatus int
-	var lastErr error
-	for attempt := 0; attempt < 3; attempt++ {
-		if err := ctx.Err(); err != nil {
-			return nil, "", 0, 0, err
-		}
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, reqURL, nil)
-		if err != nil {
-			return nil, "", 0, 0, err
-		}
-		req.Header.Set("User-Agent", DefaultUserAgent)
-		req.Header.Set("Accept", "application/json")
-
-		resp, err := c.usClient.Do(req)
-		if err != nil {
-			lastErr = err
-			break
-		}
-		lastStatus = resp.StatusCode
-		if resp.StatusCode == http.StatusTooManyRequests {
-			_ = resp.Body.Close()
-			lastErr = fmt.Errorf("yahoo HTTP 429 for %s", yfSymbol)
-			if attempt < 2 {
-				backoff := time.Duration(400*(1<<attempt)) * time.Millisecond
-				if err := c.sleepFn(ctx, backoff); err != nil {
-					return nil, "", 0, http.StatusTooManyRequests, err
-				}
-				continue
-			}
-			break
-		}
-		if resp.StatusCode != http.StatusOK {
-			_ = resp.Body.Close()
-			return nil, "", 0, resp.StatusCode, fmt.Errorf("yahoo HTTP %d for %s", resp.StatusCode, yfSymbol)
-		}
-
-		var cr yahooChartResp
-		decErr := json.NewDecoder(io.LimitReader(resp.Body, maxUpstreamBodyBytes)).Decode(&cr)
-		_ = resp.Body.Close()
-		if decErr != nil {
-			return nil, "", 0, resp.StatusCode, decErr
-		}
-		if len(cr.Chart.Result) == 0 {
-			return nil, "", 0, resp.StatusCode, ErrStockNotFound
-		}
-
-		r := cr.Chart.Result[0]
-		loc := time.UTC
-		if r.Meta.Timezone != "" {
-			if l, err := time.LoadLocation(r.Meta.Timezone); err == nil {
-				loc = l
-			}
-		}
-
-		shortName := strings.TrimSpace(r.Meta.ShortName)
-		if shortName == "" {
-			shortName = strings.TrimSpace(r.Meta.LongName)
-		}
-
-		bars := make([]Bar, 0, len(r.Timestamp))
-		if len(r.Indicators.Quote) > 0 {
-			q := r.Indicators.Quote[0]
-			var adj []*float64
-			if len(r.Indicators.AdjClose) > 0 {
-				adj = r.Indicators.AdjClose[0].AdjClose
-			}
-			for i, ts := range r.Timestamp {
-				if i >= len(q.Open) || i >= len(q.High) || i >= len(q.Low) || i >= len(q.Close) || i >= len(q.Volume) {
-					continue
-				}
-				if q.Open[i] == nil || q.High[i] == nil || q.Low[i] == nil || q.Close[i] == nil || q.Volume[i] == nil {
-					continue
-				}
-				o, h, l, cl, v := *q.Open[i], *q.High[i], *q.Low[i], *q.Close[i], *q.Volume[i]
-				if isInvalidFloat(o) || isInvalidFloat(h) || isInvalidFloat(l) || isInvalidFloat(cl) || isInvalidFloat(v) {
-					continue
-				}
-				// Apply auto_adjust ratio (adjclose / close), matching yfinance auto_adjust=True.
-				if i < len(adj) && adj[i] != nil && cl != 0 && !isInvalidFloat(*adj[i]) {
-					ratio := (*adj[i]) / cl
-					o *= ratio
-					h *= ratio
-					l *= ratio
-					cl = *adj[i]
-				}
-				bars = append(bars, Bar{
-					Date:   time.Unix(ts, 0).In(loc).Format("2006-01-02"),
-					Open:   o,
-					High:   h,
-					Low:    l,
-					Close:  cl,
-					Volume: v,
-				})
-			}
-		}
-		return bars, shortName, r.Meta.RegularMarketPrice, resp.StatusCode, nil
+	type yahooFetchResult struct {
+		bars      []Bar
+		shortName string
+		regPrice  float64
+		status    int
 	}
-	return nil, "", 0, lastStatus, lastErr
+	var lastStatus int
+
+	res, err := retryWithBackoff(
+		ctx,
+		3,
+		func(attempt int) time.Duration {
+			return time.Duration(400*(1<<attempt)) * time.Millisecond
+		},
+		c.sleepFn,
+		func(_ int) (yahooFetchResult, bool, error) {
+			rawBody, status, err := c.doBytes(ctx, c.usClient, http.MethodGet, reqURL, nil, RequestOptions{
+				Headers: map[string]string{"Accept": "application/json"},
+			})
+			if err != nil {
+				return yahooFetchResult{}, false, err
+			}
+			lastStatus = status
+			if status == http.StatusTooManyRequests {
+				return yahooFetchResult{}, true, fmt.Errorf("yahoo HTTP 429 for %s", yfSymbol)
+			}
+			if status != http.StatusOK {
+				return yahooFetchResult{}, false, fmt.Errorf("yahoo HTTP %d for %s", status, yfSymbol)
+			}
+
+			var cr yahooChartResp
+			if decErr := json.Unmarshal(rawBody, &cr); decErr != nil {
+				return yahooFetchResult{}, false, decErr
+			}
+			if len(cr.Chart.Result) == 0 {
+				return yahooFetchResult{}, false, ErrStockNotFound
+			}
+
+			r := cr.Chart.Result[0]
+			loc := time.UTC
+			if r.Meta.Timezone != "" {
+				if l, err := time.LoadLocation(r.Meta.Timezone); err == nil {
+					loc = l
+				}
+			}
+
+			shortName := strings.TrimSpace(r.Meta.ShortName)
+			if shortName == "" {
+				shortName = strings.TrimSpace(r.Meta.LongName)
+			}
+
+			bars := make([]Bar, 0, len(r.Timestamp))
+			if len(r.Indicators.Quote) > 0 {
+				q := r.Indicators.Quote[0]
+				var adj []*float64
+				if len(r.Indicators.AdjClose) > 0 {
+					adj = r.Indicators.AdjClose[0].AdjClose
+				}
+				for i, ts := range r.Timestamp {
+					if i >= len(q.Open) || i >= len(q.High) || i >= len(q.Low) || i >= len(q.Close) || i >= len(q.Volume) {
+						continue
+					}
+					if q.Open[i] == nil || q.High[i] == nil || q.Low[i] == nil || q.Close[i] == nil || q.Volume[i] == nil {
+						continue
+					}
+					o, h, l, cl, v := *q.Open[i], *q.High[i], *q.Low[i], *q.Close[i], *q.Volume[i]
+					if isInvalidFloat(o) || isInvalidFloat(h) || isInvalidFloat(l) || isInvalidFloat(cl) || isInvalidFloat(v) {
+						continue
+					}
+					// Apply auto_adjust ratio (adjclose / close), matching yfinance auto_adjust=True.
+					if i < len(adj) && adj[i] != nil && cl != 0 && !isInvalidFloat(*adj[i]) {
+						ratio := (*adj[i]) / cl
+						o *= ratio
+						h *= ratio
+						l *= ratio
+						cl = *adj[i]
+					}
+					bars = append(bars, Bar{
+						Date:   time.Unix(ts, 0).In(loc).Format("2006-01-02"),
+						Open:   o,
+						High:   h,
+						Low:    l,
+						Close:  cl,
+						Volume: v,
+					})
+				}
+			}
+			return yahooFetchResult{
+				bars:      bars,
+				shortName: shortName,
+				regPrice:  r.Meta.RegularMarketPrice,
+				status:    status,
+			}, false, nil
+		},
+	)
+	if err != nil {
+		return nil, "", 0, lastStatus, err
+	}
+	return res.bars, res.shortName, res.regPrice, res.status, nil
 }
 
 func isInvalidFloat(v float64) bool {
@@ -623,38 +618,21 @@ func (c *Client) FetchUSDailyBatch(ctx context.Context, symbols []string, rng st
 		return results, 0, ctx.Err()
 	}
 
-	var mu sync.Mutex
+	batchBars, batchErrs, ctxErr := runBounded(ctx, unique, workers, func(ctx context.Context, sym string) ([]Bar, error) {
+		bars, _, _, err := c.FetchUSDaily(ctx, sym, rng)
+		return bars, err
+	})
+	if ctxErr != nil {
+		return results, 0, ctxErr
+	}
+
 	failed := 0
-
-	jobs := make(chan string, len(unique))
-	for _, s := range unique {
-		jobs <- s
+	for i, sym := range unique {
+		if batchErrs[i] != nil || len(batchBars[i]) == 0 {
+			failed++
+			continue
+		}
+		results[sym] = batchBars[i]
 	}
-	close(jobs)
-
-	workerCount := workers
-	if workerCount > len(unique) {
-		workerCount = len(unique)
-	}
-
-	var wg sync.WaitGroup
-	for range workerCount {
-		wg.Go(func() {
-			for sym := range jobs {
-				if ctx.Err() != nil {
-					return
-				}
-				bars, _, _, err := c.FetchUSDaily(ctx, sym, rng)
-				mu.Lock()
-				if err != nil || len(bars) == 0 {
-					failed++
-				} else {
-					results[sym] = bars
-				}
-				mu.Unlock()
-			}
-		})
-	}
-	wg.Wait()
 	return results, failed, ctx.Err()
 }

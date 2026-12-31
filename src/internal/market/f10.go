@@ -2,8 +2,6 @@ package market
 
 import (
 	"context"
-	"encoding/json"
-	"io"
 	"net/http"
 	"net/url"
 	"strings"
@@ -26,53 +24,37 @@ func (c *Client) FetchCoreConcepts(ctx context.Context, code string, useProxy bo
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	code6, prefixed, _, err := NormalizeAShareCode(code)
+	meta, err := NormalizeAShareSymbolMeta(code)
 	if err != nil {
 		return []string{}, nil
 	}
 	if c.conceptsCache != nil {
-		if cached, ok := c.conceptsCache.Get(code6); ok {
+		if cached, ok := c.conceptsCache.Get(meta.Code6); ok {
 			return cloneStringSlice(cached), nil
 		}
 	}
 
-	txUpper := strings.ToUpper(prefixed) + code6
+	txUpper := strings.ToUpper(meta.Prefix) + meta.Code6
 	baseURL := c.endpoints.EastmoneyF10URL
 	if baseURL == "" {
 		baseURL = defaultEastmoneyF10URL
 	}
 	targetURL := baseURL + "?code=" + url.QueryEscape(txUpper)
 
-	reqCtx, cancel := context.WithTimeout(ctx, 6*time.Second)
-	defer cancel()
-
-	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, targetURL, nil)
-	if err != nil {
-		return []string{}, nil
-	}
-	req.Header.Set("User-Agent", DefaultUserAgent)
-	req.Header.Set("Referer", "https://emweb.securities.eastmoney.com/")
-
-	resp, err := c.ashareHTTP(useProxy).Do(req)
+	payload, _, err := doJSON[f10CoreConceptionResp](ctx, c, c.ashareHTTP(useProxy), http.MethodGet, targetURL, nil, RequestOptions{
+		Timeout: 6 * time.Second,
+		Headers: map[string]string{
+			"Referer": "https://emweb.securities.eastmoney.com/",
+		},
+	})
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		c.cacheCoreConcepts(code6, []string{})
-		return []string{}, nil
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		c.cacheCoreConcepts(code6, []string{})
+		c.cacheCoreConcepts(meta.Code6, []string{})
 		return []string{}, nil
 	}
 
-	var payload f10CoreConceptionResp
-	if err := json.NewDecoder(io.LimitReader(resp.Body, maxUpstreamBodyBytes)).Decode(&payload); err != nil {
-		c.cacheCoreConcepts(code6, []string{})
-		return []string{}, nil
-	}
 	out := make([]string, 0, len(payload.SSBK))
 	for _, entry := range payload.SSBK {
 		name := strings.TrimSpace(entry.BoardName)
@@ -80,7 +62,7 @@ func (c *Client) FetchCoreConcepts(ctx context.Context, code string, useProxy bo
 			out = append(out, name)
 		}
 	}
-	c.cacheCoreConcepts(code6, out)
+	c.cacheCoreConcepts(meta.Code6, out)
 	return cloneStringSlice(out), nil
 }
 

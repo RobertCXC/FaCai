@@ -3,20 +3,18 @@ package market
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
-	"sync"
 )
 
 const (
 	liveQuoteBatchSize      = 60
 	liveQuoteMaxConcurrency = 3
+	liveQuoteMaxBodyBytes   = 4 << 20
 )
 
 type liveCodeItem struct {
@@ -43,22 +41,18 @@ func (c *Client) FetchLiveQuotesWithOptions(ctx context.Context, codes []string,
 	items := make([]liveCodeItem, 0, len(codes))
 	seen := make(map[string]struct{}, len(codes))
 	for _, raw := range codes {
-		code6, prefixed, _, err := NormalizeAShareCode(raw)
+		meta, err := NormalizeAShareSymbolMeta(raw)
 		if err != nil {
 			continue
 		}
-		if _, dup := seen[code6]; dup {
+		if _, dup := seen[meta.Code6]; dup {
 			continue
 		}
-		seen[code6] = struct{}{}
-		mktFlag := 0
-		if prefixed == "sh" {
-			mktFlag = 1
-		}
+		seen[meta.Code6] = struct{}{}
 		items = append(items, liveCodeItem{
-			code6:    code6,
-			txSymbol: prefixed + code6,
-			emSecID:  fmt.Sprintf("%d.%s", mktFlag, code6),
+			code6:    meta.Code6,
+			txSymbol: meta.TxSym,
+			emSecID:  meta.EMSecID,
 		})
 	}
 	if len(items) == 0 {
@@ -136,44 +130,9 @@ func runLiveQuoteBatches(
 	fetchBatch func(context.Context, []liveCodeItem) (map[string]LiveQuote, error),
 ) (map[string]LiveQuote, error) {
 	chunks := chunkLiveCodeItems(items, liveQuoteBatchSize)
-	results := make([]map[string]LiveQuote, len(chunks))
-	errs := make([]error, len(chunks))
-
-	workers := liveQuoteMaxConcurrency
-	if len(chunks) < workers {
-		workers = len(chunks)
-	}
-	if workers <= 1 {
-		for i, chunk := range chunks {
-			if err := ctx.Err(); err != nil {
-				return nil, err
-			}
-			results[i], errs[i] = fetchBatch(ctx, chunk)
-		}
-	} else {
-		jobs := make(chan int, len(chunks))
-		for i := range chunks {
-			jobs <- i
-		}
-		close(jobs)
-
-		var wg sync.WaitGroup
-		for w := 0; w < workers; w++ {
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
-				for idx := range jobs {
-					if ctx.Err() != nil {
-						return
-					}
-					results[idx], errs[idx] = fetchBatch(ctx, chunks[idx])
-				}
-			}()
-		}
-		wg.Wait()
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
+	results, errs, ctxErr := runBounded(ctx, chunks, liveQuoteMaxConcurrency, fetchBatch)
+	if ctxErr != nil {
+		return nil, ctxErr
 	}
 
 	out := make(map[string]LiveQuote, len(items))
@@ -205,24 +164,15 @@ func (c *Client) fetchLiveQuotesTencent(ctx context.Context, items []liveCodeIte
 		}
 
 		reqURL := c.endpoints.TencentQuoteURL + strings.Join(syms, ",") + "&_=" + strconv.FormatInt(c.now().UnixMilli(), 10)
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, reqURL, nil)
+		body, status, err := c.doBytes(ctx, httpClient, http.MethodGet, reqURL, nil, RequestOptions{
+			MaxBody: liveQuoteMaxBodyBytes,
+			Headers: map[string]string{"Referer": tencentSnapshotReferer},
+		})
 		if err != nil {
 			return nil, err
 		}
-		req.Header.Set("User-Agent", DefaultUserAgent)
-		req.Header.Set("Referer", tencentSnapshotReferer)
-
-		resp, err := httpClient.Do(req)
-		if err != nil {
-			return nil, err
-		}
-		body, readErr := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
-		_ = resp.Body.Close()
-		if readErr != nil {
-			return nil, readErr
-		}
-		if resp.StatusCode != http.StatusOK {
-			return nil, fmt.Errorf("tencent live quote HTTP %d", resp.StatusCode)
+		if status != http.StatusOK {
+			return nil, fmt.Errorf("tencent live quote HTTP %d", status)
 		}
 
 		part := make(map[string]LiveQuote, len(batch))
@@ -361,27 +311,14 @@ func (c *Client) fetchLiveQuotesEastmoney(ctx context.Context, items []liveCodeI
 		q.Set("secids", strings.Join(secids, ","))
 		reqURL := c.endpoints.EastmoneyUlistURL + "?" + q.Encode()
 
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, reqURL, nil)
+		payload, status, err := doJSON[eastmoneyUlistResp](ctx, c, httpClient, http.MethodGet, reqURL, nil, RequestOptions{
+			Headers: map[string]string{"Referer": eastmoneyReferer},
+		})
 		if err != nil {
+			if status != 0 && status != http.StatusOK {
+				return nil, fmt.Errorf("eastmoney live quote HTTP %d", status)
+			}
 			return nil, err
-		}
-		req.Header.Set("User-Agent", DefaultUserAgent)
-		req.Header.Set("Referer", eastmoneyReferer)
-
-		resp, err := httpClient.Do(req)
-		if err != nil {
-			return nil, err
-		}
-		if resp.StatusCode != http.StatusOK {
-			_ = resp.Body.Close()
-			return nil, fmt.Errorf("eastmoney live quote HTTP %d", resp.StatusCode)
-		}
-
-		var payload eastmoneyUlistResp
-		decErr := json.NewDecoder(io.LimitReader(resp.Body, maxUpstreamBodyBytes)).Decode(&payload)
-		_ = resp.Body.Close()
-		if decErr != nil {
-			return nil, decErr
 		}
 		part := make(map[string]LiveQuote, len(batch))
 		if payload.Data == nil {

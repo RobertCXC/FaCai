@@ -2,16 +2,13 @@ package market
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 )
 
@@ -156,31 +153,33 @@ func (c *Client) FetchAShareSnapshots(ctx context.Context, opts AShareSnapshotOp
 		minDayAmountYuan = opts.EarlyStopMinAmountYi * 1e8
 	}
 
-	rows, err := c.fetchTencentSnapshotsWithOpts(ctx, minDayAmountYuan, 0, false, opts.UseProxy)
-	if err == nil && len(rows) > 0 {
-		return rows, "腾讯财经", nil
+	rows, src, errs, ctxErr := fetchWithFallback(ctx, []namedSource[[]AShareSnapshot]{
+		{
+			label: "腾讯财经",
+			fn: func(ctx context.Context) ([]AShareSnapshot, error) {
+				return c.fetchTencentSnapshotsWithOpts(ctx, minDayAmountYuan, 0, false, opts.UseProxy)
+			},
+		},
+		{
+			label: "东方财富(备用)",
+			fn: func(ctx context.Context) ([]AShareSnapshot, error) {
+				return c.fetchEastmoneySnapshotsWithOpts(ctx, opts.Strategy, opts.EarlyStopMinAmountYi > 0, false, 0, false, opts.UseProxy)
+			},
+		},
+		{
+			label: "新浪财经(备用)",
+			fn: func(ctx context.Context) ([]AShareSnapshot, error) {
+				return c.fetchSinaSnapshotsWithOpts(ctx, minDayAmountYuan, 0, opts.UseProxy)
+			},
+		},
+	}, func(r []AShareSnapshot) bool { return len(r) > 0 })
+	if ctxErr != nil {
+		return nil, "", ctxErr
 	}
-	if ctx.Err() != nil {
-		return nil, "", ctx.Err()
+	if src != "" {
+		return rows, src, nil
 	}
-
-	rows, emErr := c.fetchEastmoneySnapshotsWithOpts(ctx, opts.Strategy, opts.EarlyStopMinAmountYi > 0, false, 0, false, opts.UseProxy)
-	if emErr == nil && len(rows) > 0 {
-		return rows, "东方财富(备用)", nil
-	}
-	if ctx.Err() != nil {
-		return nil, "", ctx.Err()
-	}
-
-	rows, sinaErr := c.fetchSinaSnapshotsWithOpts(ctx, minDayAmountYuan, 0, opts.UseProxy)
-	if sinaErr == nil && len(rows) > 0 {
-		return rows, "新浪财经(备用)", nil
-	}
-	if ctx.Err() != nil {
-		return nil, "", ctx.Err()
-	}
-
-	return nil, "", fmt.Errorf("腾讯、东方财富与新浪财经快照接口均不可用（tx=%v; em=%v; sina=%v）", err, emErr, sinaErr)
+	return nil, "", fmt.Errorf("腾讯、东方财富与新浪财经快照接口均不可用（tx=%v; em=%v; sina=%v）", errs[0], errs[1], errs[2])
 }
 
 // FetchAShareTopTurnover fetches only the topN A-share stocks sorted by daily turnover descending
@@ -193,31 +192,33 @@ func (c *Client) FetchAShareTopTurnover(ctx context.Context, topN int, useProxy 
 		topN = 2500
 	}
 
-	rows, err := c.fetchTencentSnapshotsWithOpts(ctx, 0, topN, true, useProxy)
-	if err == nil && len(rows) > 0 {
-		return rows, "腾讯财经(成交额榜)", nil
+	rows, src, errs, ctxErr := fetchWithFallback(ctx, []namedSource[[]AShareSnapshot]{
+		{
+			label: "腾讯财经(成交额榜)",
+			fn: func(ctx context.Context) ([]AShareSnapshot, error) {
+				return c.fetchTencentSnapshotsWithOpts(ctx, 0, topN, true, useProxy)
+			},
+		},
+		{
+			label: "东方财富(成交额榜)",
+			fn: func(ctx context.Context) ([]AShareSnapshot, error) {
+				return c.fetchEastmoneySnapshotsWithOpts(ctx, "", false, true, topN, true, useProxy)
+			},
+		},
+		{
+			label: "新浪财经(成交额榜)",
+			fn: func(ctx context.Context) ([]AShareSnapshot, error) {
+				return c.fetchSinaSnapshotsWithOpts(ctx, 0, topN, useProxy)
+			},
+		},
+	}, func(r []AShareSnapshot) bool { return len(r) > 0 })
+	if ctxErr != nil {
+		return nil, "", ctxErr
 	}
-	if ctx.Err() != nil {
-		return nil, "", ctx.Err()
+	if src != "" {
+		return rows, src, nil
 	}
-
-	rows, emErr := c.fetchEastmoneySnapshotsWithOpts(ctx, "", false, true, topN, true, useProxy)
-	if emErr == nil && len(rows) > 0 {
-		return rows, "东方财富(成交额榜)", nil
-	}
-	if ctx.Err() != nil {
-		return nil, "", ctx.Err()
-	}
-
-	rows, sinaErr := c.fetchSinaSnapshotsWithOpts(ctx, 0, topN, useProxy)
-	if sinaErr == nil && len(rows) > 0 {
-		return rows, "新浪财经(成交额榜)", nil
-	}
-	if ctx.Err() != nil {
-		return nil, "", ctx.Err()
-	}
-
-	return nil, "", fmt.Errorf("腾讯、东方财富与新浪财经成交额排行接口均不可用（tx=%v; em=%v; sina=%v）", err, emErr, sinaErr)
+	return nil, "", fmt.Errorf("腾讯、东方财富与新浪财经成交额排行接口均不可用（tx=%v; em=%v; sina=%v）", errs[0], errs[1], errs[2])
 }
 
 type tencentRankResp struct {
@@ -261,45 +262,33 @@ func (c *Client) fetchTencentRankPage(ctx context.Context, httpClient *http.Clie
 	q.Set("count", strconv.Itoa(tencentRankPageSize))
 	reqURL := c.endpoints.TencentRankURL + "?" + q.Encode()
 
-	var lastErr error
-	for attempt := 0; attempt < 3; attempt++ {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, reqURL, nil)
-		if err != nil {
-			return nil, err
-		}
-		req.Header.Set("User-Agent", DefaultUserAgent)
-		req.Header.Set("Referer", tencentSnapshotReferer)
-
-		resp, err := httpClient.Do(req)
-		if err != nil {
-			lastErr = err
-		} else if resp.StatusCode == http.StatusOK {
-			var payload tencentRankResp
-			decErr := json.NewDecoder(io.LimitReader(resp.Body, maxUpstreamBodyBytes)).Decode(&payload)
-			_ = resp.Body.Close()
-			if decErr == nil && payload.Code.Valid && payload.Code.Val == 0 {
-				return payload.Data.RankList, nil
+	items, err := retryWithBackoff(
+		ctx,
+		3,
+		func(attempt int) time.Duration {
+			return time.Duration(200*(attempt+1)) * time.Millisecond
+		},
+		c.sleepFn,
+		func(_ int) ([]tencentRankItem, bool, error) {
+			payload, status, err := doJSON[tencentRankResp](ctx, c, httpClient, http.MethodGet, reqURL, nil, RequestOptions{
+				Headers: map[string]string{"Referer": tencentSnapshotReferer},
+			})
+			if err != nil {
+				if status != 0 && status != http.StatusOK {
+					return nil, true, fmt.Errorf("tencent rank HTTP %d", status)
+				}
+				return nil, true, err
 			}
-			if decErr != nil {
-				lastErr = decErr
-			} else {
-				lastErr = fmt.Errorf("tencent rank code=%d", payload.Code.Val)
+			if !payload.Code.Valid || payload.Code.Val != 0 {
+				return nil, true, fmt.Errorf("tencent rank code=%d", payload.Code.Val)
 			}
-		} else {
-			_ = resp.Body.Close()
-			lastErr = fmt.Errorf("tencent rank HTTP %d", resp.StatusCode)
-		}
-
-		if attempt < 2 {
-			if err := c.sleepFn(ctx, time.Duration(200*(attempt+1))*time.Millisecond); err != nil {
-				return nil, err
-			}
-		}
+			return payload.Data.RankList, false, nil
+		},
+	)
+	if err != nil {
+		return nil, fmt.Errorf("腾讯行情排行接口不可用（offset=%d）: %w", offset, err)
 	}
-	return nil, fmt.Errorf("腾讯行情排行接口不可用（offset=%d）: %w", offset, lastErr)
+	return items, nil
 }
 
 func (c *Client) fetchTencentSnapshotsWithOpts(ctx context.Context, minDayAmountYuan float64, maxRawCount int, includeBSE bool, useProxy bool) ([]AShareSnapshot, error) {
@@ -328,10 +317,7 @@ func (c *Client) fetchTencentSnapshotsWithOpts(ctx context.Context, minDayAmount
 			if mktPrefix == "sh" {
 				mktFlag = 1
 			}
-			board := ClassifyAShareBoard(code6)
-			if isBJ {
-				board = "北交所"
-			}
+			meta := BuildAShareSymbolMeta(code6, &mktFlag, isBJ)
 			var amtYuan *float64
 			if item.Turnover.Valid {
 				v := item.Turnover.Val * 1e4
@@ -339,12 +325,12 @@ func (c *Client) fetchTencentSnapshotsWithOpts(ctx context.Context, minDayAmount
 			}
 			name := strings.TrimSpace(item.Name)
 			rows = append(rows, AShareSnapshot{
-				Code:         code6,
-				Symbol:       code6 + "." + strings.ToUpper(mktPrefix),
+				Code:         meta.Code6,
+				Symbol:       meta.StdSym,
 				TxSymbol:     rawCode,
-				EMSecID:      fmt.Sprintf("%d.%s", mktFlag, code6),
+				EMSecID:      meta.EMSecID,
 				Name:         name,
-				Board:        board,
+				Board:        meta.Board,
 				Close:        item.ZXJ.Ptr(),
 				ChangePct:    item.ZDF.Ptr(),
 				AmplitudePct: item.ZF.Ptr(),
@@ -382,42 +368,24 @@ func (c *Client) fetchTencentSnapshotsWithOpts(ctx context.Context, minDayAmount
 		if numPages < 1 {
 			numPages = 1
 		}
-		type pageRes struct {
-			items []tencentRankItem
-			err   error
-		}
-		results := make([]pageRes, numPages)
-		jobs := make(chan int, numPages)
+		offsets := make([]int, numPages)
 		for p := 0; p < numPages; p++ {
-			jobs <- p
+			offsets[p] = p * tencentRankPageSize
 		}
-		close(jobs)
-
-		workers := min(numPages, 10)
-		var wg sync.WaitGroup
-		for range workers {
-			wg.Go(func() {
-				for p := range jobs {
-					if ctx.Err() != nil {
-						return
-					}
-					items, pageErr := c.fetchTencentRankPage(ctx, httpClient, p*tencentRankPageSize)
-					results[p] = pageRes{items: items, err: pageErr}
-				}
-			})
+		pages, pageErrs, ctxErr := runBounded(ctx, offsets, min(numPages, 10), func(ctx context.Context, off int) ([]tencentRankItem, error) {
+			return c.fetchTencentRankPage(ctx, httpClient, off)
+		})
+		if ctxErr != nil {
+			return nil, ctxErr
 		}
-		wg.Wait()
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		for p, res := range results {
-			if res.err != nil {
+		for p, items := range pages {
+			if pageErrs[p] != nil {
 				if p == 0 {
-					return nil, res.err
+					return nil, pageErrs[p]
 				}
 				break
 			}
-			if len(res.items) == 0 || appendPage(res.items) {
+			if len(items) == 0 || appendPage(items) {
 				break
 			}
 		}
@@ -447,10 +415,6 @@ func (c *Client) fetchTencentSnapshotsWithOpts(ctx context.Context, minDayAmount
 	if minTurnoverWan > 0 {
 		waveSize = 4
 	}
-	type pageResult struct {
-		items []tencentRankItem
-		err   error
-	}
 	for startOffset := tencentRankPageSize; startOffset < maxOffset; startOffset += waveSize * tencentRankPageSize {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -459,21 +423,15 @@ func (c *Client) fetchTencentSnapshotsWithOpts(ctx context.Context, minDayAmount
 		for off := startOffset; off < maxOffset && len(batchOffsets) < waveSize; off += tencentRankPageSize {
 			batchOffsets = append(batchOffsets, off)
 		}
-		results := make([]pageResult, len(batchOffsets))
-		var wg sync.WaitGroup
-		for i, off := range batchOffsets {
-			wg.Go(func() {
-				items, pageErr := c.fetchTencentRankPage(ctx, httpClient, off)
-				results[i] = pageResult{items: items, err: pageErr}
-			})
-		}
-		wg.Wait()
-		if err := ctx.Err(); err != nil {
-			return nil, err
+		pages, pageErrs, ctxErr := runBounded(ctx, batchOffsets, len(batchOffsets), func(ctx context.Context, off int) ([]tencentRankItem, error) {
+			return c.fetchTencentRankPage(ctx, httpClient, off)
+		})
+		if ctxErr != nil {
+			return nil, ctxErr
 		}
 		shouldStop := false
-		for _, res := range results {
-			if res.err != nil || len(res.items) == 0 || appendPage(res.items) {
+		for i, items := range pages {
+			if pageErrs[i] != nil || len(items) == 0 || appendPage(items) {
 				shouldStop = true
 				break
 			}
@@ -540,43 +498,27 @@ func (c *Client) fetchEastmoneySnapshotsWithOpts(ctx context.Context, strategy s
 		q.Set("fields", fields)
 		reqURL := c.endpoints.EastmoneyClistURL + "?" + q.Encode()
 
-		var lastErr error
-		for attempt := 0; attempt < 2; attempt++ {
-			req, err := http.NewRequestWithContext(ctx, http.MethodGet, reqURL, nil)
-			if err != nil {
-				return nil, err
-			}
-			req.Header.Set("User-Agent", DefaultUserAgent)
-			req.Header.Set("Referer", eastmoneyReferer)
-
-			resp, err := httpClient.Do(req)
-			if err != nil {
-				lastErr = err
-			} else {
-				if resp.StatusCode == http.StatusOK {
-					var payload eastmoneyClistResp
-					decErr := json.NewDecoder(io.LimitReader(resp.Body, maxUpstreamBodyBytes)).Decode(&payload)
-					_ = resp.Body.Close()
-					if decErr == nil && payload.Data != nil && payload.Data.Diff != nil {
-						return payload.Data.Diff, nil
+		return retryWithBackoff(
+			ctx,
+			2,
+			func(_ int) time.Duration { return 300 * time.Millisecond },
+			c.sleepFn,
+			func(_ int) ([]map[string]any, bool, error) {
+				payload, status, err := doJSON[eastmoneyClistResp](ctx, c, httpClient, http.MethodGet, reqURL, nil, RequestOptions{
+					Headers: map[string]string{"Referer": eastmoneyReferer},
+				})
+				if err != nil {
+					if status != 0 && status != http.StatusOK {
+						return nil, true, fmt.Errorf("eastmoney clist HTTP %d", status)
 					}
-					if decErr != nil {
-						lastErr = decErr
-					} else {
-						lastErr = errors.New("eastmoney clist empty data")
-					}
-				} else {
-					_ = resp.Body.Close()
-					lastErr = fmt.Errorf("eastmoney clist HTTP %d", resp.StatusCode)
+					return nil, true, err
 				}
-			}
-			if attempt < 1 {
-				if err := c.sleepFn(ctx, 300*time.Millisecond); err != nil {
-					return nil, err
+				if payload.Data == nil || payload.Data.Diff == nil {
+					return nil, true, errors.New("eastmoney clist empty data")
 				}
-			}
-		}
-		return nil, lastErr
+				return payload.Data.Diff, false, nil
+			},
+		)
 	}
 
 	appendEMDiff := func(diff []map[string]any) bool {
@@ -595,7 +537,7 @@ func (c *Client) fetchEastmoneySnapshotsWithOpts(ctx context.Context, strategy s
 				fi := int(f13)
 				flagPtr = &fi
 			}
-			mktPrefix, mktFlag := ashareMarketPrefix(code6, flagPtr)
+			meta := BuildAShareSymbolMeta(code6, flagPtr, includeBSE)
 
 			var mcapYi *float64
 			if v, ok := ParseFlexFloat(item["f20"]); ok {
@@ -608,18 +550,13 @@ func (c *Client) fetchEastmoneySnapshotsWithOpts(ctx context.Context, strategy s
 				listDate = &ldi
 			}
 			name := strings.TrimSpace(asString(item["f14"]))
-			board := ClassifyAShareBoard(code6)
-			if includeBSE && board == "其他" {
-				board = "北交所"
-				mktPrefix = "bj"
-			}
 			rows = append(rows, AShareSnapshot{
-				Code:         code6,
-				Symbol:       code6 + "." + strings.ToUpper(mktPrefix),
-				TxSymbol:     mktPrefix + code6,
-				EMSecID:      fmt.Sprintf("%d.%s", mktFlag, code6),
+				Code:         meta.Code6,
+				Symbol:       meta.StdSym,
+				TxSymbol:     meta.TxSym,
+				EMSecID:      meta.EMSecID,
 				Name:         name,
-				Board:        board,
+				Board:        meta.Board,
 				Industry:     strings.TrimSpace(asString(item["f100"])),
 				Close:        floatPtrOrNil(item["f2"]),
 				ChangePct:    floatPtrOrNil(item["f3"]),
@@ -645,42 +582,24 @@ func (c *Client) fetchEastmoneySnapshotsWithOpts(ctx context.Context, strategy s
 		if numPages < 1 {
 			numPages = 1
 		}
-		type pageRes struct {
-			diff []map[string]any
-			err  error
-		}
-		results := make([]pageRes, numPages)
-		jobs := make(chan int, numPages)
+		pages := make([]int, numPages)
 		for p := 1; p <= numPages; p++ {
-			jobs <- p
+			pages[p-1] = p
 		}
-		close(jobs)
-
-		workers := min(numPages, 4)
-		var wg sync.WaitGroup
-		for range workers {
-			wg.Go(func() {
-				for p := range jobs {
-					if ctx.Err() != nil {
-						return
-					}
-					diff, err := fetchEMPage(p)
-					results[p-1] = pageRes{diff: diff, err: err}
-				}
-			})
+		diffs, pageErrs, ctxErr := runBounded(ctx, pages, min(numPages, 4), func(ctx context.Context, p int) ([]map[string]any, error) {
+			return fetchEMPage(p)
+		})
+		if ctxErr != nil {
+			return nil, ctxErr
 		}
-		wg.Wait()
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		for i, res := range results {
-			if res.err != nil {
+		for i, diff := range diffs {
+			if pageErrs[i] != nil {
 				if i == 0 {
-					return nil, fmt.Errorf("东方财富快照接口不可用: %w", res.err)
+					return nil, fmt.Errorf("东方财富快照接口不可用: %w", pageErrs[i])
 				}
 				break
 			}
-			if len(res.diff) == 0 || appendEMDiff(res.diff) {
+			if len(diff) == 0 || appendEMDiff(diff) {
 				break
 			}
 		}
@@ -757,33 +676,15 @@ func (c *Client) fetchSinaSnapshotsWithOpts(ctx context.Context, minDayAmountYua
 		q.Set("symbol", "")
 		reqURL := c.endpoints.SinaListURL + "?" + q.Encode()
 
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, reqURL, nil)
+		items, status, err := doJSON[[]sinaListItem](ctx, c, httpClient, http.MethodGet, reqURL, nil, RequestOptions{
+			Headers: map[string]string{"Referer": sinaReferer},
+		})
 		if err != nil {
-			return nil, err
-		}
-		req.Header.Set("User-Agent", DefaultUserAgent)
-		req.Header.Set("Referer", sinaReferer)
-
-		resp, err := httpClient.Do(req)
-		if err != nil {
+			if status != 0 && status != http.StatusOK {
+				err = fmt.Errorf("sina list HTTP %d", status)
+			}
 			if page == 1 {
 				return nil, err
-			}
-			break
-		}
-		if resp.StatusCode != http.StatusOK {
-			_ = resp.Body.Close()
-			if page == 1 {
-				return nil, fmt.Errorf("sina list HTTP %d", resp.StatusCode)
-			}
-			break
-		}
-		var items []sinaListItem
-		decErr := json.NewDecoder(io.LimitReader(resp.Body, maxUpstreamBodyBytes)).Decode(&items)
-		_ = resp.Body.Close()
-		if decErr != nil {
-			if page == 1 {
-				return nil, decErr
 			}
 			break
 		}
@@ -801,7 +702,7 @@ func (c *Client) fetchSinaSnapshotsWithOpts(ctx context.Context, minDayAmountYua
 			}
 			seen[code6] = struct{}{}
 
-			mktPrefix, mktFlag := ashareMarketPrefix(code6, nil)
+			meta := BuildAShareSymbolMeta(code6, nil, false)
 			var volHand *float64
 			if item.Volume.Valid {
 				h := item.Volume.Val / 100.0
@@ -818,12 +719,12 @@ func (c *Client) fetchSinaSnapshotsWithOpts(ctx context.Context, minDayAmountYua
 			}
 			name := strings.TrimSpace(item.Name)
 			rows = append(rows, AShareSnapshot{
-				Code:         code6,
-				Symbol:       code6 + "." + strings.ToUpper(mktPrefix),
-				TxSymbol:     mktPrefix + code6,
-				EMSecID:      fmt.Sprintf("%d.%s", mktFlag, code6),
+				Code:         meta.Code6,
+				Symbol:       meta.StdSym,
+				TxSymbol:     meta.TxSym,
+				EMSecID:      meta.EMSecID,
 				Name:         name,
-				Board:        ClassifyAShareBoard(code6),
+				Board:        meta.Board,
 				Close:        item.Trade.Ptr(),
 				ChangePct:    item.ChangePercent.Ptr(),
 				High:         item.High.Ptr(),
@@ -858,15 +759,11 @@ func (c *Client) fetchSinaSnapshotsWithOpts(ctx context.Context, minDayAmountYua
 // Outside Asia/Shanghai trading hours, results are cached per calendar day.
 // Source is "cache", "tx", or "em".
 func (c *Client) FetchAShareDaily(ctx context.Context, code string, limit int, useProxy bool) ([]Bar, string, error) {
-	code6, prefixed, _, err := NormalizeAShareCode(code)
+	meta, err := NormalizeAShareSymbolMeta(code)
 	if err != nil {
 		return nil, "", err
 	}
-	mktFlag := 0
-	if prefixed == "sh" {
-		mktFlag = 1
-	}
-	return c.fetchAShareDailyBySymbol(ctx, prefixed+code6, fmt.Sprintf("%d.%s", mktFlag, code6), limit, useProxy)
+	return c.fetchAShareDailyBySymbol(ctx, meta.TxSym, meta.EMSecID, limit, useProxy)
 }
 
 // FetchAShareIndexDaily fetches daily bars for an A-share index (e.g. "sh000001",
@@ -922,25 +819,41 @@ func (c *Client) fetchAShareDailyBySymbol(ctx context.Context, txSymbol, emSecID
 		c.ashareDailyCache.Set(txSymbol, cachedBars{days: limit, bars: cloned, source: source}, now)
 	}
 
-	bars, txErr := c.fetchAShareDailyTencent(ctx, txSymbol, limit, useProxy)
-	if txErr == nil && len(bars) > 0 {
-		setCache(bars, "tx")
-		return cloneBars(bars), "tx", nil
+	type dailyResult struct {
+		bars   []Bar
+		source string
 	}
-	if ctx.Err() != nil {
-		return nil, "", ctx.Err()
+	res, _, errs, ctxErr := fetchWithFallback(ctx, []namedSource[dailyResult]{
+		{
+			label: "tx",
+			fn: func(ctx context.Context) (dailyResult, error) {
+				b, err := c.fetchAShareDailyTencent(ctx, txSymbol, limit, useProxy)
+				if err != nil {
+					return dailyResult{}, err
+				}
+				return dailyResult{bars: b, source: "tx"}, nil
+			},
+		},
+		{
+			label: "em",
+			fn: func(ctx context.Context) (dailyResult, error) {
+				b, err := c.fetchAShareDailyEastmoney(ctx, emSecID, limit, useProxy)
+				if err != nil {
+					return dailyResult{}, err
+				}
+				return dailyResult{bars: b, source: "em"}, nil
+			},
+		},
+	}, func(r dailyResult) bool { return len(r.bars) > 0 })
+	if ctxErr != nil {
+		return nil, "", ctxErr
+	}
+	if res.source != "" {
+		setCache(res.bars, res.source)
+		return cloneBars(res.bars), res.source, nil
 	}
 
-	bars, emErr := c.fetchAShareDailyEastmoney(ctx, emSecID, limit, useProxy)
-	if emErr == nil && len(bars) > 0 {
-		setCache(bars, "em")
-		return cloneBars(bars), "em", nil
-	}
-	if ctx.Err() != nil {
-		return nil, "", ctx.Err()
-	}
-
-	return nil, "", fmt.Errorf("未能拉取 A 股 %s 历史日线（tx=%v; em=%v）", txSymbol, txErr, emErr)
+	return nil, "", fmt.Errorf("未能拉取 A 股 %s 历史日线（tx=%v; em=%v）", txSymbol, errs[0], errs[1])
 }
 
 type tencentKlineResp struct {
@@ -961,66 +874,45 @@ func (c *Client) fetchAShareDailyTencent(ctx context.Context, txSymbol string, d
 	q.Set("type", "rtjson")
 	reqURL := c.endpoints.TencentKlineURL + "?" + q.Encode()
 
-	var lastErr error
-	for attempt := 0; attempt < tencentKlineMaxRetries; attempt++ {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		reqCtx, cancel := context.WithTimeout(ctx, tencentKlineTimeout)
-		req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, reqURL, nil)
-		if err != nil {
-			cancel()
-			return nil, err
-		}
-		req.Header.Set("User-Agent", DefaultUserAgent)
-		req.Header.Set("Referer", tencentSnapshotReferer)
-
-		resp, err := httpClient.Do(req)
-		if err != nil {
-			cancel()
-			lastErr = err
-		} else {
-			if resp.StatusCode == http.StatusOK {
-				var body tencentKlineResp
-				decErr := json.NewDecoder(io.LimitReader(resp.Body, maxUpstreamBodyBytes)).Decode(&body)
-				_ = resp.Body.Close()
-				cancel()
-				if decErr != nil {
-					lastErr = decErr
-				} else if !body.Code.Valid || body.Code.Val != 0 {
-					return nil, fmt.Errorf("tencent kline code=%d", body.Code.Val)
-				} else {
-					node, ok := body.Data[txSymbol]
-					if !ok {
-						return nil, errors.New("tencent kline missing symbol node")
-					}
-					raw := node.QFQDay
-					if len(raw) == 0 {
-						raw = node.Day
-					}
-					if len(raw) == 0 {
-						return nil, errors.New("tencent kline empty")
-					}
-					bars := parseTencentKlineRows(txSymbol, raw)
-					if len(bars) == 0 {
-						return nil, errors.New("tencent kline no valid bars")
-					}
-					return bars, nil
+	return retryWithBackoff(
+		ctx,
+		tencentKlineMaxRetries,
+		func(attempt int) time.Duration {
+			return time.Duration(attempt+1) * tencentKlineBackoff
+		},
+		c.sleepFn,
+		func(_ int) ([]Bar, bool, error) {
+			body, status, err := doJSON[tencentKlineResp](ctx, c, httpClient, http.MethodGet, reqURL, nil, RequestOptions{
+				Timeout: tencentKlineTimeout,
+				Headers: map[string]string{"Referer": tencentSnapshotReferer},
+			})
+			if err != nil {
+				if status != 0 && status != http.StatusOK {
+					return nil, true, fmt.Errorf("tencent kline HTTP %d", status)
 				}
-			} else {
-				_ = resp.Body.Close()
-				cancel()
-				lastErr = fmt.Errorf("tencent kline HTTP %d", resp.StatusCode)
+				return nil, true, err
 			}
-		}
-
-		if attempt < tencentKlineMaxRetries-1 {
-			if err := c.sleepFn(ctx, time.Duration(attempt+1)*tencentKlineBackoff); err != nil {
-				return nil, err
+			if !body.Code.Valid || body.Code.Val != 0 {
+				return nil, false, fmt.Errorf("tencent kline code=%d", body.Code.Val)
 			}
-		}
-	}
-	return nil, lastErr
+			node, ok := body.Data[txSymbol]
+			if !ok {
+				return nil, false, errors.New("tencent kline missing symbol node")
+			}
+			raw := node.QFQDay
+			if len(raw) == 0 {
+				raw = node.Day
+			}
+			if len(raw) == 0 {
+				return nil, false, errors.New("tencent kline empty")
+			}
+			bars := parseTencentKlineRows(txSymbol, raw)
+			if len(bars) == 0 {
+				return nil, false, errors.New("tencent kline no valid bars")
+			}
+			return bars, false, nil
+		},
+	)
 }
 
 // parseTencentKlineRows matches ashare_screener.py's exact STAR board (688/689) normalization:
@@ -1096,23 +988,13 @@ func (c *Client) fetchAShareDailyEastmoney(ctx context.Context, emSecID string, 
 	q.Set("lmt", strconv.Itoa(days))
 	reqURL := c.endpoints.EastmoneyKlineURL + "?" + q.Encode()
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, reqURL, nil)
+	payload, status, err := doJSON[eastmoneyKlineResp](ctx, c, httpClient, http.MethodGet, reqURL, nil, RequestOptions{
+		Headers: map[string]string{"Referer": eastmoneyReferer},
+	})
 	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("User-Agent", DefaultUserAgent)
-	req.Header.Set("Referer", eastmoneyReferer)
-
-	resp, err := httpClient.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("eastmoney kline HTTP %d", resp.StatusCode)
-	}
-	var payload eastmoneyKlineResp
-	if err := json.NewDecoder(io.LimitReader(resp.Body, maxUpstreamBodyBytes)).Decode(&payload); err != nil {
+		if status != 0 && status != http.StatusOK {
+			return nil, fmt.Errorf("eastmoney kline HTTP %d", status)
+		}
 		return nil, err
 	}
 	if payload.Data == nil || len(payload.Data.Klines) == 0 {
@@ -1148,15 +1030,4 @@ func (c *Client) fetchAShareDailyEastmoney(ctx context.Context, emSecID string, 
 		return nil, errors.New("eastmoney kline no valid bars")
 	}
 	return bars, nil
-}
-
-func asString(v any) string {
-	switch s := v.(type) {
-	case string:
-		return s
-	case nil:
-		return ""
-	default:
-		return fmt.Sprint(s)
-	}
 }

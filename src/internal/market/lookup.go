@@ -1,11 +1,9 @@
 package market
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"strings"
@@ -20,34 +18,26 @@ func (c *Client) LookupStock(ctx context.Context, market, rawSymbol string) (*St
 	mkt := strings.TrimSpace(market)
 	switch mkt {
 	case MarketAShare:
-		code6, prefixed, _, err := NormalizeAShareCode(rawSymbol)
+		meta, err := NormalizeAShareSymbolMeta(rawSymbol)
 		if err != nil {
 			return nil, err
 		}
-		stdSym := code6 + "." + strings.ToUpper(prefixed)
-		cacheKey := mkt + ":" + stdSym
+		cacheKey := mkt + ":" + meta.StdSym
 		if cached, ok := c.lookupCache.Get(cacheKey); ok && cached != nil {
 			cp := *cached
 			return &cp, nil
 		}
 
-		mktFlag := 0
-		if prefixed == "sh" {
-			mktFlag = 1
-		}
-		txSymbol := prefixed + code6
-		emSecID := fmt.Sprintf("%d.%s", mktFlag, code6)
-
-		name, source, err := c.lookupAShare(ctx, txSymbol, emSecID, stdSym)
+		name, source, err := c.lookupAShare(ctx, meta.TxSym, meta.EMSecID, meta.StdSym)
 		if err != nil {
 			return nil, err
 		}
 		res := &StockLookup{
-			Symbol:       stdSym,
+			Symbol:       meta.StdSym,
 			Name:         name,
 			Market:       MarketAShare,
 			Source:       source,
-			EastmoneyURL: AShareEastmoneyURL(code6),
+			EastmoneyURL: AShareEastmoneyURL(meta.Code6),
 		}
 		cp := *res
 		c.lookupCache.Set(cacheKey, &cp)
@@ -124,24 +114,13 @@ func (c *Client) lookupAShareTencent(ctx context.Context, txSymbol string) (name
 	q.Set("type", "rtjson")
 	reqURL := c.endpoints.TencentKlineURL + "?" + q.Encode()
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, reqURL, nil)
+	body, status, err := doJSON[tencentKlineResp](ctx, c, c.ashareHTTP(c.ashareUseProxy), http.MethodGet, reqURL, nil, RequestOptions{
+		Headers: map[string]string{"Referer": tencentSnapshotReferer},
+	})
 	if err != nil {
-		return "", false, err
-	}
-	req.Header.Set("User-Agent", DefaultUserAgent)
-	req.Header.Set("Referer", tencentSnapshotReferer)
-
-	resp, err := c.ashareHTTP(c.ashareUseProxy).Do(req)
-	if err != nil {
-		return "", false, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return "", false, fmt.Errorf("tencent lookup HTTP %d", resp.StatusCode)
-	}
-
-	var body tencentKlineResp
-	if err := json.NewDecoder(io.LimitReader(resp.Body, maxUpstreamBodyBytes)).Decode(&body); err != nil {
+		if status != 0 && status != http.StatusOK {
+			return "", false, fmt.Errorf("tencent lookup HTTP %d", status)
+		}
 		return "", false, err
 	}
 	if !body.Code.Valid || body.Code.Val != 0 {
@@ -175,24 +154,13 @@ func (c *Client) lookupAShareEastmoney(ctx context.Context, emSecID string) (nam
 	q.Set("lmt", "1")
 	reqURL := c.endpoints.EastmoneyKlineURL + "?" + q.Encode()
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, reqURL, nil)
+	payload, status, err := doJSON[eastmoneyKlineResp](ctx, c, c.ashareHTTP(c.ashareUseProxy), http.MethodGet, reqURL, nil, RequestOptions{
+		Headers: map[string]string{"Referer": eastmoneyReferer},
+	})
 	if err != nil {
-		return "", false, err
-	}
-	req.Header.Set("User-Agent", DefaultUserAgent)
-	req.Header.Set("Referer", eastmoneyReferer)
-
-	resp, err := c.ashareHTTP(c.ashareUseProxy).Do(req)
-	if err != nil {
-		return "", false, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return "", false, fmt.Errorf("eastmoney lookup HTTP %d", resp.StatusCode)
-	}
-
-	var payload eastmoneyKlineResp
-	if err := json.NewDecoder(io.LimitReader(resp.Body, maxUpstreamBodyBytes)).Decode(&payload); err != nil {
+		if status != 0 && status != http.StatusOK {
+			return "", false, fmt.Errorf("eastmoney lookup HTTP %d", status)
+		}
 		return "", false, err
 	}
 	if payload.Data == nil {
@@ -274,24 +242,14 @@ func (c *Client) lookupUSTradingView(ctx context.Context, tvTicker string) (name
 	if err != nil {
 		return "", false, err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.endpoints.TradingViewScanURL, bytes.NewReader(bodyBytes))
-	if err != nil {
-		return "", false, err
-	}
-	req.Header.Set("User-Agent", DefaultUserAgent)
-	req.Header.Set("Content-Type", "application/json")
 
-	resp, err := c.usClient.Do(req)
+	parsed, status, err := doJSON[tvScanResponse](ctx, c, c.usClient, http.MethodPost, c.endpoints.TradingViewScanURL, bodyBytes, RequestOptions{
+		Headers: map[string]string{"Content-Type": "application/json"},
+	})
 	if err != nil {
-		return "", false, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return "", false, fmt.Errorf("tradingview lookup HTTP %d", resp.StatusCode)
-	}
-
-	var parsed tvScanResponse
-	if err := json.NewDecoder(io.LimitReader(resp.Body, maxUpstreamBodyBytes)).Decode(&parsed); err != nil {
+		if status != 0 && status != http.StatusOK {
+			return "", false, fmt.Errorf("tradingview lookup HTTP %d", status)
+		}
 		return "", false, err
 	}
 	for _, item := range parsed.Data {
