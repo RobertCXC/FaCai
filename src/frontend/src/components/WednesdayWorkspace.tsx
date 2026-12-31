@@ -16,10 +16,11 @@ import {
   TrendingUp,
 } from 'lucide-react';
 import { api, downloadExportFile } from '../api/client';
+import { useAutoRefresh } from '../hooks/useAutoRefresh';
+import { useLiveQuotes } from '../hooks/useLiveQuotes';
 import { getPriceChangeTextClass } from '../utils/colorScheme';
 import { formatAmountYuan, formatPct } from '../utils/format';
-import { fetchLiveQuotes, type LiveQuote } from '../utils/liveQuotes';
-import { toAshareTxSymbol } from '../utils/stockCode';
+import { type LiveQuote } from '../utils/liveQuotes';
 import {
   StockThemeCell,
   compareStockTaxonomy,
@@ -831,11 +832,6 @@ export const WednesdayWorkspace: React.FC<WednesdayWorkspaceProps> = ({
   const [refreshLoading, setRefreshLoading] = useState(false);
   const [refreshError, setRefreshError] = useState<string | null>(null);
   const [refreshIntervalSec, setRefreshIntervalSec] = useState<0 | 10 | 30 | 60>(0);
-  const [liveQuotes, setLiveQuotes] = useState<Record<string, LiveQuote>>({});
-  const [liveSource, setLiveSource] = useState<string>('');
-  const [liveUpdatedAt, setLiveUpdatedAt] = useState<string>('');
-  const [liveLoading, setLiveLoading] = useState(false);
-  const [liveError, setLiveError] = useState<string | null>(null);
   const [liveRefreshIntervalSec, setLiveRefreshIntervalSec] = useState<0 | 10 | 30 | 60>(0);
 
   // Selections per window
@@ -853,12 +849,6 @@ export const WednesdayWorkspace: React.FC<WednesdayWorkspaceProps> = ({
   const [candExportError, setCandExportError] = useState<string | null>(null);
 
   const refreshReqRef = useRef<{ id: number; inFlight: boolean }>({ id: 0, inFlight: false });
-  const liveReqRef = useRef<{
-    id: number;
-    controller: AbortController | null;
-    inFlight: boolean;
-  }>({ id: 0, controller: null, inFlight: false });
-  const liveQuotesRef = useRef<Record<string, LiveQuote>>({});
   const liveAutoFetchedRunIdRef = useRef<number | null>(null);
   const tuesdayRowsRef = useRef<WednesdayStockRow[]>(tuesdayRows);
   tuesdayRowsRef.current = tuesdayRows;
@@ -869,64 +859,31 @@ export const WednesdayWorkspace: React.FC<WednesdayWorkspaceProps> = ({
   const detailRef = useRef<WednesdayRunDetail | null>(detail);
   detailRef.current = detail;
 
-  const handleRefreshWedLiveQuotes = useCallback(
-    async (opts?: { skipIfInFlight?: boolean }) => {
-      if (isStatic) return;
-      const pools = [
-        overlapRowsRef.current,
-        wednesdayRowsRef.current,
-        tuesdayRowsRef.current,
-      ];
-      const seen = new Set<string>();
-      const queryItems: Array<{ code: string; tx_symbol: string }> = [];
-      for (const pool of pools) {
-        for (const r of pool) {
-          const code = (r.code || '').trim();
-          if (!code || seen.has(code)) continue;
-          seen.add(code);
-          queryItems.push({
-            code,
-            tx_symbol: r.tx_symbol || toAshareTxSymbol(code),
-          });
-        }
-      }
-      if (queryItems.length === 0) return;
-      if (opts?.skipIfInFlight && liveReqRef.current.inFlight) return;
-
-      liveReqRef.current.controller?.abort();
-      const controller = new AbortController();
-      const reqId = liveReqRef.current.id + 1;
-      liveReqRef.current = { id: reqId, controller, inFlight: true };
-      setLiveLoading(true);
-      setLiveError(null);
-
-      try {
-        const { quotes, source } = await fetchLiveQuotes(queryItems, true, {
-          signal: controller.signal,
-        });
-        if (liveReqRef.current.id !== reqId) return;
-        liveQuotesRef.current = quotes;
-        setLiveQuotes(quotes);
-        setLiveSource(source);
-        setLiveUpdatedAt(new Date().toLocaleTimeString('zh-CN', { hour12: false }));
-      } catch (err: unknown) {
-        if (
-          liveReqRef.current.id !== reqId ||
-          controller.signal.aborted ||
-          (err instanceof DOMException && err.name === 'AbortError')
-        ) {
-          return;
-        }
-        setLiveError(err instanceof Error ? err.message : '周三见实时行情获取失败');
-      } finally {
-        if (liveReqRef.current.id === reqId) {
-          liveReqRef.current.inFlight = false;
-          setLiveLoading(false);
-        }
-      }
-    },
-    [isStatic],
+  const liveQuoteItems = useMemo(
+    () => [...overlapRows, ...wednesdayRows, ...tuesdayRows],
+    [overlapRows, wednesdayRows, tuesdayRows],
   );
+  const hasLivePoolRows = liveQuoteItems.length > 0;
+  const isRefreshLiveTrading = marketState === 'tue_trading';
+
+  const {
+    quotes: liveQuotes,
+    quotesRef: liveQuotesRef,
+    source: liveSource,
+    updatedAt: liveUpdatedAt,
+    loading: liveLoading,
+    error: liveError,
+    refresh: handleRefreshWedLiveQuotes,
+    seedQuotes: seedWedLiveQuotes,
+    reset: resetWedLiveQuotes,
+  } = useLiveQuotes({
+    items: liveQuoteItems,
+    enabled: Boolean(detail) && !isStatic,
+    intervalSec:
+      refreshIntervalSec > 0 && isRefreshLiveTrading ? 0 : liveRefreshIntervalSec,
+    resetKey: detail?.id ?? null,
+    errorMessage: '周三见实时行情获取失败',
+  });
 
   const handleRefreshWednesday = useCallback(
     async (opts?: { skipIfInFlight?: boolean }) => {
@@ -996,27 +953,37 @@ export const WednesdayWorkspace: React.FC<WednesdayWorkspaceProps> = ({
           );
         }
 
-        liveQuotesRef.current = nextQuotes;
-        setLiveQuotes(nextQuotes);
-        if (
-          (res.market_state === 'tue_trading' || res.market_state === 'wed_trading') &&
-          Object.keys(nextQuotes).length > 0
-        ) {
-          setLiveSource(res.quote_source || '后端实时');
-          setLiveUpdatedAt(
-            (res.market_state === 'wed_trading' ? res.wed_refreshed_at : res.tue_refreshed_at) ||
-              new Date().toLocaleTimeString('zh-CN', { hour12: false }),
-          );
-          setLiveError(null);
-        }
-
-        const allActiveRows = [...nextOverlap, ...nextWed, ...nextTue];
-        const hasMissingLiveQuote = allActiveRows.some(
-          (r) => Boolean(r.code) && !nextQuotes[r.code],
+        const isLivePhase =
+          res.market_state === 'tue_trading' || res.market_state === 'wed_trading';
+        seedWedLiveQuotes(
+          nextQuotes,
+          isLivePhase && Object.keys(nextQuotes).length > 0
+            ? {
+                source: res.quote_source || '后端实时',
+                updatedAt:
+                  (res.market_state === 'wed_trading'
+                    ? res.wed_refreshed_at
+                    : res.tue_refreshed_at) ||
+                  new Date().toLocaleTimeString('zh-CN', { hour12: false }),
+                clearError: true,
+              }
+            : undefined,
         );
-        if (hasMissingLiveQuote && liveAutoFetchedRunIdRef.current !== cur.id) {
-          liveAutoFetchedRunIdRef.current = cur.id;
-          void handleRefreshWedLiveQuotes();
+
+        // During tue_trading, backend /refresh already queried all candidates (suspended stocks stay empty).
+        // During wed_trading, only tuesday_pool rows outside wednesday_pool lack Wednesday live quotes.
+        // Outside live phases, fetch once for active pools missing quotes.
+        if (liveAutoFetchedRunIdRef.current !== cur.id && res.market_state !== 'tue_trading') {
+          const wedCodes = new Set(nextWed.map((r) => r.code));
+          const missingItems = (
+            res.market_state === 'wed_trading'
+              ? nextTue.filter((r) => !wedCodes.has(r.code))
+              : [...nextOverlap, ...nextWed, ...nextTue]
+          ).filter((r) => Boolean(r.code) && !nextQuotes[r.code]);
+          if (missingItems.length > 0) {
+            liveAutoFetchedRunIdRef.current = cur.id;
+            void handleRefreshWedLiveQuotes({ itemsOverride: missingItems, merge: true });
+          }
         }
 
         onDetailUpdated?.({
@@ -1046,12 +1013,14 @@ export const WednesdayWorkspace: React.FC<WednesdayWorkspaceProps> = ({
           ...wednesdayRowsRef.current,
           ...tuesdayRowsRef.current,
         ];
-        if (
-          liveAutoFetchedRunIdRef.current !== cur.id &&
-          allActiveRows.some((r) => Boolean(r.code) && !liveQuotesRef.current[r.code])
-        ) {
-          liveAutoFetchedRunIdRef.current = cur.id;
-          void handleRefreshWedLiveQuotes();
+        if (liveAutoFetchedRunIdRef.current !== cur.id) {
+          const missingItems = allActiveRows.filter(
+            (r) => Boolean(r.code) && !liveQuotesRef.current[r.code],
+          );
+          if (missingItems.length > 0) {
+            liveAutoFetchedRunIdRef.current = cur.id;
+            void handleRefreshWedLiveQuotes({ itemsOverride: missingItems, merge: true });
+          }
         }
       } finally {
         if (refreshReqRef.current.id === reqId) {
@@ -1060,21 +1029,14 @@ export const WednesdayWorkspace: React.FC<WednesdayWorkspaceProps> = ({
         }
       }
     },
-    [isStatic, onDetailUpdated, handleRefreshWedLiveQuotes],
+    [isStatic, onDetailUpdated, handleRefreshWedLiveQuotes, liveQuotesRef, seedWedLiveQuotes],
   );
 
   useEffect(() => {
     refreshReqRef.current.id += 1;
     refreshReqRef.current.inFlight = false;
-    liveReqRef.current.controller?.abort();
-    liveReqRef.current = { id: liveReqRef.current.id + 1, controller: null, inFlight: false };
-    liveQuotesRef.current = {};
+    resetWedLiveQuotes();
     liveAutoFetchedRunIdRef.current = null;
-    setLiveQuotes({});
-    setLiveSource('');
-    setLiveUpdatedAt('');
-    setLiveError(null);
-    setLiveLoading(false);
     setRefreshError(null);
     setStatusMessage('');
     setCandPage(1);
@@ -1119,11 +1081,6 @@ export const WednesdayWorkspace: React.FC<WednesdayWorkspaceProps> = ({
     if (!isStatic) {
       void handleRefreshWednesday();
     }
-
-    return () => {
-      liveReqRef.current.controller?.abort();
-      liveReqRef.current.inFlight = false;
-    };
   }, [detail?.id]);
 
   useEffect(() => {
@@ -1149,34 +1106,18 @@ export const WednesdayWorkspace: React.FC<WednesdayWorkspaceProps> = ({
     detail?.window3_frozen,
   ]);
 
-  useEffect(() => {
-    if (refreshIntervalSec <= 0 || !detail || isStatic) return;
-    if (
-      marketState === 'historical_closed' ||
-      marketState === 'pre_market' ||
-      marketState === 'tue_closed' ||
-      marketState === 'wed_pre_market' ||
-      marketState === 'wed_closed'
-    ) {
-      return;
-    }
-    const timer = window.setInterval(() => {
-      if (document.hidden) return;
-      void handleRefreshWednesday({ skipIfInFlight: true });
-    }, refreshIntervalSec * 1000);
-    return () => window.clearInterval(timer);
-  }, [refreshIntervalSec, detail?.id, isStatic, marketState, handleRefreshWednesday]);
-
-  const hasLivePoolRows =
-    overlapRows.length > 0 || wednesdayRows.length > 0 || tuesdayRows.length > 0;
-  useEffect(() => {
-    if (liveRefreshIntervalSec <= 0 || !detail || isStatic || !hasLivePoolRows) return;
-    const timer = window.setInterval(() => {
-      if (document.hidden) return;
-      void handleRefreshWedLiveQuotes({ skipIfInFlight: true });
-    }, liveRefreshIntervalSec * 1000);
-    return () => window.clearInterval(timer);
-  }, [liveRefreshIntervalSec, detail?.id, isStatic, hasLivePoolRows, handleRefreshWedLiveQuotes]);
+  const isClosedOrPreMarket =
+    marketState === 'historical_closed' ||
+    marketState === 'pre_market' ||
+    marketState === 'tue_closed' ||
+    marketState === 'wed_pre_market' ||
+    marketState === 'wed_closed';
+  useAutoRefresh(
+    handleRefreshWednesday,
+    refreshIntervalSec,
+    Boolean(detail) && !isStatic && !isClosedOrPreMarket,
+  );
+  void hasLivePoolRows;
 
   const handleStartSubmit = (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();

@@ -28,6 +28,7 @@ import {
   X,
 } from 'lucide-react';
 import { api, openExternalURL } from '../api/client';
+import { useLiveQuotes } from '../hooks/useLiveQuotes';
 import {
   CHARACTER_BADGE_CLASSES,
   RECOGNITION_BADGE_CLASSES,
@@ -35,8 +36,7 @@ import {
 } from '../styles/tokens';
 import { getPriceChangeTextClass } from '../utils/colorScheme';
 import { formatAmountYuanShort, formatDateTime, formatPct } from '../utils/format';
-import { fetchLiveQuotes, type LiveQuote } from '../utils/liveQuotes';
-import { normalizeAshareCode6, toAshareTxSymbol } from '../utils/stockCode';
+import { normalizeAshareCode6 } from '../utils/stockCode';
 import { AppearanceBadge } from './AppearanceBadge';
 import { StockThemeCell } from './StockThemeCell';
 import { ThemeImportModal } from './ThemeImportModal';
@@ -162,19 +162,7 @@ export const ThemeReviewWorkspace: React.FC<ThemeReviewWorkspaceProps> = ({
   const conceptsLoadingRef = useRef<Set<string>>(new Set());
   const conceptsMapRef = useRef<Record<string, string[]>>(conceptsMap);
   conceptsMapRef.current = conceptsMap;
-  const stocksRef = useRef<ThemeStockItem[]>(stocks);
-  stocksRef.current = stocks;
-  const [liveQuotes, setLiveQuotes] = useState<Record<string, LiveQuote>>({});
-  const [liveLoading, setLiveLoading] = useState(false);
-  const [liveError, setLiveError] = useState<string | null>(null);
-  const [liveUpdatedAt, setLiveUpdatedAt] = useState<string | null>(null);
-  const [liveSource, setLiveSource] = useState<string | null>(null);
   const [refreshIntervalSec, setRefreshIntervalSec] = useState<0 | 10 | 30 | 60>(0);
-  const liveReqRef = useRef<{ id: number; controller: AbortController | null; inFlight: boolean }>({
-    id: 0,
-    controller: null,
-    inFlight: false,
-  });
 
   const selectedTheme = themes.find((t) => t.id === selectedThemeId) || null;
 
@@ -277,6 +265,42 @@ export const ThemeReviewWorkspace: React.FC<ThemeReviewWorkspaceProps> = ({
     setSymbolInput('');
     setAddLogic('');
   }, [selectedThemeId]);
+
+  const stocksKey = useMemo(() => {
+    if (stocks.length === 0) return '';
+    return Array.from(
+      new Set(stocks.map((s) => normalizeAshareCode6(s.symbol)).filter(Boolean)),
+    )
+      .sort()
+      .join(',');
+  }, [stocks]);
+
+  const liveQuoteItems = useMemo(
+    () =>
+      selectedTheme?.market === 'ashare'
+        ? stocks.map((s) => ({ code: normalizeAshareCode6(s.symbol) }))
+        : [],
+    [selectedTheme?.market, stocks],
+  );
+
+  const {
+    quotes: liveQuotes,
+    source: liveSource,
+    updatedAt: liveUpdatedAt,
+    loading: liveLoading,
+    error: liveError,
+    refresh: handleRefreshLiveQuotes,
+  } = useLiveQuotes({
+    items: liveQuoteItems,
+    enabled: selectedTheme?.market === 'ashare' && stocks.length > 0,
+    intervalSec: refreshIntervalSec,
+    resetKey: selectedThemeId,
+    autoFetchKey:
+      selectedTheme?.market === 'ashare' && stocksKey
+        ? `${selectedThemeId ?? ''}:${stocksKey}`
+        : null,
+    errorMessage: '实时成交行情获取失败',
+  });
 
   const displayedStocks = useMemo(() => {
     let filtered = stocks;
@@ -385,15 +409,6 @@ export const ThemeReviewWorkspace: React.FC<ThemeReviewWorkspaceProps> = ({
     );
   };
 
-  const stocksKey = useMemo(() => {
-    if (stocks.length === 0) return '';
-    return Array.from(
-      new Set(stocks.map((s) => normalizeAshareCode6(s.symbol)).filter(Boolean)),
-    )
-      .sort()
-      .join(',');
-  }, [stocks]);
-
   // Fetch core concepts for newly visible A-share theme stocks.
   useEffect(() => {
     if (market !== 'ashare' || !stocksKey) return;
@@ -429,77 +444,6 @@ export const ThemeReviewWorkspace: React.FC<ThemeReviewWorkspaceProps> = ({
       cancelled = true;
     };
   }, [market, stocksKey]);
-
-  const handleRefreshLiveQuotes = useCallback(
-    async (opts?: { skipIfInFlight?: boolean }) => {
-      const curStocks = stocksRef.current;
-      if (selectedTheme?.market !== 'ashare' || curStocks.length === 0) return;
-      if (opts?.skipIfInFlight && liveReqRef.current.inFlight) return;
-
-      liveReqRef.current.controller?.abort();
-      const controller = new AbortController();
-      const reqId = liveReqRef.current.id + 1;
-      liveReqRef.current = { id: reqId, controller, inFlight: true };
-      setLiveLoading(true);
-      setLiveError(null);
-
-      try {
-        const queryItems = curStocks.map((s) => {
-          const code6 = normalizeAshareCode6(s.symbol);
-          return { code: code6, tx_symbol: toAshareTxSymbol(code6) };
-        });
-        const { quotes, source } = await fetchLiveQuotes(queryItems, true, {
-          signal: controller.signal,
-        });
-        if (liveReqRef.current.id !== reqId) return;
-        setLiveQuotes(quotes);
-        setLiveSource(source);
-        setLiveUpdatedAt(new Date().toLocaleTimeString('zh-CN', { hour12: false }));
-      } catch (err: unknown) {
-        if (
-          liveReqRef.current.id !== reqId ||
-          controller.signal.aborted ||
-          (err instanceof DOMException && err.name === 'AbortError')
-        ) {
-          return;
-        }
-        setLiveError(err instanceof Error ? err.message : '实时成交行情获取失败');
-      } finally {
-        if (liveReqRef.current.id === reqId) {
-          liveReqRef.current.inFlight = false;
-          setLiveLoading(false);
-        }
-      }
-    },
-    [selectedTheme?.market],
-  );
-
-  useEffect(() => {
-    liveReqRef.current.controller?.abort();
-    liveReqRef.current.inFlight = false;
-    setLiveQuotes({});
-    setLiveError(null);
-    setLiveUpdatedAt(null);
-    setLiveSource(null);
-    if (selectedTheme?.market === 'ashare' && stocksKey) {
-      void handleRefreshLiveQuotes();
-    }
-    return () => {
-      liveReqRef.current.controller?.abort();
-      liveReqRef.current.inFlight = false;
-    };
-  }, [selectedThemeId, selectedTheme?.market, stocksKey, handleRefreshLiveQuotes]);
-
-  useEffect(() => {
-    if (refreshIntervalSec <= 0 || selectedTheme?.market !== 'ashare' || !stocksKey) {
-      return;
-    }
-    const timer = window.setInterval(() => {
-      if (document.hidden) return;
-      void handleRefreshLiveQuotes({ skipIfInFlight: true });
-    }, refreshIntervalSec * 1000);
-    return () => window.clearInterval(timer);
-  }, [refreshIntervalSec, selectedTheme?.market, stocksKey, handleRefreshLiveQuotes]);
 
   const handleCreateTheme = async (e: React.FormEvent) => {
     e.preventDefault();

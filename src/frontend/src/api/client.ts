@@ -32,6 +32,7 @@ import type {
   WednesdayRunDetail,
   WednesdayRunSummary,
 } from '../types/screener';
+import { mapWithConcurrency } from '../utils/concurrency';
 
 export interface APIInfo {
   baseUrl: string;
@@ -246,29 +247,21 @@ export async function fetchLiveQuotesProxy(
     batches.push(normalized.slice(i, i + LIVE_QUOTE_PROXY_BATCH_SIZE));
   }
 
-  const results: LiveQuotesProxyResponse[] = new Array(batches.length);
-  let nextIdx = 0;
-  const workerCount = Math.min(LIVE_QUOTE_PROXY_CONCURRENCY, batches.length);
-
-  const runWorker = async () => {
-    while (true) {
-      if (options.signal?.aborted) {
-        throw new DOMException('Aborted', 'AbortError');
-      }
-      const idx = nextIdx++;
-      if (idx >= batches.length) return;
-      const qs = new URLSearchParams({ codes: batches[idx].join(',') });
+  const results = await mapWithConcurrency(
+    batches,
+    LIVE_QUOTE_PROXY_CONCURRENCY,
+    async (batch) => {
+      const qs = new URLSearchParams({ codes: batch.join(',') });
       if (options.lite) {
         qs.set('lite', '1');
       }
-      results[idx] = await apiFetch<LiveQuotesProxyResponse>(
+      return apiFetch<LiveQuotesProxyResponse>(
         `/api/quotes/live?${qs.toString()}`,
         options.signal ? { signal: options.signal } : undefined,
       );
-    }
-  };
-
-  await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
+    },
+    options.signal,
+  );
 
   const mergedQuotes: Record<string, LiveQuotesProxyItem> = {};
   let source = '';

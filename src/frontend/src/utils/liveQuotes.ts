@@ -7,6 +7,7 @@
  */
 
 import { fetchLiveQuotesProxy } from '../api/client';
+import { mapWithConcurrency } from './concurrency';
 
 export interface LiveQuote {
   code: string;
@@ -193,30 +194,6 @@ function fetchEastmoneyBatch(
 
 const STATIC_LIVE_BATCH_SIZE = 60;
 const STATIC_LIVE_CONCURRENCY = 4;
-
-async function mapWithConcurrency<T, R>(
-  items: T[],
-  concurrency: number,
-  worker: (item: T) => Promise<R>,
-  signal?: AbortSignal,
-): Promise<R[]> {
-  const results: R[] = new Array(items.length);
-  let nextIdx = 0;
-  const count = Math.min(concurrency, items.length);
-  await Promise.all(
-    Array.from({ length: count }, async () => {
-      while (true) {
-        if (signal?.aborted) {
-          throw new DOMException('Aborted', 'AbortError');
-        }
-        const idx = nextIdx++;
-        if (idx >= items.length) return;
-        results[idx] = await worker(items[idx]);
-      }
-    }),
-  );
-  return results;
-}
 
 export interface FetchLiveQuotesOptions {
   signal?: AbortSignal;

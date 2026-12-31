@@ -17,10 +17,11 @@ import {
   TrendingUp,
 } from 'lucide-react';
 import { api, downloadExportFile } from '../api/client';
+import { useAutoRefresh } from '../hooks/useAutoRefresh';
+import { useLiveQuotes } from '../hooks/useLiveQuotes';
 import { getPriceChangeTextClass } from '../utils/colorScheme';
 import { formatAmountYuan, formatPct, formatSignedAmountYuan } from '../utils/format';
-import { fetchLiveQuotes, type LiveQuote } from '../utils/liveQuotes';
-import { toAshareTxSymbol } from '../utils/stockCode';
+import { type LiveQuote } from '../utils/liveQuotes';
 import {
   StockThemeCell,
   compareStockTaxonomy,
@@ -343,11 +344,6 @@ export const TuesdayWorkspace: React.FC<TuesdayWorkspaceProps> = ({
   const [w3SortStatusText, setW3SortStatusText] = useState('');
   const [w3ExportError, setW3ExportError] = useState<string | null>(null);
   const [selectedW3Codes, setSelectedW3Codes] = useState<Set<string>>(new Set());
-  const [w3LiveQuotes, setW3LiveQuotes] = useState<Record<string, LiveQuote>>({});
-  const [w3LiveSource, setW3LiveSource] = useState<string>('');
-  const [w3LiveUpdatedAt, setW3LiveUpdatedAt] = useState<string>('');
-  const [w3LiveLoading, setW3LiveLoading] = useState(false);
-  const [w3LiveError, setW3LiveError] = useState<string | null>(null);
   const [w3RefreshIntervalSec, setW3RefreshIntervalSec] = useState<0 | 10 | 30 | 60>(0);
 
   // Window 2 local search / sort / selection / export / live quotes
@@ -356,11 +352,6 @@ export const TuesdayWorkspace: React.FC<TuesdayWorkspaceProps> = ({
   const [matchedSortAsc, setMatchedSortAsc] = useState(false);
   const [matchedExportError, setMatchedExportError] = useState<string | null>(null);
   const [selectedMatchedCodes, setSelectedMatchedCodes] = useState<Set<string>>(new Set());
-  const [w2LiveQuotes, setW2LiveQuotes] = useState<Record<string, LiveQuote>>({});
-  const [w2LiveSource, setW2LiveSource] = useState<string>('');
-  const [w2LiveUpdatedAt, setW2LiveUpdatedAt] = useState<string>('');
-  const [w2LiveLoading, setW2LiveLoading] = useState(false);
-  const [w2LiveError, setW2LiveError] = useState<string | null>(null);
   const [w2RefreshIntervalSec, setW2RefreshIntervalSec] = useState<0 | 10 | 30 | 60>(0);
 
   // Window 1 (Frozen Monday candidate pool) state
@@ -373,128 +364,55 @@ export const TuesdayWorkspace: React.FC<TuesdayWorkspaceProps> = ({
   const [selectedCandCodes, setSelectedCandCodes] = useState<Set<string>>(new Set());
 
   const refreshReqRef = useRef<{ id: number; inFlight: boolean }>({ id: 0, inFlight: false });
-  const w3LiveReqRef = useRef<{
-    id: number;
-    controller: AbortController | null;
-    inFlight: boolean;
-  }>({ id: 0, controller: null, inFlight: false });
-  const w3LiveQuotesRef = useRef<Record<string, LiveQuote>>({});
   const w3AutoFetchedRunIdRef = useRef<number | null>(null);
   const window3RowsRef = useRef<TuesdayWindow3Row[]>(window3Rows);
   window3RowsRef.current = window3Rows;
-  const w2LiveReqRef = useRef<{
-    id: number;
-    controller: AbortController | null;
-    inFlight: boolean;
-  }>({ id: 0, controller: null, inFlight: false });
-  const w2LiveQuotesRef = useRef<Record<string, LiveQuote>>({});
   const w2AutoFetchedRunIdRef = useRef<number | null>(null);
   const matchedRowsRef = useRef<TuesdayMatchedRow[]>(matchedRows);
   matchedRowsRef.current = matchedRows;
   const detailRef = useRef<TuesdayRunDetail | null>(detail);
   detailRef.current = detail;
 
-  const handleRefreshW3LiveQuotes = useCallback(async (opts?: { skipIfInFlight?: boolean }) => {
-    const rows = window3RowsRef.current;
-    if (rows.length === 0) return;
-    if (opts?.skipIfInFlight && w3LiveReqRef.current.inFlight) return;
+  const isRefreshLiveTrading =
+    marketState === 'trading' || marketState === 'wed_trading';
 
-    w3LiveReqRef.current.controller?.abort();
-    const controller = new AbortController();
-    const reqId = w3LiveReqRef.current.id + 1;
-    w3LiveReqRef.current = { id: reqId, controller, inFlight: true };
-    setW3LiveLoading(true);
-    setW3LiveError(null);
+  const {
+    quotes: w3LiveQuotes,
+    quotesRef: w3LiveQuotesRef,
+    source: w3LiveSource,
+    updatedAt: w3LiveUpdatedAt,
+    loading: w3LiveLoading,
+    error: w3LiveError,
+    refresh: handleRefreshW3LiveQuotes,
+    seedQuotes: seedW3LiveQuotes,
+    reset: resetW3LiveQuotes,
+  } = useLiveQuotes({
+    items: window3Rows,
+    enabled: Boolean(detail),
+    intervalSec:
+      refreshIntervalSec > 0 && isRefreshLiveTrading ? 0 : w3RefreshIntervalSec,
+    resetKey: detail?.id ?? null,
+    errorMessage: '窗口三实时行情获取失败',
+  });
 
-    try {
-      const seen = new Set<string>();
-      const queryItems: Array<{ code: string; tx_symbol: string }> = [];
-      for (const r of rows) {
-        const code = (r.code || '').trim();
-        if (!code || seen.has(code)) continue;
-        seen.add(code);
-        queryItems.push({
-          code,
-          tx_symbol: r.tx_symbol || toAshareTxSymbol(code),
-        });
-      }
-      if (queryItems.length === 0) return;
-
-      const { quotes, source } = await fetchLiveQuotes(queryItems, true, {
-        signal: controller.signal,
-      });
-      if (w3LiveReqRef.current.id !== reqId) return;
-      w3LiveQuotesRef.current = quotes;
-      setW3LiveQuotes(quotes);
-      setW3LiveSource(source);
-      setW3LiveUpdatedAt(new Date().toLocaleTimeString('zh-CN', { hour12: false }));
-    } catch (err: unknown) {
-      if (
-        w3LiveReqRef.current.id !== reqId ||
-        controller.signal.aborted ||
-        (err instanceof DOMException && err.name === 'AbortError')
-      ) {
-        return;
-      }
-      setW3LiveError(err instanceof Error ? err.message : '窗口三实时行情获取失败');
-    } finally {
-      if (w3LiveReqRef.current.id === reqId) {
-        w3LiveReqRef.current.inFlight = false;
-        setW3LiveLoading(false);
-      }
-    }
-  }, []);
-
-  const handleRefreshW2LiveQuotes = useCallback(async (opts?: { skipIfInFlight?: boolean }) => {
-    const rows = matchedRowsRef.current;
-    if (rows.length === 0) return;
-    if (opts?.skipIfInFlight && w2LiveReqRef.current.inFlight) return;
-
-    w2LiveReqRef.current.controller?.abort();
-    const controller = new AbortController();
-    const reqId = w2LiveReqRef.current.id + 1;
-    w2LiveReqRef.current = { id: reqId, controller, inFlight: true };
-    setW2LiveLoading(true);
-    setW2LiveError(null);
-
-    try {
-      const seen = new Set<string>();
-      const queryItems: Array<{ code: string; tx_symbol: string }> = [];
-      for (const r of rows) {
-        const code = (r.code || '').trim();
-        if (!code || seen.has(code)) continue;
-        seen.add(code);
-        queryItems.push({
-          code,
-          tx_symbol: r.tx_symbol || toAshareTxSymbol(code),
-        });
-      }
-      if (queryItems.length === 0) return;
-
-      const { quotes, source } = await fetchLiveQuotes(queryItems, true, {
-        signal: controller.signal,
-      });
-      if (w2LiveReqRef.current.id !== reqId) return;
-      w2LiveQuotesRef.current = quotes;
-      setW2LiveQuotes(quotes);
-      setW2LiveSource(source);
-      setW2LiveUpdatedAt(new Date().toLocaleTimeString('zh-CN', { hour12: false }));
-    } catch (err: unknown) {
-      if (
-        w2LiveReqRef.current.id !== reqId ||
-        controller.signal.aborted ||
-        (err instanceof DOMException && err.name === 'AbortError')
-      ) {
-        return;
-      }
-      setW2LiveError(err instanceof Error ? err.message : '窗口二实时行情获取失败');
-    } finally {
-      if (w2LiveReqRef.current.id === reqId) {
-        w2LiveReqRef.current.inFlight = false;
-        setW2LiveLoading(false);
-      }
-    }
-  }, []);
+  const {
+    quotes: w2LiveQuotes,
+    quotesRef: w2LiveQuotesRef,
+    source: w2LiveSource,
+    updatedAt: w2LiveUpdatedAt,
+    loading: w2LiveLoading,
+    error: w2LiveError,
+    refresh: handleRefreshW2LiveQuotes,
+    seedQuotes: seedW2LiveQuotes,
+    reset: resetW2LiveQuotes,
+  } = useLiveQuotes({
+    items: matchedRows,
+    enabled: Boolean(detail),
+    intervalSec:
+      refreshIntervalSec > 0 && isRefreshLiveTrading ? 0 : w2RefreshIntervalSec,
+    resetKey: detail?.id ?? null,
+    errorMessage: '窗口二实时行情获取失败',
+  });
 
   const handleRefreshTuesday = useCallback(async (opts?: { skipIfInFlight?: boolean }) => {
     const cur = detailRef.current;
@@ -559,26 +477,29 @@ export const TuesdayWorkspace: React.FC<TuesdayWorkspaceProps> = ({
           nextQuotes[code] = prevQuotes[code];
         }
       }
-      w2LiveQuotesRef.current = nextQuotes;
-      setW2LiveQuotes(nextQuotes);
-      if (
-        (res.market_state === 'trading' || res.market_state === 'wed_trading') &&
-        Object.keys(nextQuotes).length > 0
-      ) {
-        setW2LiveSource(res.quote_source || '后端实时');
-        setW2LiveUpdatedAt(
-          (res.market_state === 'wed_trading' ? res.wed_refreshed_at : res.refreshed_at) ||
-            new Date().toLocaleTimeString('zh-CN', { hour12: false }),
-        );
-        setW2LiveError(null);
-      }
-
-      const hasMissingLiveQuote = nextMatched.some(
-        (r) => Boolean(r.code) && !nextQuotes[r.code],
+      const isLivePhase =
+        res.market_state === 'trading' || res.market_state === 'wed_trading';
+      seedW2LiveQuotes(
+        nextQuotes,
+        isLivePhase && Object.keys(nextQuotes).length > 0
+          ? {
+              source: res.quote_source || '后端实时',
+              updatedAt:
+                (res.market_state === 'wed_trading' ? res.wed_refreshed_at : res.refreshed_at) ||
+                new Date().toLocaleTimeString('zh-CN', { hour12: false }),
+              clearError: true,
+            }
+          : undefined,
       );
-      if (hasMissingLiveQuote && w2AutoFetchedRunIdRef.current !== cur.id) {
-        w2AutoFetchedRunIdRef.current = cur.id;
-        void handleRefreshW2LiveQuotes();
+
+      // During trading / wed_trading, backend /refresh already queried all rows (suspended stocks stay empty).
+      // Outside live phases, fetch missing quotes once per run.
+      if (!isLivePhase && w2AutoFetchedRunIdRef.current !== cur.id) {
+        const missingW2 = nextMatched.filter((r) => Boolean(r.code) && !nextQuotes[r.code]);
+        if (missingW2.length > 0) {
+          w2AutoFetchedRunIdRef.current = cur.id;
+          void handleRefreshW2LiveQuotes({ itemsOverride: missingW2, merge: true });
+        }
       }
 
       const nextW3Quotes: Record<string, LiveQuote> = {};
@@ -605,22 +526,24 @@ export const TuesdayWorkspace: React.FC<TuesdayWorkspaceProps> = ({
           nextW3Quotes[code] = prevQuotes[code];
         }
       }
-      w3LiveQuotesRef.current = nextW3Quotes;
-      setW3LiveQuotes(nextW3Quotes);
-      if (res.market_state === 'wed_trading' && Object.keys(nextW3Quotes).length > 0) {
-        setW3LiveSource(res.quote_source || '后端实时');
-        setW3LiveUpdatedAt(
-          res.wed_refreshed_at || new Date().toLocaleTimeString('zh-CN', { hour12: false }),
-        );
-        setW3LiveError(null);
-      }
-
-      const hasMissingW3LiveQuote = nextW3.some(
-        (r) => Boolean(r.code) && !nextW3Quotes[r.code],
+      seedW3LiveQuotes(
+        nextW3Quotes,
+        res.market_state === 'wed_trading' && Object.keys(nextW3Quotes).length > 0
+          ? {
+              source: res.quote_source || '后端实时',
+              updatedAt:
+                res.wed_refreshed_at || new Date().toLocaleTimeString('zh-CN', { hour12: false }),
+              clearError: true,
+            }
+          : undefined,
       );
-      if (hasMissingW3LiveQuote && w3AutoFetchedRunIdRef.current !== cur.id) {
-        w3AutoFetchedRunIdRef.current = cur.id;
-        void handleRefreshW3LiveQuotes();
+
+      if (res.market_state !== 'wed_trading' && w3AutoFetchedRunIdRef.current !== cur.id) {
+        const missingW3 = nextW3.filter((r) => Boolean(r.code) && !nextW3Quotes[r.code]);
+        if (missingW3.length > 0) {
+          w3AutoFetchedRunIdRef.current = cur.id;
+          void handleRefreshW3LiveQuotes({ itemsOverride: missingW3, merge: true });
+        }
       }
 
       // Clean up any selected Window 2 checkboxes that were atomically moved to Window 3
@@ -656,19 +579,23 @@ export const TuesdayWorkspace: React.FC<TuesdayWorkspaceProps> = ({
     } catch (err: unknown) {
       if (refreshReqRef.current.id !== reqId) return;
       setRefreshError(err instanceof Error ? err.message : '周二见实时筛选刷新失败');
-      if (
-        w2AutoFetchedRunIdRef.current !== cur.id &&
-        matchedRowsRef.current.some((r) => Boolean(r.code) && !w2LiveQuotesRef.current[r.code])
-      ) {
-        w2AutoFetchedRunIdRef.current = cur.id;
-        void handleRefreshW2LiveQuotes();
+      if (w2AutoFetchedRunIdRef.current !== cur.id) {
+        const missingW2 = matchedRowsRef.current.filter(
+          (r) => Boolean(r.code) && !w2LiveQuotesRef.current[r.code],
+        );
+        if (missingW2.length > 0) {
+          w2AutoFetchedRunIdRef.current = cur.id;
+          void handleRefreshW2LiveQuotes({ itemsOverride: missingW2, merge: true });
+        }
       }
-      if (
-        w3AutoFetchedRunIdRef.current !== cur.id &&
-        window3RowsRef.current.some((r) => Boolean(r.code) && !w3LiveQuotesRef.current[r.code])
-      ) {
-        w3AutoFetchedRunIdRef.current = cur.id;
-        void handleRefreshW3LiveQuotes();
+      if (w3AutoFetchedRunIdRef.current !== cur.id) {
+        const missingW3 = window3RowsRef.current.filter(
+          (r) => Boolean(r.code) && !w3LiveQuotesRef.current[r.code],
+        );
+        if (missingW3.length > 0) {
+          w3AutoFetchedRunIdRef.current = cur.id;
+          void handleRefreshW3LiveQuotes({ itemsOverride: missingW3, merge: true });
+        }
       }
     } finally {
       if (refreshReqRef.current.id === reqId) {
@@ -676,30 +603,24 @@ export const TuesdayWorkspace: React.FC<TuesdayWorkspaceProps> = ({
         setRefreshLoading(false);
       }
     }
-  }, [onDetailUpdated, handleRefreshW2LiveQuotes, handleRefreshW3LiveQuotes]);
+  }, [
+    onDetailUpdated,
+    handleRefreshW2LiveQuotes,
+    handleRefreshW3LiveQuotes,
+    seedW2LiveQuotes,
+    seedW3LiveQuotes,
+    w2LiveQuotesRef,
+    w3LiveQuotesRef,
+  ]);
 
   useEffect(() => {
     refreshReqRef.current.id += 1;
     refreshReqRef.current.inFlight = false;
-    w3LiveReqRef.current.controller?.abort();
-    w3LiveReqRef.current = { id: w3LiveReqRef.current.id + 1, controller: null, inFlight: false };
-    w3LiveQuotesRef.current = {};
+    resetW3LiveQuotes();
     w3AutoFetchedRunIdRef.current = null;
-    setW3LiveQuotes({});
-    setW3LiveSource('');
-    setW3LiveUpdatedAt('');
-    setW3LiveError(null);
-    setW3LiveLoading(false);
     setW3SortStatusText('');
-    w2LiveReqRef.current.controller?.abort();
-    w2LiveReqRef.current = { id: w2LiveReqRef.current.id + 1, controller: null, inFlight: false };
-    w2LiveQuotesRef.current = {};
+    resetW2LiveQuotes();
     w2AutoFetchedRunIdRef.current = null;
-    setW2LiveQuotes({});
-    setW2LiveSource('');
-    setW2LiveUpdatedAt('');
-    setW2LiveError(null);
-    setW2LiveLoading(false);
     setRefreshError(null);
     setStatusMessage('');
     setCandPage(1);
@@ -735,13 +656,6 @@ export const TuesdayWorkspace: React.FC<TuesdayWorkspaceProps> = ({
     setWedRefreshedAt(detail.wed_last_refreshed_at || '');
     setMarketState(null);
     void handleRefreshTuesday();
-
-    return () => {
-      w3LiveReqRef.current.controller?.abort();
-      w3LiveReqRef.current.inFlight = false;
-      w2LiveReqRef.current.controller?.abort();
-      w2LiveReqRef.current.inFlight = false;
-    };
   }, [detail?.id]);
 
   useEffect(() => {
@@ -757,42 +671,16 @@ export const TuesdayWorkspace: React.FC<TuesdayWorkspaceProps> = ({
   }, [detail?.matched_pool, detail?.window3_pool, detail?.window2_frozen, detail?.window3_frozen]);
 
   // Auto-refresh interval during Tuesday or Wednesday trading hours.
-  useEffect(() => {
-    if (refreshIntervalSec <= 0 || !detail) return;
-    if (
-      marketState === 'historical_closed' ||
-      marketState === 'pre_market' ||
-      marketState === 'wed_pre_market' ||
-      marketState === 'wed_closed'
-    ) {
-      return;
-    }
-    const timer = window.setInterval(() => {
-      if (document.hidden) return;
-      void handleRefreshTuesday({ skipIfInFlight: true });
-    }, refreshIntervalSec * 1000);
-    return () => window.clearInterval(timer);
-  }, [refreshIntervalSec, detail?.id, marketState, handleRefreshTuesday]);
-
-  // Window 3 independent live-quote auto-refresh (works on any trading day, even after W2/W3 freeze).
-  useEffect(() => {
-    if (w3RefreshIntervalSec <= 0 || !detail || window3Rows.length === 0) return;
-    const timer = window.setInterval(() => {
-      if (document.hidden) return;
-      void handleRefreshW3LiveQuotes({ skipIfInFlight: true });
-    }, w3RefreshIntervalSec * 1000);
-    return () => window.clearInterval(timer);
-  }, [w3RefreshIntervalSec, detail?.id, window3Rows.length, handleRefreshW3LiveQuotes]);
-
-  // Window 2 independent live-quote auto-refresh (works on any trading day, even after W2/W3 freeze).
-  useEffect(() => {
-    if (w2RefreshIntervalSec <= 0 || !detail || matchedRows.length === 0) return;
-    const timer = window.setInterval(() => {
-      if (document.hidden) return;
-      void handleRefreshW2LiveQuotes({ skipIfInFlight: true });
-    }, w2RefreshIntervalSec * 1000);
-    return () => window.clearInterval(timer);
-  }, [w2RefreshIntervalSec, detail?.id, matchedRows.length, handleRefreshW2LiveQuotes]);
+  const isClosedOrPreMarket =
+    marketState === 'historical_closed' ||
+    marketState === 'pre_market' ||
+    marketState === 'wed_pre_market' ||
+    marketState === 'wed_closed';
+  useAutoRefresh(
+    handleRefreshTuesday,
+    refreshIntervalSec,
+    Boolean(detail) && !isClosedOrPreMarket,
+  );
 
   const handleStartSubmit = (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
