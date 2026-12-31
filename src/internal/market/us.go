@@ -12,6 +12,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/RobertCXC/FaCai/src/internal/series"
 )
 
 var (
@@ -500,22 +502,6 @@ func isInvalidFloat(v float64) bool {
 	return math.IsNaN(v) || math.IsInf(v, 0)
 }
 
-var usRangeBars = map[string]int{
-	"6mo":  135,
-	"1y":   260,
-	"15mo": 330,
-	"18mo": 395,
-	"2y":   520,
-	"5y":   1300,
-}
-
-func usRangeRank(rng string) int {
-	if n, ok := usRangeBars[strings.TrimSpace(rng)]; ok {
-		return n
-	}
-	return 395
-}
-
 // FetchUSDaily fetches auto-adjusted daily US bars via Yahoo v8 chart API (with 30m TTL cache).
 // Longer cached ranges are sliced downward to satisfy shorter range requests without refetching.
 // If Yahoo fails or returns empty bars and HistoryFallback is configured, it invokes the fallback.
@@ -532,7 +518,7 @@ func (c *Client) FetchUSDaily(ctx context.Context, symbol, rng string) ([]Bar, s
 	if rng == "" {
 		rng = DefaultUSDailyRange
 	}
-	reqRank := usRangeRank(rng)
+	reqRank := series.USRangeRank(rng)
 
 	if cached, ok := c.usDailyCache.Get(yfSymbol); ok && len(cached.bars) > 0 && cached.rank >= reqRank {
 		bars := cached.bars

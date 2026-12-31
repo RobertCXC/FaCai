@@ -5,10 +5,11 @@ import (
 	"fmt"
 	"math"
 	"sort"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/RobertCXC/FaCai/src/internal/series"
 )
 
 // Tuesday ("周二见") A-share frozen Monday candidate pool, Tuesday turnover breakout,
@@ -21,7 +22,7 @@ const (
 	TuesdayMaxTopN        = 10000
 	TuesdayDefaultWorkers = 32
 	TuesdayMaxWorkers     = 48
-	TuesdayMinuteSlots    = 241
+	TuesdayMinuteSlots    = series.MinuteSlots
 )
 
 // TuesdayParams configures a "周二见" Monday candidate freeze run.
@@ -144,60 +145,16 @@ func shanghaiLocFixed() *time.Location {
 // TuesdayMinuteSlot maps (hour, minute) in Asia/Shanghai onto the 241-slot intraday
 // cumulative turnover grid [0..240]: 0=09:30, 1..120=09:31..11:30, 121..240=13:01..15:00.
 func TuesdayMinuteSlot(hour, minute int) (int, bool) {
-	if hour < 0 || hour > 23 || minute < 0 || minute > 59 {
-		return 0, false
-	}
-	hm := hour*60 + minute
-	if hm < 9*60+25 {
-		return 0, false
-	}
-	if hm <= 9*60+30 {
-		return 0, true
-	}
-	if hm <= 11*60+30 {
-		return 1 + hm - (9*60 + 31), true
-	}
-	if hm <= 13*60 {
-		return 120, true
-	}
-	if hm <= 15*60 {
-		return 121 + hm - (13*60 + 1), true
-	}
-	return 240, true
+	return series.MinuteSlot(hour, minute)
 }
 
 // TuesdaySlotHHMM formats a canonical minute slot [0..240] into "HH:MM".
 func TuesdaySlotHHMM(slot int) string {
-	if slot <= 0 {
-		return "09:30"
-	}
-	if slot >= 240 {
-		return "15:00"
-	}
-	if slot <= 120 {
-		total := 9*60 + 30 + slot
-		return fmt.Sprintf("%02d:%02d", total/60, total%60)
-	}
-	total := 13*60 + (slot - 120)
-	return fmt.Sprintf("%02d:%02d", total/60, total%60)
+	return series.SlotHHMM(slot)
 }
 
 func parseTuesdayQuoteTime(quoteTime string) (dateCompact string, hour, minute int, ok bool) {
-	s := strings.TrimSpace(quoteTime)
-	if len(s) < 12 {
-		return "", 0, 0, false
-	}
-	for i := 0; i < 12; i++ {
-		if s[i] < '0' || s[i] > '9' {
-			return "", 0, 0, false
-		}
-	}
-	hh, err1 := strconv.Atoi(s[8:10])
-	mm, err2 := strconv.Atoi(s[10:12])
-	if err1 != nil || err2 != nil || hh < 0 || hh > 23 || mm < 0 || mm > 59 {
-		return "", 0, 0, false
-	}
-	return s[:8], hh, mm, true
+	return series.ParseQuoteTime(quoteTime)
 }
 
 type tuesdayWeekEntry struct {

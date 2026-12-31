@@ -3,9 +3,9 @@ package market
 import (
 	"context"
 	"fmt"
-	"sort"
 	"strings"
-	"time"
+
+	"github.com/RobertCXC/FaCai/src/internal/series"
 )
 
 var (
@@ -109,100 +109,11 @@ func (c *Client) GetKline(ctx context.Context, market, symbol, interval string) 
 // ResampleToWeekly aggregates daily bars into W-FRI (Friday-ending) weekly bars,
 // matching chart_patterns.py's resample_to_weekly semantics.
 func ResampleToWeekly(bars []Bar) []Bar {
-	cleaned := cleanAndSortBars(bars)
-	if len(cleaned) == 0 {
-		return []Bar{}
-	}
-
-	type bucket struct {
-		fridayKey string
-		bar       Bar
-	}
-	buckets := make([]bucket, 0, len(cleaned)/5+2)
-	indexByKey := make(map[string]int, len(cleaned)/5+2)
-
-	for _, b := range cleaned {
-		t, err := time.Parse("2006-01-02", b.Date)
-		if err != nil {
-			continue
-		}
-		// pandas resample("W-FRI") uses right-closed, right-labeled bins ending on Friday:
-		// Mon(1)->+4, Tue(2)->+3, Wed(3)->+2, Thu(4)->+1, Fri(5)->+0, Sat(6)->+6, Sun(0)->+5.
-		daysToFriday := (int(time.Friday) - int(t.Weekday()) + 7) % 7
-		fridayKey := t.AddDate(0, 0, daysToFriday).Format("2006-01-02")
-
-		if idx, exists := indexByKey[fridayKey]; exists {
-			cur := &buckets[idx].bar
-			if b.High > cur.High {
-				cur.High = b.High
-			}
-			if b.Low < cur.Low {
-				cur.Low = b.Low
-			}
-			cur.Close = b.Close
-			cur.Volume += b.Volume
-			cur.Amount += b.Amount
-			cur.Date = b.Date
-		} else {
-			indexByKey[fridayKey] = len(buckets)
-			buckets = append(buckets, bucket{
-				fridayKey: fridayKey,
-				bar:       b,
-			})
-		}
-	}
-
-	sort.Slice(buckets, func(i, j int) bool {
-		return buckets[i].fridayKey < buckets[j].fridayKey
-	})
-
-	out := make([]Bar, len(buckets))
-	for i, bk := range buckets {
-		out[i] = bk.bar
-	}
-	return out
-}
-
-func cleanAndSortBars(bars []Bar) []Bar {
-	if len(bars) == 0 {
-		return []Bar{}
-	}
-	byDate := make(map[string]Bar, len(bars))
-	for _, b := range bars {
-		if isInvalidFloat(b.Open) || isInvalidFloat(b.High) || isInvalidFloat(b.Low) ||
-			isInvalidFloat(b.Close) || isInvalidFloat(b.Volume) || isInvalidFloat(b.Amount) {
-			continue
-		}
-		if b.Close <= 0 || b.High < b.Low || b.Volume < 0 {
-			continue
-		}
-		d := strings.TrimSpace(b.Date)
-		if len(d) > 10 {
-			d = d[:10]
-		}
-		if len(d) != 10 {
-			continue
-		}
-		b.Date = d
-		byDate[d] = b
-	}
-	if len(byDate) == 0 {
-		return []Bar{}
-	}
-	dates := make([]string, 0, len(byDate))
-	for d := range byDate {
-		dates = append(dates, d)
-	}
-	sort.Strings(dates)
-	out := make([]Bar, len(dates))
-	for i, d := range dates {
-		out[i] = byDate[d]
-	}
-	return out
+	return series.ResampleWeeklyFRI(bars)
 }
 
 func buildKlineData(market, symbol, interval, source string, bars []Bar) *KlineData {
-	daily := cleanAndSortBars(bars)
+	daily := series.CleanDatedBars(bars)
 	work := daily
 	if interval == "weekly" {
 		work = ResampleToWeekly(daily)

@@ -7,6 +7,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/RobertCXC/FaCai/src/internal/series"
 )
 
 // BatchProgressFunc reports incremental multi-strategy batch screening progress.
@@ -421,25 +423,6 @@ type usStrategyPrep struct {
 	stats      map[string]int
 }
 
-func usRangeRankScreener(rng string) int {
-	switch strings.TrimSpace(rng) {
-	case "6mo":
-		return 135
-	case "1y":
-		return 260
-	case "15mo":
-		return 330
-	case "18mo":
-		return 395
-	case "2y":
-		return 520
-	case "5y":
-		return 1300
-	default:
-		return 395
-	}
-}
-
 // RunUSBatch executes one or more US strategies in a single pass:
 // TradingView snapshots are scanned concurrently per strategy (up to 4 in parallel),
 // yfinance/Yahoo ticker lists ('.' -> '-') are unioned and deduplicated, and
@@ -645,7 +628,7 @@ func RunUSBatch(
 				unionYFTickers = append(unionYFTickers, tk)
 			}
 			prevRng, ok := tickerRange[tk]
-			if !ok || usRangeRankScreener(specRange) > usRangeRankScreener(prevRng) {
+			if !ok || series.USRangeRank(specRange) > series.USRangeRank(prevRng) {
 				tickerRange[tk] = specRange
 			}
 		}
@@ -674,7 +657,7 @@ func RunUSBatch(
 			ranges = append(ranges, rng)
 		}
 		sort.Slice(ranges, func(i, j int) bool {
-			return usRangeRankScreener(ranges[i]) > usRangeRankScreener(ranges[j])
+			return series.USRangeRank(ranges[i]) > series.USRangeRank(ranges[j])
 		})
 		rangeParts := make([]string, len(ranges))
 		for i, rng := range ranges {

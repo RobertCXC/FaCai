@@ -3,6 +3,8 @@ package screener
 import (
 	"context"
 	"errors"
+
+	"github.com/RobertCXC/FaCai/src/internal/series"
 )
 
 // Default parameter constants matching Python schemas and screener defaults.
@@ -34,21 +36,10 @@ const (
 var ErrCancelled = errors.New("screening cancelled")
 
 // Bar represents a single OHLCV trading bar (daily or weekly).
-type Bar struct {
-	Date   string  `json:"date"`
-	Open   float64 `json:"open"`
-	High   float64 `json:"high"`
-	Low    float64 `json:"low"`
-	Close  float64 `json:"close"`
-	Volume float64 `json:"volume"`
-	Amount float64 `json:"amount"`
-}
+type Bar = series.Bar
 
 // WeeklyBar extends Bar with the count of trading sessions aggregated into the week bucket.
-type WeeklyBar struct {
-	Bar
-	BarDays int `json:"bar_days"`
-}
+type WeeklyBar = series.WeeklyBar
 
 // AShareParams mirrors Python AShareRunParams.
 type AShareParams struct {

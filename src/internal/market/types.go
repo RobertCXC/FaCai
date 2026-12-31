@@ -10,6 +10,7 @@ import (
 	_ "time/tzdata"
 
 	"github.com/RobertCXC/FaCai/src/internal/config"
+	"github.com/RobertCXC/FaCai/src/internal/series"
 )
 
 const (
@@ -65,15 +66,7 @@ func mustLoadLocation(name string, fallbackOffset int) *time.Location {
 // For A-share daily bars, Amount is always normalized to yuan (元) across all boards including STAR 688/689.
 // Volume preserves the upstream API unit (Tencent row[5] is shares for 688/689 and hands for other boards;
 // Eastmoney parts[5] is hands) for exact parity with legacy Python golden outputs.
-type Bar struct {
-	Date   string  `json:"date"`
-	Open   float64 `json:"open"`
-	High   float64 `json:"high"`
-	Low    float64 `json:"low"`
-	Close  float64 `json:"close"`
-	Volume float64 `json:"volume"`
-	Amount float64 `json:"amount"`
-}
+type Bar = series.Bar
 
 // AShareSnapshot holds a single A-share market snapshot row from Tencent, Eastmoney, or Sina.
 type AShareSnapshot struct {
