@@ -208,6 +208,94 @@ func (m *TaskManager) GetTask(taskID string) *TaskStatus {
 	return &snap
 }
 
+func (m *TaskManager) appendFormattedLogLocked(e *taskEntry, line string) {
+	if line == "" {
+		return
+	}
+	e.logs = append(e.logs, line)
+	if len(e.logs) > maxTaskLogs*2 {
+		e.logs = append([]string(nil), e.logs[len(e.logs)-maxTaskLogs:]...)
+	}
+}
+
+func (m *TaskManager) appendTimestampedLogLocked(e *taskEntry, logLine string) {
+	if logLine == "" {
+		return
+	}
+	ts := time.Now().In(m.shanghaiLoc).Format("15:04:05")
+	m.appendFormattedLogLocked(e, fmt.Sprintf("[%s] %s", ts, logLine))
+}
+
+func (m *TaskManager) applyProgressLocked(e *taskEntry, stage string, progress float64, done, total, kept int, monotonicDone bool, logLine string) {
+	e.stage = stage
+	if progress > e.progress {
+		e.progress = math.Min(100, progress)
+	}
+	if total > 0 {
+		e.total = total
+	}
+	if done > 0 || total > 0 {
+		if !monotonicDone || done > e.done {
+			e.done = done
+		}
+	}
+	e.kept = kept
+	m.appendTimestampedLogLocked(e, logLine)
+}
+
+func (m *TaskManager) makeEmitter(e *taskEntry, trackSingleStrategy bool) screener.ProgressFunc {
+	return func(stage string, progress float64, done, total, kept int, logLine string) {
+		m.mu.Lock()
+		m.applyProgressLocked(e, stage, progress, done, total, kept, true, logLine)
+		if trackSingleStrategy {
+			e.strategyCounts[e.strategy] = kept
+		}
+		m.mu.Unlock()
+		m.broadcast(e.taskID)
+	}
+}
+
+func (m *TaskManager) makeBatchEmitter(e *taskEntry) screener.BatchProgressFunc {
+	return func(stage string, progress float64, done, total, kept int, logLine string, strategyCounts map[string]int) {
+		m.mu.Lock()
+		m.applyProgressLocked(e, stage, progress, done, total, kept, false, logLine)
+		if strategyCounts != nil {
+			maps.Copy(e.strategyCounts, strategyCounts)
+		}
+		m.mu.Unlock()
+		m.broadcast(e.taskID)
+	}
+}
+
+func (m *TaskManager) finishTaskCompleted(e *taskEntry, kept int, finalCounts map[string]int, runID, batchID *int64, runIDs []int64) {
+	now := time.Now()
+	if runIDs == nil {
+		runIDs = []int64{}
+	}
+	m.mu.Lock()
+	e.status = taskStatusCompleted
+	e.stage = "已完成"
+	e.progress = 100
+	e.kept = kept
+	if finalCounts != nil {
+		e.strategyCounts = finalCounts
+	}
+	if runID != nil {
+		e.runID = runID
+	}
+	if batchID != nil {
+		e.batchID = batchID
+	}
+	e.runIDs = runIDs
+	e.finishedAt = &now
+	if m.activeTaskID == e.taskID {
+		m.activeTaskID = ""
+	}
+	m.pruneFinishedTasksLocked()
+	m.mu.Unlock()
+	m.broadcast(e.taskID)
+}
+
 // CancelTask signals cancellation to a running task and returns its latest status (nil if not found).
 func (m *TaskManager) CancelTask(taskID string) *TaskStatus {
 	m.mu.Lock()
@@ -219,10 +307,7 @@ func (m *TaskManager) CancelTask(taskID string) *TaskStatus {
 	var cancel context.CancelFunc
 	if e.status == taskStatusRunning {
 		cancel = e.cancel
-		e.logs = append(e.logs, "[系统] 已收到取消指令，正在安全停止任务...")
-		if len(e.logs) > maxTaskLogs*2 {
-			e.logs = append([]string(nil), e.logs[len(e.logs)-maxTaskLogs:]...)
-		}
+		m.appendFormattedLogLocked(e, "[系统] 已收到取消指令，正在安全停止任务...")
 	}
 	snap := e.snapshot(time.Now())
 	m.mu.Unlock()
@@ -451,32 +536,7 @@ func (m *TaskManager) StartSingleTask(market string, ashareParams *screener.ASha
 }
 
 func (m *TaskManager) runSingleWorker(ctx context.Context, e *taskEntry, ap screener.AShareParams, up screener.USParams) {
-	emit := func(stage string, progress float64, done, total, kept int, logLine string) {
-		m.mu.Lock()
-		e.stage = stage
-		if progress > e.progress {
-			e.progress = math.Min(100, progress)
-		}
-		if total > 0 {
-			e.total = total
-		}
-		if done > 0 || total > 0 {
-			if done > e.done {
-				e.done = done
-			}
-		}
-		e.kept = kept
-		e.strategyCounts[e.strategy] = kept
-		if logLine != "" {
-			ts := time.Now().In(m.shanghaiLoc).Format("15:04:05")
-			e.logs = append(e.logs, fmt.Sprintf("[%s] %s", ts, logLine))
-			if len(e.logs) > maxTaskLogs*2 {
-				e.logs = append([]string(nil), e.logs[len(e.logs)-maxTaskLogs:]...)
-			}
-		}
-		m.mu.Unlock()
-		m.broadcast(e.taskID)
-	}
+	emit := m.makeEmitter(e, true)
 
 	var (
 		out *screener.RunOutput
@@ -520,24 +580,13 @@ func (m *TaskManager) runSingleWorker(ctx context.Context, e *taskEntry, ap scre
 		}
 	}
 
-	now := time.Now()
-	m.mu.Lock()
-	e.status = taskStatusCompleted
-	e.stage = "已完成"
-	e.progress = 100
-	e.kept = len(out.Results)
-	e.strategyCounts[e.strategy] = len(out.Results)
+	var runIDPtr *int64
+	runIDs := []int64{}
 	if runID > 0 {
-		e.runID = &runID
-		e.runIDs = []int64{runID}
+		runIDPtr = &runID
+		runIDs = []int64{runID}
 	}
-	e.finishedAt = &now
-	if m.activeTaskID == e.taskID {
-		m.activeTaskID = ""
-	}
-	m.pruneFinishedTasksLocked()
-	m.mu.Unlock()
-	m.broadcast(e.taskID)
+	m.finishTaskCompleted(e, len(out.Results), map[string]int{e.strategy: len(out.Results)}, runIDPtr, nil, runIDs)
 }
 
 // StartBatchTask validates and starts a multi-strategy batch screening task with shared fetch & dedup.
@@ -606,32 +655,7 @@ func (m *TaskManager) StartBatchTask(market string, strategies []string, ashareP
 }
 
 func (m *TaskManager) runBatchWorker(ctx context.Context, e *taskEntry, strategies []string, ap screener.AShareParams, up screener.USParams) {
-	emit := func(stage string, progress float64, done, total, kept int, logLine string, strategyCounts map[string]int) {
-		m.mu.Lock()
-		e.stage = stage
-		if progress > e.progress {
-			e.progress = math.Min(100, progress)
-		}
-		if total > 0 {
-			e.total = total
-		}
-		if done > 0 || total > 0 {
-			e.done = done
-		}
-		e.kept = kept
-		if strategyCounts != nil {
-			maps.Copy(e.strategyCounts, strategyCounts)
-		}
-		if logLine != "" {
-			ts := time.Now().In(m.shanghaiLoc).Format("15:04:05")
-			e.logs = append(e.logs, fmt.Sprintf("[%s] %s", ts, logLine))
-			if len(e.logs) > maxTaskLogs*2 {
-				e.logs = append([]string(nil), e.logs[len(e.logs)-maxTaskLogs:]...)
-			}
-		}
-		m.mu.Unlock()
-		m.broadcast(e.taskID)
-	}
+	emit := m.makeBatchEmitter(e)
 
 	var (
 		out *screener.BatchOutput
@@ -706,31 +730,18 @@ func (m *TaskManager) runBatchWorker(ctx context.Context, e *taskEntry, strategi
 		}
 	}
 
-	now := time.Now()
-	m.mu.Lock()
-	e.status = taskStatusCompleted
-	e.stage = "已完成"
-	e.progress = 100
-	e.kept = len(uniqueSyms)
-	e.strategyCounts = finalCounts
+	var (
+		batchIDPtr *int64
+		runIDPtr   *int64
+	)
 	if batchID > 0 {
-		e.batchID = &batchID
+		batchIDPtr = &batchID
 	}
-	if runIDs == nil {
-		runIDs = []int64{}
-	}
-	e.runIDs = runIDs
 	if len(runIDs) > 0 {
 		first := runIDs[0]
-		e.runID = &first
+		runIDPtr = &first
 	}
-	e.finishedAt = &now
-	if m.activeTaskID == e.taskID {
-		m.activeTaskID = ""
-	}
-	m.pruneFinishedTasksLocked()
-	m.mu.Unlock()
-	m.broadcast(e.taskID)
+	m.finishTaskCompleted(e, len(uniqueSyms), finalCounts, runIDPtr, batchIDPtr, runIDs)
 }
 
 // StartWednesdayTask validates parameters and starts a「周三见」background task on the single active slot.
@@ -775,31 +786,7 @@ func (m *TaskManager) StartWednesdayTask(params screener.WednesdayParams) (*Task
 }
 
 func (m *TaskManager) runWednesdayWorker(ctx context.Context, wedProv screener.WednesdayProvider, e *taskEntry, params screener.WednesdayParams) {
-	emit := func(stage string, progress float64, done, total, kept int, logLine string) {
-		m.mu.Lock()
-		e.stage = stage
-		if progress > e.progress {
-			e.progress = math.Min(100, progress)
-		}
-		if total > 0 {
-			e.total = total
-		}
-		if done > 0 || total > 0 {
-			if done > e.done {
-				e.done = done
-			}
-		}
-		e.kept = kept
-		if logLine != "" {
-			ts := time.Now().In(m.shanghaiLoc).Format("15:04:05")
-			e.logs = append(e.logs, fmt.Sprintf("[%s] %s", ts, logLine))
-			if len(e.logs) > maxTaskLogs*2 {
-				e.logs = append([]string(nil), e.logs[len(e.logs)-maxTaskLogs:]...)
-			}
-		}
-		m.mu.Unlock()
-		m.broadcast(e.taskID)
-	}
+	emit := m.makeEmitter(e, false)
 
 	out, err := screener.RunWednesdayScreening(ctx, wedProv, params, emit)
 	if err != nil {
@@ -852,24 +839,13 @@ func (m *TaskManager) runWednesdayWorker(ctx context.Context, wedProv screener.W
 	}
 
 	overlapCount := len(out.OverlapPool)
-	now := time.Now()
-	m.mu.Lock()
-	e.status = taskStatusCompleted
-	e.stage = "已完成"
-	e.progress = 100
-	e.kept = overlapCount
-	e.strategyCounts["wednesday_see"] = overlapCount
+	var wedIDPtr *int64
+	runIDs := []int64{}
 	if wedRunID > 0 {
-		e.runID = &wedRunID
-		e.runIDs = []int64{wedRunID}
+		wedIDPtr = &wedRunID
+		runIDs = []int64{wedRunID}
 	}
-	e.finishedAt = &now
-	if m.activeTaskID == e.taskID {
-		m.activeTaskID = ""
-	}
-	m.pruneFinishedTasksLocked()
-	m.mu.Unlock()
-	m.broadcast(e.taskID)
+	m.finishTaskCompleted(e, overlapCount, map[string]int{"wednesday_see": overlapCount}, wedIDPtr, nil, runIDs)
 }
 
 // StartTuesdayTask validates parameters and starts a「周二见」Monday candidate freeze task.
@@ -914,31 +890,7 @@ func (m *TaskManager) StartTuesdayTask(params screener.TuesdayParams) (*TaskStat
 }
 
 func (m *TaskManager) runTuesdayWorker(ctx context.Context, tueProv screener.TuesdayProvider, e *taskEntry, params screener.TuesdayParams) {
-	emit := func(stage string, progress float64, done, total, kept int, logLine string) {
-		m.mu.Lock()
-		e.stage = stage
-		if progress > e.progress {
-			e.progress = math.Min(100, progress)
-		}
-		if total > 0 {
-			e.total = total
-		}
-		if done > 0 || total > 0 {
-			if done > e.done {
-				e.done = done
-			}
-		}
-		e.kept = kept
-		if logLine != "" {
-			ts := time.Now().In(m.shanghaiLoc).Format("15:04:05")
-			e.logs = append(e.logs, fmt.Sprintf("[%s] %s", ts, logLine))
-			if len(e.logs) > maxTaskLogs*2 {
-				e.logs = append([]string(nil), e.logs[len(e.logs)-maxTaskLogs:]...)
-			}
-		}
-		m.mu.Unlock()
-		m.broadcast(e.taskID)
-	}
+	emit := m.makeEmitter(e, false)
 
 	out, err := screener.RunTuesdayFreeze(ctx, tueProv, params, emit)
 	if err != nil {
@@ -983,24 +935,13 @@ func (m *TaskManager) runTuesdayWorker(ctx context.Context, tueProv screener.Tue
 	}
 
 	candCount := len(out.CandidatePool)
-	now := time.Now()
-	m.mu.Lock()
-	e.status = taskStatusCompleted
-	e.stage = "已完成"
-	e.progress = 100
-	e.kept = candCount
-	e.strategyCounts["tuesday_see"] = candCount
+	var tueIDPtr *int64
+	runIDs := []int64{}
 	if tueRunID > 0 {
-		e.runID = &tueRunID
-		e.runIDs = []int64{tueRunID}
+		tueIDPtr = &tueRunID
+		runIDs = []int64{tueRunID}
 	}
-	e.finishedAt = &now
-	if m.activeTaskID == e.taskID {
-		m.activeTaskID = ""
-	}
-	m.pruneFinishedTasksLocked()
-	m.mu.Unlock()
-	m.broadcast(e.taskID)
+	m.finishTaskCompleted(e, candCount, map[string]int{"tuesday_see": candCount}, tueIDPtr, nil, runIDs)
 }
 
 func (m *TaskManager) finishTaskWithError(e *taskEntry, err error) {

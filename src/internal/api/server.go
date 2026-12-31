@@ -303,8 +303,35 @@ func writeJSON(w http.ResponseWriter, status int, payload any) {
 	_, _ = w.Write(data)
 }
 
+type errorDetailResponse struct {
+	Detail string `json:"detail"`
+}
+
+type deleteRunWithIDResponse struct {
+	Deleted bool  `json:"deleted"`
+	ID      int64 `json:"id"`
+}
+
+type healthResponse struct {
+	Status               string `json:"status"`
+	Mode                 string `json:"mode"`
+	SQLiteVersion        string `json:"sqlite_version"`
+	SchemaVersion        int    `json:"schema_version"`
+	YahooV8Enabled       bool   `json:"yahoo_v8_enabled"`
+	LongbridgeInstalled  bool   `json:"longbridge_installed"`
+	LongbridgeConfigured bool   `json:"longbridge_configured"`
+	TimeShanghai         string `json:"time_shanghai"`
+	TimeNewYork          string `json:"time_newyork"`
+}
+
+type eventsPingPayload struct {
+	Seq  int    `json:"seq"`
+	Mode string `json:"mode"`
+	At   string `json:"at"`
+}
+
 func writeError(w http.ResponseWriter, status int, detail string) {
-	writeJSON(w, status, map[string]string{"detail": detail})
+	writeJSON(w, status, errorDetailResponse{Detail: detail})
 }
 
 func decodeJSONBody(r *http.Request, dst any) error {
@@ -343,16 +370,16 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		lbConfigured = s.lb.Status().Configured
 	}
 	now := time.Now()
-	writeJSON(w, http.StatusOK, map[string]any{
-		"status":                "ok",
-		"mode":                  string(s.opts.Mode),
-		"sqlite_version":        sqliteVer,
-		"schema_version":        schemaVer,
-		"yahoo_v8_enabled":      true,
-		"longbridge_installed":  true,
-		"longbridge_configured": lbConfigured,
-		"time_shanghai":         now.In(s.shanghaiLoc).Format(time.RFC3339),
-		"time_newyork":          now.In(s.newYorkLoc).Format(time.RFC3339),
+	writeJSON(w, http.StatusOK, healthResponse{
+		Status:               "ok",
+		Mode:                 string(s.opts.Mode),
+		SQLiteVersion:        sqliteVer,
+		SchemaVersion:        schemaVer,
+		YahooV8Enabled:       true,
+		LongbridgeInstalled:  true,
+		LongbridgeConfigured: lbConfigured,
+		TimeShanghai:         now.In(s.shanghaiLoc).Format(time.RFC3339),
+		TimeNewYork:          now.In(s.newYorkLoc).Format(time.RFC3339),
 	})
 }
 
@@ -627,10 +654,10 @@ func (s *Server) handleEventsPing(w http.ResponseWriter, r *http.Request) {
 			case <-ticker.C:
 			}
 		}
-		payload, _ := json.Marshal(map[string]any{
-			"seq":  seq,
-			"mode": string(s.opts.Mode),
-			"at":   time.Now().In(s.shanghaiLoc).Format(time.RFC3339Nano),
+		payload, _ := json.Marshal(eventsPingPayload{
+			Seq:  seq,
+			Mode: string(s.opts.Mode),
+			At:   time.Now().In(s.shanghaiLoc).Format(time.RFC3339Nano),
 		})
 		_, _ = fmt.Fprintf(w, "data: %s\n\n", payload)
 		flusher.Flush()

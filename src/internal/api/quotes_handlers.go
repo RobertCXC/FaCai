@@ -26,6 +26,20 @@ type liteLiveQuoteDTO struct {
 	Amount    float64 `json:"amount"`
 }
 
+type liveQuotesResponse struct {
+	Source string                      `json:"source"`
+	Quotes map[string]market.LiveQuote `json:"quotes"`
+}
+
+type liteLiveQuotesResponse struct {
+	Source string                      `json:"source"`
+	Quotes map[string]liteLiveQuoteDTO `json:"quotes"`
+}
+
+type quoteConceptsResponse struct {
+	Concepts map[string][]string `json:"concepts"`
+}
+
 func isTruthyQueryFlag(raw string) bool {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
 	case "1", "true", "yes":
@@ -85,9 +99,9 @@ func (s *Server) handleLiveQuotes(w http.ResponseWriter, r *http.Request) {
 	lite := isTruthyQueryFlag(r.URL.Query().Get("lite"))
 	rawCodes := strings.TrimSpace(r.URL.Query().Get("codes"))
 	if rawCodes == "" {
-		writeJSON(w, http.StatusOK, map[string]any{
-			"source": "后端实时",
-			"quotes": map[string]market.LiveQuote{},
+		writeJSON(w, http.StatusOK, liveQuotesResponse{
+			Source: "后端实时",
+			Quotes: map[string]market.LiveQuote{},
 		})
 		return
 	}
@@ -100,9 +114,9 @@ func (s *Server) handleLiveQuotes(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if len(codes) == 0 {
-		writeJSON(w, http.StatusOK, map[string]any{
-			"source": "后端实时",
-			"quotes": map[string]market.LiveQuote{},
+		writeJSON(w, http.StatusOK, liveQuotesResponse{
+			Source: "后端实时",
+			Quotes: map[string]market.LiveQuote{},
 		})
 		return
 	}
@@ -133,9 +147,9 @@ func (s *Server) handleLiveQuotes(w http.ResponseWriter, r *http.Request) {
 				Amount:    q.Amount,
 			}
 		}
-		writeJSON(w, http.StatusOK, map[string]any{
-			"source": source,
-			"quotes": quoteMap,
+		writeJSON(w, http.StatusOK, liteLiveQuotesResponse{
+			Source: source,
+			Quotes: quoteMap,
 		})
 		return
 	}
@@ -144,9 +158,9 @@ func (s *Server) handleLiveQuotes(w http.ResponseWriter, r *http.Request) {
 	for _, q := range items {
 		quoteMap[q.Code] = q
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"source": source,
-		"quotes": quoteMap,
+	writeJSON(w, http.StatusOK, liveQuotesResponse{
+		Source: source,
+		Quotes: quoteMap,
 	})
 }
 
@@ -155,8 +169,8 @@ func (s *Server) handleLiveQuotes(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleQuoteConcepts(w http.ResponseWriter, r *http.Request) {
 	rawCodes := strings.TrimSpace(r.URL.Query().Get("codes"))
 	if rawCodes == "" {
-		writeJSON(w, http.StatusOK, map[string]any{
-			"concepts": map[string][]string{},
+		writeJSON(w, http.StatusOK, quoteConceptsResponse{
+			Concepts: map[string][]string{},
 		})
 		return
 	}
@@ -175,8 +189,8 @@ func (s *Server) handleQuoteConcepts(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if len(requested) == 0 {
-		writeJSON(w, http.StatusOK, map[string]any{
-			"concepts": map[string][]string{},
+		writeJSON(w, http.StatusOK, quoteConceptsResponse{
+			Concepts: map[string][]string{},
 		})
 		return
 	}
@@ -258,7 +272,7 @@ func (s *Server) handleQuoteConcepts(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	writeJSON(w, http.StatusOK, map[string]any{
-		"concepts": out,
+	writeJSON(w, http.StatusOK, quoteConceptsResponse{
+		Concepts: out,
 	})
 }

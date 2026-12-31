@@ -158,9 +158,9 @@ func (s *Server) handleDeleteTuesdayRun(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusNotFound, "周二见记录不存在")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"deleted": true,
-		"id":      runID,
+	writeJSON(w, http.StatusOK, deleteRunWithIDResponse{
+		Deleted: true,
+		ID:      runID,
 	})
 }
 
