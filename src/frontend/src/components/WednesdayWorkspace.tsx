@@ -1,32 +1,22 @@
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
-import {
-  Calendar,
-  ChevronDown,
-  ChevronUp,
-  Download,
-  FileText,
-  FolderPlus,
-  Layers,
-  LineChart,
-  Lock,
-  Play,
-  RefreshCw,
-  Search,
-  Sparkles,
-  TrendingUp,
-} from 'lucide-react';
-import { api, downloadExportFile } from '../api/client';
+import { Calendar, Lock, Play, RefreshCw, Sparkles, TrendingUp } from 'lucide-react';
+import { api } from '../api/client';
 import { useAutoRefresh } from '../hooks/useAutoRefresh';
 import { useLiveQuotes } from '../hooks/useLiveQuotes';
 import { getPriceChangeTextClass } from '../utils/colorScheme';
 import { formatAmountYuan, formatPct } from '../utils/format';
-import { type LiveQuote } from '../utils/liveQuotes';
+import type { LiveQuote } from '../utils/liveQuotes';
 import {
   StockThemeCell,
   compareStockTaxonomy,
   matchesStockTaxonomy,
 } from './StockThemeCell';
 import { TaskProgressBar } from './TaskProgressBar';
+import { MondayCandidatePoolSection } from './weekly/MondayCandidatePoolSection';
+import {
+  WeeklyPoolTableSection,
+  type WeeklyPoolColumn,
+} from './weekly/WeeklyPoolTableSection';
 import type {
   ColorScheme,
   StockRow,
@@ -52,7 +42,6 @@ interface WednesdayWorkspaceProps {
 
 const DEFAULT_WEDNESDAY_TOP_N = 1500;
 const MAX_WEDNESDAY_TOP_N = 10000;
-const CANDIDATE_PAGE_SIZE = 100;
 
 function parseWednesdayTopN(raw: string): { value: number | null; error: string | null } {
   const trimmed = raw.trim();
@@ -209,18 +198,6 @@ type PoolSortKey =
   | 'wed_vs_mon_ratio'
   | 'mcap_yi';
 
-type CandidateSortKey =
-  | 'taxonomy'
-  | 'mon_amount_rank'
-  | 'mon_close'
-  | 'mon_change_pct'
-  | 'mon_high'
-  | 'prev_high'
-  | 'high_diff_pct'
-  | 'mon_amount'
-  | 'tue_amount'
-  | 'mcap_yi';
-
 interface PoolWindowSectionProps {
   title: string;
   subtitle: string;
@@ -244,10 +221,7 @@ interface PoolWindowSectionProps {
   onRefreshLiveQuotes?: () => void;
   onLiveRefreshIntervalChange?: (sec: 0 | 10 | 30 | 60) => void;
   headerExtra?: React.ReactNode;
-  selectedCodes: Set<string>;
-  onToggleCode: (code: string) => void;
-  onToggleAll: (codes: string[], allSelected: boolean) => void;
-  onBatchAddToTheme?: () => void;
+  onBatchAddToTheme?: (stocks: { symbol: string; name: string }[]) => void;
   onOpenKline: (stock: StockRow, list?: StockRow[], index?: number) => void;
 }
 
@@ -274,35 +248,34 @@ const PoolWindowSection: React.FC<PoolWindowSectionProps> = ({
   onRefreshLiveQuotes,
   onLiveRefreshIntervalChange,
   headerExtra,
-  selectedCodes,
-  onToggleCode,
-  onToggleAll,
   onBatchAddToTheme,
   onOpenKline,
 }) => {
-  const [search, setSearch] = useState('');
-  const [sortKey, setSortKey] = useState<PoolSortKey>(defaultSortKey);
-  const [sortAsc, setSortAsc] = useState(false);
-  const [exportError, setExportError] = useState<string | null>(null);
+  const tagLabel =
+    poolType === 'overlap'
+      ? '周三见并集'
+      : poolType === 'wednesday'
+        ? '周三见窗口三'
+        : '周三见窗口二';
 
-  const filteredAndSorted = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    const filtered = q
-      ? rows.filter(
-          (r) =>
-            r.code.toLowerCase().includes(q) ||
-            r.name.toLowerCase().includes(q) ||
-            r.board.toLowerCase().includes(q) ||
-            matchesStockTaxonomy(r, q),
-        )
-      : rows;
+  const matchesSearch = useCallback((r: WednesdayStockRow, q: string) => {
+    return (
+      r.code.toLowerCase().includes(q) ||
+      r.name.toLowerCase().includes(q) ||
+      r.board.toLowerCase().includes(q) ||
+      matchesStockTaxonomy(r, q)
+    );
+  }, []);
 
-    return [...filtered].sort((a, b) => {
+  const sortComparator = useCallback(
+    (a: WednesdayStockRow, b: WednesdayStockRow, sortKey: PoolSortKey, sortAsc: boolean) => {
       if (sortKey === 'taxonomy') {
         const cmp = compareStockTaxonomy(a, b, sortAsc);
         if (cmp !== 0) return cmp;
-        return (b.wed_vs_mon_ratio ?? b.tue_vs_mon_ratio ?? 0) -
-          (a.wed_vs_mon_ratio ?? a.tue_vs_mon_ratio ?? 0);
+        return (
+          (b.wed_vs_mon_ratio ?? b.tue_vs_mon_ratio ?? 0) -
+          (a.wed_vs_mon_ratio ?? a.tue_vs_mon_ratio ?? 0)
+        );
       }
       const getVal = (r: WednesdayStockRow): number | null => {
         if (
@@ -332,464 +305,287 @@ const PoolWindowSection: React.FC<PoolWindowSectionProps> = ({
       if (vb == null) return -1;
       const diff = va - vb;
       return sortAsc ? diff : -diff;
-    });
-  }, [rows, search, sortKey, sortAsc, liveQuotes, marketState, poolType]);
-
-  const handleSort = (key: PoolSortKey) => {
-    if (sortKey === key) {
-      setSortAsc((p) => !p);
-    } else {
-      setSortKey(key);
-      setSortAsc(key === 'mon_amount_rank' || key === 'taxonomy');
-    }
-  };
-
-  const renderSortButton = (label: string, key: PoolSortKey, alignRight = false) => (
-    <button
-      type="button"
-      aria-description="Sortable"
-      onClick={() => handleSort(key)}
-      className={`inline-flex items-center gap-1 min-h-[24px] hover:text-ink focus-visible:outline-2 focus-visible:outline-brand rounded transition-colors cursor-pointer ${
-        alignRight ? 'justify-end w-full' : ''
-      }`}
-    >
-      <span>{label}</span>
-      {sortKey === key && (
-        <span aria-hidden="true" className="text-brand">
-          {sortAsc ? '↑' : '↓'}
-        </span>
-      )}
-    </button>
+    },
+    [liveQuotes, marketState, poolType],
   );
 
-  const visibleCodes = useMemo(
-    () => filteredAndSorted.map((r) => r.code).filter(Boolean),
-    [filteredAndSorted],
-  );
-  const allSelected =
-    visibleCodes.length > 0 && visibleCodes.every((c) => selectedCodes.has(c));
+  const columns = useMemo<WeeklyPoolColumn<WednesdayStockRow, PoolSortKey>[]>(() => {
+    const baseCols: WeeklyPoolColumn<WednesdayStockRow, PoolSortKey>[] = [
+      {
+        id: 'name',
+        label: '代码 / 名称',
+        thClassName: 'py-2 px-3 font-medium',
+        renderCell: (row) => (
+          <td className="py-2 px-3 whitespace-nowrap">
+            <div className="font-semibold text-ink">{row.name}</div>
+            <div className="text-[11px] text-ink-muted tabular-nums">{row.code}</div>
+          </td>
+        ),
+      },
+      {
+        id: 'board',
+        label: '板块',
+        renderCell: (row) => (
+          <td className="py-2 px-2.5 whitespace-nowrap">
+            <span className="inline-flex px-1.5 py-0.5 rounded bg-canvas border border-hairline text-[11px] text-ink-secondary">
+              {row.board}
+            </span>
+          </td>
+        ),
+      },
+      {
+        id: 'taxonomy',
+        label: '行业 / 主题',
+        sortKey: 'taxonomy',
+        thClassName: 'py-2 px-2.5 font-medium',
+        renderCell: (row) => (
+          <td className="py-2 px-2.5">
+            <StockThemeCell row={row} />
+          </td>
+        ),
+      },
+      {
+        id: 'mon_amount_rank',
+        label: '周一额排',
+        sortKey: 'mon_amount_rank',
+        align: 'right',
+        thClassName: 'py-2 px-2.5 font-medium',
+        renderCell: (row) => {
+          const rankVal = row.mon_amount_rank ?? row.mon_vol_rank;
+          return (
+            <td className="py-2 px-2.5 text-right tabular-nums text-ink-secondary">
+              {rankVal != null ? `#${rankVal}` : '-'}
+            </td>
+          );
+        },
+      },
+      {
+        id: 'live_price',
+        label: '实时价',
+        sortKey: 'live_price',
+        align: 'right',
+        thClassName: 'py-2 px-2.5 font-medium text-brand',
+        renderCell: (row) => {
+          const live = resolveWednesdayLiveQuote(
+            row,
+            liveQuotes[row.code],
+            marketState,
+            poolType,
+          );
+          return (
+            <td className="py-2 px-2.5 text-right tabular-nums font-semibold text-ink bg-brand/5">
+              {live.price != null ? live.price.toFixed(2) : '-'}
+            </td>
+          );
+        },
+      },
+      {
+        id: 'live_change_pct',
+        label: '实时涨跌',
+        sortKey: 'live_change_pct',
+        align: 'right',
+        thClassName: 'py-2 px-2.5 font-medium text-brand',
+        renderCell: (row) => {
+          const live = resolveWednesdayLiveQuote(
+            row,
+            liveQuotes[row.code],
+            marketState,
+            poolType,
+          );
+          return (
+            <td
+              className={`py-2 px-2.5 text-right tabular-nums font-semibold bg-brand/5 ${getPriceChangeTextClass(
+                live.changePct,
+                colorScheme,
+              )}`}
+            >
+              {formatPct(live.changePct)}
+            </td>
+          );
+        },
+      },
+      {
+        id: 'live_amount',
+        label: '实时成交额',
+        sortKey: 'live_amount',
+        align: 'right',
+        thClassName: 'py-2 px-2.5 font-medium text-brand',
+        renderCell: (row) => {
+          const live = resolveWednesdayLiveQuote(
+            row,
+            liveQuotes[row.code],
+            marketState,
+            poolType,
+          );
+          return (
+            <td className="py-2 px-2.5 text-right tabular-nums font-semibold text-ink bg-brand/5">
+              {formatAmountYuan(live.amountYuan)}
+            </td>
+          );
+        },
+      },
+      {
+        id: 'mon_amount',
+        label: '周一额',
+        sortKey: 'mon_amount',
+        align: 'right',
+        thClassName: 'py-2 px-2.5 font-medium',
+        renderCell: (row) => (
+          <td className="py-2 px-2.5 text-right tabular-nums text-ink-secondary">
+            {formatAmountYuan(row.mon_amount)}
+          </td>
+        ),
+      },
+      {
+        id: 'tue_amount',
+        label: '周二额',
+        sortKey: 'tue_amount',
+        align: 'right',
+        thClassName: 'py-2 px-2.5 font-medium',
+        renderCell: (row) => (
+          <td className="py-2 px-2.5 text-right tabular-nums text-ink-secondary">
+            {formatAmountYuan(row.tue_amount)}
+          </td>
+        ),
+      },
+      {
+        id: 'tue_vs_mon_ratio',
+        label: '周二/周一',
+        sortKey: 'tue_vs_mon_ratio',
+        align: 'right',
+        thClassName: 'py-2 px-2.5 font-medium',
+        renderCell: (row) => (
+          <td className="py-2 px-2.5 text-right tabular-nums font-semibold text-brand">
+            {row.tue_vs_mon_ratio != null ? `${row.tue_vs_mon_ratio.toFixed(2)}x` : '-'}
+          </td>
+        ),
+      },
+    ];
 
-  const handleExport = async (format: 'csv' | 'codes') => {
-    setExportError(null);
-    const ext = format === 'csv' ? 'csv' : 'txt';
-    try {
-      await downloadExportFile(
-        api.getWednesdayExportUrl(runId, poolType, format),
-        `wednesday_${poolType}_${weekMonday}.${ext}`,
-        format === 'csv',
+    if (showWednesdayCols) {
+      baseCols.push(
+        {
+          id: 'wed_amount',
+          label: '周三额',
+          sortKey: 'wed_amount',
+          align: 'right',
+          thClassName: 'py-2 px-2.5 font-medium',
+          renderCell: (row) => (
+            <td className="py-2 px-2.5 text-right tabular-nums text-ink-secondary">
+              {formatAmountYuan(row.wed_amount)}
+            </td>
+          ),
+        },
+        {
+          id: 'wed_vs_tue_ratio',
+          label: '周三/周二',
+          sortKey: 'wed_vs_tue_ratio',
+          align: 'right',
+          thClassName: 'py-2 px-2.5 font-medium',
+          renderCell: (row) => {
+            const wedVsTue =
+              row.wed_vs_tue_ratio ??
+              (row.wed_amount != null && row.tue_amount != null && row.tue_amount > 0
+                ? row.wed_amount / row.tue_amount
+                : null);
+            return (
+              <td className="py-2 px-2.5 text-right tabular-nums font-semibold text-brand">
+                {wedVsTue != null ? `${wedVsTue.toFixed(2)}x` : '-'}
+              </td>
+            );
+          },
+        },
+        {
+          id: 'wed_vs_mon_ratio',
+          label: '周三/周一',
+          sortKey: 'wed_vs_mon_ratio',
+          align: 'right',
+          thClassName: 'py-2 px-2.5 font-medium',
+          renderCell: (row) => (
+            <td className="py-2 px-2.5 text-right tabular-nums font-semibold text-ink">
+              {row.wed_vs_mon_ratio != null ? `${row.wed_vs_mon_ratio.toFixed(2)}x` : '-'}
+            </td>
+          ),
+        },
       );
-    } catch (err: unknown) {
-      setExportError(err instanceof Error ? err.message : '导出失败');
     }
-  };
 
-  const tagLabel =
-    poolType === 'overlap' ? '周三见并集' : poolType === 'wednesday' ? '周三见窗口三' : '周三见窗口二';
-
-  return (
-    <section
-      className={`bg-surface rounded-xl p-4 space-y-3 border ${
-        accent ? 'border-brand/35' : 'border-hairline'
-      }`}
-    >
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="space-y-1">
-          <div className="flex items-center gap-2 flex-wrap">
-            <h3 className="text-sm font-semibold text-ink">
-              {title}（{rows.length} 只）
-            </h3>
-            {badge}
-          </div>
-          <p className="text-xs text-ink-muted">
-            {subtitle}
-            {liveUpdatedAt ? ` · ${liveSource || '实时'}行情更新于 ${liveUpdatedAt}` : ''}
-          </p>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          {headerExtra}
-          {!isStatic && onRefreshLiveQuotes && (
-            <div className="inline-flex items-center gap-1.5">
-              <button
-                type="button"
-                disabled={liveLoading || rows.length === 0}
-                onClick={onRefreshLiveQuotes}
-                className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg bg-brand/10 hover:bg-brand/20 border border-brand/30 text-xs font-medium text-brand disabled:opacity-50 transition-colors cursor-pointer"
-              >
-                <RefreshCw className={`w-3.5 h-3.5 ${liveLoading ? 'animate-spin' : ''}`} />
-                {liveLoading ? '行情刷新中...' : '刷新实时行情'}
-              </button>
-              {onLiveRefreshIntervalChange && (
-                <select
-                  value={liveRefreshIntervalSec}
-                  onChange={(e) =>
-                    onLiveRefreshIntervalChange(Number(e.target.value) as 0 | 10 | 30 | 60)
-                  }
-                  aria-label="周三见实时行情自动刷新间隔"
-                  title="周三见实时行情自动刷新间隔"
-                  className="h-8 px-2 rounded-lg border border-control bg-canvas text-xs text-ink focus:outline-none focus:border-brand cursor-pointer"
-                >
-                  <option value={0}>手动</option>
-                  <option value={10}>10s</option>
-                  <option value={30}>30s</option>
-                  <option value={60}>60s</option>
-                </select>
+    if (poolType === 'overlap') {
+      baseCols.push({
+        id: 'window_source',
+        label: '入选窗口',
+        renderCell: (row) => (
+          <td className="py-2 px-2.5 whitespace-nowrap">
+            <div className="inline-flex items-center gap-1">
+              {row.in_tuesday_pool && (
+                <span className="px-1.5 py-0.5 rounded text-[10px] font-medium bg-canvas border border-hairline text-ink-secondary">
+                  周二
+                </span>
+              )}
+              {row.in_wednesday_pool && (
+                <span className="px-1.5 py-0.5 rounded text-[10px] font-medium bg-brand/10 border border-brand/25 text-brand">
+                  周三
+                </span>
               )}
             </div>
-          )}
-          <div className="relative">
-            <Search className="w-3.5 h-3.5 text-ink-muted absolute left-2.5 top-1/2 -translate-y-1/2" />
-            <input
-              type="text"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="搜索代码 / 名称 / 板块 / 主题"
-              className="h-8 pl-8 pr-3 rounded-lg border border-control bg-canvas text-xs text-ink placeholder:text-ink-muted focus:outline-none focus:border-brand w-52"
-            />
-          </div>
+          </td>
+        ),
+      });
+    }
 
-          {!isStatic && onBatchAddToTheme && selectedCodes.size > 0 && (
-            <button
-              type="button"
-              onClick={onBatchAddToTheme}
-              className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg bg-brand hover:bg-brand/90 text-xs font-semibold text-white transition-colors cursor-pointer"
-            >
-              <FolderPlus className="w-3.5 h-3.5" />
-              批量加入主题 ({selectedCodes.size})
-            </button>
-          )}
+    baseCols.push({
+      id: 'mcap_yi',
+      label: '市值(亿)',
+      sortKey: 'mcap_yi',
+      align: 'right',
+      thClassName: 'py-2 px-2.5 font-medium',
+      renderCell: (row) => (
+        <td className="py-2 px-2.5 text-right tabular-nums text-ink-secondary">
+          {row.mcap_yi != null ? row.mcap_yi.toFixed(1) : '-'}
+        </td>
+      ),
+    });
 
-          {!isStatic && (
-            <>
-              <button
-                type="button"
-                onClick={() => void handleExport('csv')}
-                className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg border border-control bg-surface hover:bg-row-hover text-xs font-medium text-ink-secondary hover:text-ink transition-colors cursor-pointer"
-              >
-                <Download className="w-3.5 h-3.5" />
-                导出 CSV
-              </button>
-              <button
-                type="button"
-                onClick={() => void handleExport('codes')}
-                className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg border border-control bg-surface hover:bg-row-hover text-xs font-medium text-ink-secondary hover:text-ink transition-colors cursor-pointer"
-              >
-                <FileText className="w-3.5 h-3.5" />
-                导出代码
-              </button>
-            </>
-          )}
-        </div>
-      </div>
+    return baseCols;
+  }, [liveQuotes, marketState, poolType, colorScheme, showWednesdayCols]);
 
-      {exportError && (
-        <div className="px-3 py-2 rounded-lg bg-crimson/10 border border-crimson/30 text-xs text-crimson">
-          {exportError}
-        </div>
-      )}
-
-      {filteredAndSorted.length === 0 ? (
-        <div className="py-10 text-center text-xs text-ink-muted border border-dashed border-hairline rounded-lg">
-          {rows.length === 0 ? emptyText : '无匹配搜索条件的标的'}
-        </div>
-      ) : (
-        <div
-          tabIndex={0}
-          role="region"
-          aria-label={title}
-          className="overflow-x-auto border border-hairline rounded-lg max-h-[540px]"
-        >
-          <table className="w-full text-xs text-left border-collapse">
-            <thead className="sticky top-0 z-10 bg-canvas">
-              <tr className="border-b border-hairline text-ink-secondary whitespace-nowrap">
-                {onBatchAddToTheme && (
-                  <th scope="col" className="py-2 px-2.5 w-8">
-                    <input
-                      type="checkbox"
-                      checked={allSelected}
-                      onChange={() => onToggleAll(visibleCodes, allSelected)}
-                      aria-label={`全选${title}`}
-                      className="rounded border-control cursor-pointer"
-                    />
-                  </th>
-                )}
-                <th scope="col" className="py-2 px-3 font-medium">代码 / 名称</th>
-                <th scope="col" className="py-2 px-2.5 font-medium">板块</th>
-                <th
-                  scope="col"
-                  aria-sort={
-                    sortKey === 'taxonomy' ? (sortAsc ? 'ascending' : 'descending') : undefined
-                  }
-                  className="py-2 px-2.5 font-medium"
-                >
-                  {renderSortButton('行业 / 主题', 'taxonomy')}
-                </th>
-                <th
-                  scope="col"
-                  aria-sort={
-                    sortKey === 'mon_amount_rank'
-                      ? sortAsc
-                        ? 'ascending'
-                        : 'descending'
-                      : undefined
-                  }
-                  className="py-2 px-2.5 font-medium text-right"
-                >
-                  {renderSortButton('周一额排', 'mon_amount_rank', true)}
-                </th>
-                <th
-                  scope="col"
-                  aria-sort={
-                    sortKey === 'live_price' ? (sortAsc ? 'ascending' : 'descending') : undefined
-                  }
-                  className="py-2 px-2.5 font-medium text-right text-brand"
-                >
-                  {renderSortButton('实时价', 'live_price', true)}
-                </th>
-                <th
-                  scope="col"
-                  aria-sort={
-                    sortKey === 'live_change_pct'
-                      ? sortAsc
-                        ? 'ascending'
-                        : 'descending'
-                      : undefined
-                  }
-                  className="py-2 px-2.5 font-medium text-right text-brand"
-                >
-                  {renderSortButton('实时涨跌', 'live_change_pct', true)}
-                </th>
-                <th
-                  scope="col"
-                  aria-sort={
-                    sortKey === 'live_amount' ? (sortAsc ? 'ascending' : 'descending') : undefined
-                  }
-                  className="py-2 px-2.5 font-medium text-right text-brand"
-                >
-                  {renderSortButton('实时成交额', 'live_amount', true)}
-                </th>
-                <th
-                  scope="col"
-                  aria-sort={
-                    sortKey === 'mon_amount' ? (sortAsc ? 'ascending' : 'descending') : undefined
-                  }
-                  className="py-2 px-2.5 font-medium text-right"
-                >
-                  {renderSortButton('周一额', 'mon_amount', true)}
-                </th>
-                <th
-                  scope="col"
-                  aria-sort={
-                    sortKey === 'tue_amount' ? (sortAsc ? 'ascending' : 'descending') : undefined
-                  }
-                  className="py-2 px-2.5 font-medium text-right"
-                >
-                  {renderSortButton('周二额', 'tue_amount', true)}
-                </th>
-                <th
-                  scope="col"
-                  aria-sort={
-                    sortKey === 'tue_vs_mon_ratio'
-                      ? sortAsc
-                        ? 'ascending'
-                        : 'descending'
-                      : undefined
-                  }
-                  className="py-2 px-2.5 font-medium text-right"
-                >
-                  {renderSortButton('周二/周一', 'tue_vs_mon_ratio', true)}
-                </th>
-                {showWednesdayCols && (
-                  <>
-                    <th
-                      scope="col"
-                      aria-sort={
-                        sortKey === 'wed_amount'
-                          ? sortAsc
-                            ? 'ascending'
-                            : 'descending'
-                          : undefined
-                      }
-                      className="py-2 px-2.5 font-medium text-right"
-                    >
-                      {renderSortButton('周三额', 'wed_amount', true)}
-                    </th>
-                    <th
-                      scope="col"
-                      aria-sort={
-                        sortKey === 'wed_vs_tue_ratio'
-                          ? sortAsc
-                            ? 'ascending'
-                            : 'descending'
-                          : undefined
-                      }
-                      className="py-2 px-2.5 font-medium text-right"
-                    >
-                      {renderSortButton('周三/周二', 'wed_vs_tue_ratio', true)}
-                    </th>
-                    <th
-                      scope="col"
-                      aria-sort={
-                        sortKey === 'wed_vs_mon_ratio'
-                          ? sortAsc
-                            ? 'ascending'
-                            : 'descending'
-                          : undefined
-                      }
-                      className="py-2 px-2.5 font-medium text-right"
-                    >
-                      {renderSortButton('周三/周一', 'wed_vs_mon_ratio', true)}
-                    </th>
-                  </>
-                )}
-                {poolType === 'overlap' && <th scope="col" className="py-2 px-2.5 font-medium">入选窗口</th>}
-                <th
-                  scope="col"
-                  aria-sort={
-                    sortKey === 'mcap_yi' ? (sortAsc ? 'ascending' : 'descending') : undefined
-                  }
-                  className="py-2 px-2.5 font-medium text-right"
-                >
-                  {renderSortButton('市值(亿)', 'mcap_yi', true)}
-                </th>
-                <th scope="col" className="py-2 px-2.5 font-medium text-center">K 线</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-hairline">
-              {filteredAndSorted.map((row, rowIdx) => {
-                const rankVal = row.mon_amount_rank ?? row.mon_vol_rank;
-                const wedVsTue =
-                  row.wed_vs_tue_ratio ??
-                  (row.wed_amount != null && row.tue_amount != null && row.tue_amount > 0
-                    ? row.wed_amount / row.tue_amount
-                    : null);
-                const live = resolveWednesdayLiveQuote(
-                  row,
-                  liveQuotes[row.code],
-                  marketState,
-                  poolType,
-                );
-                return (
-                  <tr
-                    key={row.code}
-                    onClick={() => {
-                      const list = filteredAndSorted.map((x) =>
-                        toStockRowFromWed(x, tagLabel, liveQuotes[x.code]),
-                      );
-                      onOpenKline(list[rowIdx], list, rowIdx);
-                    }}
-                    className="hover:bg-row-hover transition-colors cursor-pointer"
-                  >
-                    {onBatchAddToTheme && (
-                      <td
-                        className="py-2 px-2.5"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                        }}
-                      >
-                        <input
-                          type="checkbox"
-                          checked={selectedCodes.has(row.code)}
-                          onChange={() => onToggleCode(row.code)}
-                          aria-label={`选择 ${row.name}`}
-                          className="rounded border-control cursor-pointer"
-                        />
-                      </td>
-                    )}
-                    <td className="py-2 px-3 whitespace-nowrap">
-                      <div className="font-semibold text-ink">{row.name}</div>
-                      <div className="text-[11px] text-ink-muted tabular-nums">{row.code}</div>
-                    </td>
-                    <td className="py-2 px-2.5 whitespace-nowrap">
-                      <span className="inline-flex px-1.5 py-0.5 rounded bg-canvas border border-hairline text-[11px] text-ink-secondary">
-                        {row.board}
-                      </span>
-                    </td>
-                    <td className="py-2 px-2.5">
-                      <StockThemeCell row={row} />
-                    </td>
-                    <td className="py-2 px-2.5 text-right tabular-nums text-ink-secondary">
-                      {rankVal != null ? `#${rankVal}` : '-'}
-                    </td>
-                    <td className="py-2 px-2.5 text-right tabular-nums font-semibold text-ink bg-brand/5">
-                      {live.price != null ? live.price.toFixed(2) : '-'}
-                    </td>
-                    <td
-                      className={`py-2 px-2.5 text-right tabular-nums font-semibold bg-brand/5 ${getPriceChangeTextClass(
-                        live.changePct,
-                        colorScheme,
-                      )}`}
-                    >
-                      {formatPct(live.changePct)}
-                    </td>
-                    <td className="py-2 px-2.5 text-right tabular-nums font-semibold text-ink bg-brand/5">
-                      {formatAmountYuan(live.amountYuan)}
-                    </td>
-                    <td className="py-2 px-2.5 text-right tabular-nums text-ink-secondary">
-                      {formatAmountYuan(row.mon_amount)}
-                    </td>
-                    <td className="py-2 px-2.5 text-right tabular-nums text-ink-secondary">
-                      {formatAmountYuan(row.tue_amount)}
-                    </td>
-                    <td className="py-2 px-2.5 text-right tabular-nums font-semibold text-brand">
-                      {row.tue_vs_mon_ratio != null ? `${row.tue_vs_mon_ratio.toFixed(2)}x` : '-'}
-                    </td>
-                    {showWednesdayCols && (
-                      <>
-                        <td className="py-2 px-2.5 text-right tabular-nums text-ink-secondary">
-                          {formatAmountYuan(row.wed_amount)}
-                        </td>
-                        <td className="py-2 px-2.5 text-right tabular-nums font-semibold text-brand">
-                          {wedVsTue != null ? `${wedVsTue.toFixed(2)}x` : '-'}
-                        </td>
-                        <td className="py-2 px-2.5 text-right tabular-nums font-semibold text-ink">
-                          {row.wed_vs_mon_ratio != null ? `${row.wed_vs_mon_ratio.toFixed(2)}x` : '-'}
-                        </td>
-                      </>
-                    )}
-                    {poolType === 'overlap' && (
-                      <td className="py-2 px-2.5 whitespace-nowrap">
-                        <div className="inline-flex items-center gap-1">
-                          {row.in_tuesday_pool && (
-                            <span className="px-1.5 py-0.5 rounded text-[10px] font-medium bg-canvas border border-hairline text-ink-secondary">
-                              周二
-                            </span>
-                          )}
-                          {row.in_wednesday_pool && (
-                            <span className="px-1.5 py-0.5 rounded text-[10px] font-medium bg-brand/10 border border-brand/25 text-brand">
-                              周三
-                            </span>
-                          )}
-                        </div>
-                      </td>
-                    )}
-                    <td className="py-2 px-2.5 text-right tabular-nums text-ink-secondary">
-                      {row.mcap_yi != null ? row.mcap_yi.toFixed(1) : '-'}
-                    </td>
-                    <td className="py-2 px-2.5 text-center">
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          const list = filteredAndSorted.map((x) =>
-                            toStockRowFromWed(x, tagLabel, liveQuotes[x.code]),
-                          );
-                          onOpenKline(list[rowIdx], list, rowIdx);
-                        }}
-                        title="查看 K 线"
-                        className="inline-flex items-center justify-center w-7 h-7 rounded-md hover:bg-brand/10 text-ink-muted hover:text-brand transition-colors cursor-pointer"
-                      >
-                        <LineChart className="w-3.5 h-3.5" />
-                      </button>
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
-      )}
-    </section>
+  return (
+    <WeeklyPoolTableSection
+      title={title}
+      subtitle={subtitle}
+      badge={badge}
+      accent={accent}
+      rows={rows}
+      getCode={(r) => r.code}
+      getName={(r) => r.name}
+      matchesSearch={matchesSearch}
+      columns={columns}
+      defaultSortKey={defaultSortKey}
+      sortComparator={sortComparator}
+      getInitialSortAsc={(key) => key === 'mon_amount_rank' || key === 'taxonomy'}
+      regionAriaLabel={title}
+      resetKey={runId}
+      isStatic={isStatic}
+      emptyText={emptyText}
+      exportUrl={(format) => api.getWednesdayExportUrl(runId, poolType, format)}
+      exportFilename={(format) =>
+        `wednesday_${poolType}_${weekMonday}.${format === 'csv' ? 'csv' : 'txt'}`
+      }
+      headerExtra={headerExtra}
+      liveLoading={liveLoading}
+      liveSource={liveSource}
+      liveUpdatedAt={liveUpdatedAt}
+      liveRefreshIntervalSec={liveRefreshIntervalSec}
+      liveRefreshSelectAriaLabel="周三见实时行情自动刷新间隔"
+      onRefreshLiveQuotes={onRefreshLiveQuotes}
+      onLiveRefreshIntervalChange={onLiveRefreshIntervalChange}
+      onAddStocksToTheme={onBatchAddToTheme}
+      actionHeaderLabel="K 线"
+      onRowClick={(_, list, idx) => {
+        const stockList = list.map((x) => toStockRowFromWed(x, tagLabel, liveQuotes[x.code]));
+        onOpenKline(stockList[idx], stockList, idx);
+      }}
+    />
   );
 };
 
@@ -834,20 +630,6 @@ export const WednesdayWorkspace: React.FC<WednesdayWorkspaceProps> = ({
   const [refreshIntervalSec, setRefreshIntervalSec] = useState<0 | 10 | 30 | 60>(0);
   const [liveRefreshIntervalSec, setLiveRefreshIntervalSec] = useState<0 | 10 | 30 | 60>(0);
 
-  // Selections per window
-  const [selectedOverlapCodes, setSelectedOverlapCodes] = useState<Set<string>>(new Set());
-  const [selectedWedCodes, setSelectedWedCodes] = useState<Set<string>>(new Set());
-  const [selectedTueCodes, setSelectedTueCodes] = useState<Set<string>>(new Set());
-  const [selectedCandCodes, setSelectedCandCodes] = useState<Set<string>>(new Set());
-
-  // Window 1 (Frozen Monday candidate pool) UI state
-  const [showCandidatePool, setShowCandidatePool] = useState(true);
-  const [candSearch, setCandSearch] = useState('');
-  const [candSortKey, setCandSortKey] = useState<CandidateSortKey>('mon_amount_rank');
-  const [candSortAsc, setCandSortAsc] = useState(true);
-  const [candPage, setCandPage] = useState(1);
-  const [candExportError, setCandExportError] = useState<string | null>(null);
-
   const refreshReqRef = useRef<{ id: number; inFlight: boolean }>({ id: 0, inFlight: false });
   const liveAutoFetchedRunIdRef = useRef<number | null>(null);
   const tuesdayRowsRef = useRef<WednesdayStockRow[]>(tuesdayRows);
@@ -863,7 +645,6 @@ export const WednesdayWorkspace: React.FC<WednesdayWorkspaceProps> = ({
     () => [...overlapRows, ...wednesdayRows, ...tuesdayRows],
     [overlapRows, wednesdayRows, tuesdayRows],
   );
-  const hasLivePoolRows = liveQuoteItems.length > 0;
   const isRefreshLiveTrading = marketState === 'tue_trading';
 
   const {
@@ -970,9 +751,6 @@ export const WednesdayWorkspace: React.FC<WednesdayWorkspaceProps> = ({
             : undefined,
         );
 
-        // During tue_trading, backend /refresh already queried all candidates (suspended stocks stay empty).
-        // During wed_trading, only tuesday_pool rows outside wednesday_pool lack Wednesday live quotes.
-        // Outside live phases, fetch once for active pools missing quotes.
         if (liveAutoFetchedRunIdRef.current !== cur.id && res.market_state !== 'tue_trading') {
           const wedCodes = new Set(nextWed.map((r) => r.code));
           const missingItems = (
@@ -1039,11 +817,6 @@ export const WednesdayWorkspace: React.FC<WednesdayWorkspaceProps> = ({
     liveAutoFetchedRunIdRef.current = null;
     setRefreshError(null);
     setStatusMessage('');
-    setCandPage(1);
-    setSelectedOverlapCodes(new Set());
-    setSelectedWedCodes(new Set());
-    setSelectedTueCodes(new Set());
-    setSelectedCandCodes(new Set());
 
     if (!detail) {
       tuesdayRowsRef.current = [];
@@ -1117,7 +890,6 @@ export const WednesdayWorkspace: React.FC<WednesdayWorkspaceProps> = ({
     refreshIntervalSec,
     Boolean(detail) && !isStatic && !isClosedOrPreMarket,
   );
-  void hasLivePoolRows;
 
   const handleStartSubmit = (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
@@ -1151,98 +923,6 @@ export const WednesdayWorkspace: React.FC<WednesdayWorkspaceProps> = ({
     setTopNError(parseWednesdayTopN(topNInput).error);
   };
 
-  const toggleCodeIn =
-    (setter: React.Dispatch<React.SetStateAction<Set<string>>>) => (code: string) => {
-      setter((prev) => {
-        const next = new Set(prev);
-        if (next.has(code)) next.delete(code);
-        else next.add(code);
-        return next;
-      });
-    };
-
-  const toggleAllIn =
-    (setter: React.Dispatch<React.SetStateAction<Set<string>>>) =>
-    (codes: string[], allSelected: boolean) => {
-      setter((prev) => {
-        const next = new Set(prev);
-        if (allSelected) {
-          codes.forEach((c) => next.delete(c));
-        } else {
-          codes.forEach((c) => next.add(c));
-        }
-        return next;
-      });
-    };
-
-  const handleBatchAdd = (rows: { code: string; name: string }[], selected: Set<string>) => {
-    if (!onAddStocksToTheme) return;
-    const chosen = rows
-      .filter((r) => selected.has(r.code))
-      .map((r) => ({ symbol: r.code, name: r.name }));
-    if (chosen.length > 0) onAddStocksToTheme(chosen);
-  };
-
-  const filteredCandidates = useMemo(() => {
-    const q = candSearch.trim().toLowerCase();
-    const list = q
-      ? candidateRows.filter(
-          (r) =>
-            r.code.toLowerCase().includes(q) ||
-            r.name.toLowerCase().includes(q) ||
-            r.board.toLowerCase().includes(q) ||
-            matchesStockTaxonomy(r, q),
-        )
-      : candidateRows;
-
-    return [...list].sort((a, b) => {
-      if (candSortKey === 'taxonomy') {
-        const cmp = compareStockTaxonomy(a, b, candSortAsc);
-        if (cmp !== 0) return cmp;
-        return a.mon_amount_rank - b.mon_amount_rank;
-      }
-      const va = a[candSortKey];
-      const vb = b[candSortKey];
-      if (va == null && vb == null) return 0;
-      if (va == null) return 1;
-      if (vb == null) return -1;
-      const diff = Number(va) - Number(vb);
-      return candSortAsc ? diff : -diff;
-    });
-  }, [candidateRows, candSearch, candSortKey, candSortAsc]);
-
-  const totalCandPages = Math.max(1, Math.ceil(filteredCandidates.length / CANDIDATE_PAGE_SIZE));
-  const safeCandPage = Math.min(candPage, totalCandPages);
-  const pagedCandidates = useMemo(() => {
-    const start = (safeCandPage - 1) * CANDIDATE_PAGE_SIZE;
-    return filteredCandidates.slice(start, start + CANDIDATE_PAGE_SIZE);
-  }, [filteredCandidates, safeCandPage]);
-
-  const handleCandSort = (key: CandidateSortKey) => {
-    if (candSortKey === key) {
-      setCandSortAsc((p) => !p);
-    } else {
-      setCandSortKey(key);
-      setCandSortAsc(key === 'mon_amount_rank' || key === 'taxonomy');
-    }
-    setCandPage(1);
-  };
-
-  const handleExportCand = async (format: 'csv' | 'codes') => {
-    if (!detail) return;
-    setCandExportError(null);
-    const ext = format === 'csv' ? 'csv' : 'txt';
-    try {
-      await downloadExportFile(
-        api.getWednesdayExportUrl(detail.id, 'candidate', format),
-        `wednesday_candidate_${detail.week_monday}.${ext}`,
-        format === 'csv',
-      );
-    } catch (err: unknown) {
-      setCandExportError(err instanceof Error ? err.message : '导出失败');
-    }
-  };
-
   const previewTopN = parseWednesdayTopN(topNInput).value ?? DEFAULT_WEDNESDAY_TOP_N;
   const isRunning = activeTask?.status === 'running';
   const isWednesdayTask = activeTask?.strategy === 'wednesday_see';
@@ -1252,13 +932,6 @@ export const WednesdayWorkspace: React.FC<WednesdayWorkspaceProps> = ({
   const stateBadge = detail
     ? marketStateBadge(marketState, detail.tue_date, detail.wed_date, tueAsOf, wedAsOf)
     : null;
-
-  const candCodesVisible = useMemo(
-    () => pagedCandidates.map((r) => r.code).filter(Boolean),
-    [pagedCandidates],
-  );
-  const allCandSelected =
-    candCodesVisible.length > 0 && candCodesVisible.every((c) => selectedCandCodes.has(c));
 
   const refreshToolbar = !isStatic ? (
     <div className="inline-flex items-center gap-1.5">
@@ -1564,14 +1237,7 @@ export const WednesdayWorkspace: React.FC<WednesdayWorkspaceProps> = ({
               onRefreshLiveQuotes={() => void handleRefreshWedLiveQuotes()}
               onLiveRefreshIntervalChange={setLiveRefreshIntervalSec}
               headerExtra={refreshToolbar}
-              selectedCodes={selectedOverlapCodes}
-              onToggleCode={toggleCodeIn(setSelectedOverlapCodes)}
-              onToggleAll={toggleAllIn(setSelectedOverlapCodes)}
-              onBatchAddToTheme={
-                onAddStocksToTheme
-                  ? () => handleBatchAdd(overlapRows, selectedOverlapCodes)
-                  : undefined
-              }
+              onBatchAddToTheme={onAddStocksToTheme}
               onOpenKline={onOpenKline}
             />
 
@@ -1610,14 +1276,7 @@ export const WednesdayWorkspace: React.FC<WednesdayWorkspaceProps> = ({
               liveRefreshIntervalSec={liveRefreshIntervalSec}
               onRefreshLiveQuotes={() => void handleRefreshWedLiveQuotes()}
               onLiveRefreshIntervalChange={setLiveRefreshIntervalSec}
-              selectedCodes={selectedWedCodes}
-              onToggleCode={toggleCodeIn(setSelectedWedCodes)}
-              onToggleAll={toggleAllIn(setSelectedWedCodes)}
-              onBatchAddToTheme={
-                onAddStocksToTheme
-                  ? () => handleBatchAdd(wednesdayRows, selectedWedCodes)
-                  : undefined
-              }
+              onBatchAddToTheme={onAddStocksToTheme}
               onOpenKline={onOpenKline}
             />
 
@@ -1656,379 +1315,28 @@ export const WednesdayWorkspace: React.FC<WednesdayWorkspaceProps> = ({
               liveRefreshIntervalSec={liveRefreshIntervalSec}
               onRefreshLiveQuotes={() => void handleRefreshWedLiveQuotes()}
               onLiveRefreshIntervalChange={setLiveRefreshIntervalSec}
-              selectedCodes={selectedTueCodes}
-              onToggleCode={toggleCodeIn(setSelectedTueCodes)}
-              onToggleAll={toggleAllIn(setSelectedTueCodes)}
-              onBatchAddToTheme={
-                onAddStocksToTheme
-                  ? () => handleBatchAdd(tuesdayRows, selectedTueCodes)
-                  : undefined
-              }
+              onBatchAddToTheme={onAddStocksToTheme}
               onOpenKline={onOpenKline}
             />
 
-            {/* Window 1: Frozen Monday Candidate Pool (Collapsible + Paginated) */}
-            <section className="bg-surface border border-hairline rounded-xl p-4 space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <button
-                  type="button"
-                  onClick={() => setShowCandidatePool((p) => !p)}
-                  className="inline-flex items-center gap-2 text-left cursor-pointer group"
-                >
-                  <span className="inline-flex items-center justify-center w-5 h-5 rounded-md bg-canvas border border-hairline text-ink-secondary">
-                    <Layers className="w-3.5 h-3.5" />
-                  </span>
-                  <span className="text-sm font-semibold text-ink group-hover:text-brand transition-colors">
-                    窗口一 · 周一收盘冻结候选池（{candidateRows.length} 只）
-                  </span>
-                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] bg-canvas border border-hairline text-ink-muted">
-                    <Lock className="w-3 h-3" />
-                    只读冻结池
-                  </span>
-                  {showCandidatePool ? (
-                    <ChevronUp className="w-4 h-4 text-ink-muted" />
-                  ) : (
-                    <ChevronDown className="w-4 h-4 text-ink-muted" />
-                  )}
-                </button>
-
-                {showCandidatePool && candidateRows.length > 0 && (
-                  <div className="flex flex-wrap items-center gap-2">
-                    <div className="relative">
-                      <Search className="w-3.5 h-3.5 text-ink-muted absolute left-2.5 top-1/2 -translate-y-1/2" />
-                      <input
-                        type="text"
-                        value={candSearch}
-                        onChange={(e) => {
-                          setCandSearch(e.target.value);
-                          setCandPage(1);
-                        }}
-                        placeholder="搜索代码 / 名称 / 板块 / 主题"
-                        className="h-8 pl-8 pr-3 rounded-lg border border-control bg-canvas text-xs text-ink placeholder:text-ink-muted focus:outline-none focus:border-brand w-52"
-                      />
-                    </div>
-
-                    {!isStatic && onAddStocksToTheme && selectedCandCodes.size > 0 && (
-                      <button
-                        type="button"
-                        onClick={() => handleBatchAdd(candidateRows, selectedCandCodes)}
-                        className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg bg-brand hover:bg-brand/90 text-xs font-semibold text-white transition-colors cursor-pointer"
-                      >
-                        <FolderPlus className="w-3.5 h-3.5" />
-                        批量加入主题 ({selectedCandCodes.size})
-                      </button>
-                    )}
-
-                    {!isStatic && (
-                      <>
-                        <button
-                          type="button"
-                          onClick={() => void handleExportCand('csv')}
-                          className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg border border-control bg-surface hover:bg-row-hover text-xs font-medium text-ink-secondary hover:text-ink transition-colors cursor-pointer"
-                        >
-                          <Download className="w-3.5 h-3.5" />
-                          导出 CSV
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => void handleExportCand('codes')}
-                          className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg border border-control bg-surface hover:bg-row-hover text-xs font-medium text-ink-secondary hover:text-ink transition-colors cursor-pointer"
-                        >
-                          <FileText className="w-3.5 h-3.5" />
-                          导出代码
-                        </button>
-                      </>
-                    )}
-                  </div>
-                )}
-              </div>
-
-              {candExportError && (
-                <div className="px-3 py-2 rounded-lg bg-crimson/10 border border-crimson/30 text-xs text-crimson">
-                  {candExportError}
-                </div>
-              )}
-
-              {showCandidatePool &&
-                (candidateRows.length === 0 ? (
-                  <div className="py-8 text-center text-xs text-ink-muted border border-dashed border-hairline rounded-lg">
-                    该历史记录为旧版全量归档，未单独保存窗口一候选池快照
-                  </div>
-                ) : filteredCandidates.length === 0 ? (
-                  <div className="py-8 text-center text-xs text-ink-muted border border-dashed border-hairline rounded-lg">
-                    无匹配搜索条件的候选标的
-                  </div>
-                ) : (
-                  <div className="space-y-2">
-                    <div className="overflow-x-auto border border-hairline rounded-lg max-h-[520px]">
-                      <table className="w-full text-xs text-left border-collapse">
-                        <thead className="sticky top-0 z-10 bg-canvas">
-                          <tr className="border-b border-hairline text-ink-secondary whitespace-nowrap">
-                            {onAddStocksToTheme && (
-                              <th className="py-2 px-2.5 w-8">
-                                <input
-                                  type="checkbox"
-                                  checked={allCandSelected}
-                                  onChange={() =>
-                                    toggleAllIn(setSelectedCandCodes)(
-                                      candCodesVisible,
-                                      allCandSelected,
-                                    )
-                                  }
-                                  aria-label="全选当前页窗口一"
-                                  className="rounded border-control cursor-pointer"
-                                />
-                              </th>
-                            )}
-                            <th className="py-2 px-3 font-medium">代码 / 名称</th>
-                            <th className="py-2 px-2.5 font-medium">板块</th>
-                            <th
-                              aria-sort={
-                                candSortKey === 'taxonomy'
-                                  ? candSortAsc
-                                    ? 'ascending'
-                                    : 'descending'
-                                  : 'none'
-                              }
-                              className="py-2 px-2.5 font-medium"
-                            >
-                              <button
-                                type="button"
-                                onClick={() => handleCandSort('taxonomy')}
-                                className="inline-flex items-center gap-1 hover:text-ink cursor-pointer"
-                              >
-                                行业 / 主题
-                                {candSortKey === 'taxonomy' && (
-                                  <span className="text-brand">{candSortAsc ? '↑' : '↓'}</span>
-                                )}
-                              </button>
-                            </th>
-                            <th
-                              aria-sort={
-                                candSortKey === 'mon_amount_rank'
-                                  ? candSortAsc
-                                    ? 'ascending'
-                                    : 'descending'
-                                  : 'none'
-                              }
-                              className="py-2 px-2.5 font-medium text-right"
-                            >
-                              <button
-                                type="button"
-                                onClick={() => handleCandSort('mon_amount_rank')}
-                                className="inline-flex items-center justify-end gap-1 w-full hover:text-ink cursor-pointer"
-                              >
-                                周一额排
-                                {candSortKey === 'mon_amount_rank' && (
-                                  <span className="text-brand">{candSortAsc ? '↑' : '↓'}</span>
-                                )}
-                              </button>
-                            </th>
-                            <th className="py-2 px-2.5 font-medium text-right">
-                              <button
-                                type="button"
-                                onClick={() => handleCandSort('mon_close')}
-                                className="inline-flex items-center justify-end gap-1 w-full hover:text-ink cursor-pointer"
-                              >
-                                周一收盘
-                                {candSortKey === 'mon_close' && (
-                                  <span className="text-brand">{candSortAsc ? '↑' : '↓'}</span>
-                                )}
-                              </button>
-                            </th>
-                            <th className="py-2 px-2.5 font-medium text-right">
-                              <button
-                                type="button"
-                                onClick={() => handleCandSort('mon_change_pct')}
-                                className="inline-flex items-center justify-end gap-1 w-full hover:text-ink cursor-pointer"
-                              >
-                                周一涨跌
-                                {candSortKey === 'mon_change_pct' && (
-                                  <span className="text-brand">{candSortAsc ? '↑' : '↓'}</span>
-                                )}
-                              </button>
-                            </th>
-                            <th className="py-2 px-2.5 font-medium text-right">
-                              <button
-                                type="button"
-                                onClick={() => handleCandSort('mon_high')}
-                                className="inline-flex items-center justify-end gap-1 w-full hover:text-ink cursor-pointer"
-                              >
-                                周一最高
-                                {candSortKey === 'mon_high' && (
-                                  <span className="text-brand">{candSortAsc ? '↑' : '↓'}</span>
-                                )}
-                              </button>
-                            </th>
-                            <th className="py-2 px-2.5 font-medium text-right">
-                              <button
-                                type="button"
-                                onClick={() => handleCandSort('prev_high')}
-                                className="inline-flex items-center justify-end gap-1 w-full hover:text-ink cursor-pointer"
-                              >
-                                前交易日高
-                                {candSortKey === 'prev_high' && (
-                                  <span className="text-brand">{candSortAsc ? '↑' : '↓'}</span>
-                                )}
-                              </button>
-                            </th>
-                            <th className="py-2 px-2.5 font-medium text-right">
-                              <button
-                                type="button"
-                                onClick={() => handleCandSort('mon_amount')}
-                                className="inline-flex items-center justify-end gap-1 w-full hover:text-ink cursor-pointer"
-                              >
-                                周一成交额
-                                {candSortKey === 'mon_amount' && (
-                                  <span className="text-brand">{candSortAsc ? '↑' : '↓'}</span>
-                                )}
-                              </button>
-                            </th>
-                            <th className="py-2 px-2.5 font-medium text-right">
-                              <button
-                                type="button"
-                                onClick={() => handleCandSort('tue_amount')}
-                                className="inline-flex items-center justify-end gap-1 w-full hover:text-ink cursor-pointer"
-                              >
-                                周二成交额
-                                {candSortKey === 'tue_amount' && (
-                                  <span className="text-brand">{candSortAsc ? '↑' : '↓'}</span>
-                                )}
-                              </button>
-                            </th>
-                            <th className="py-2 px-2.5 font-medium text-right">
-                              <button
-                                type="button"
-                                onClick={() => handleCandSort('mcap_yi')}
-                                className="inline-flex items-center justify-end gap-1 w-full hover:text-ink cursor-pointer"
-                              >
-                                市值(亿)
-                                {candSortKey === 'mcap_yi' && (
-                                  <span className="text-brand">{candSortAsc ? '↑' : '↓'}</span>
-                                )}
-                              </button>
-                            </th>
-                            <th className="py-2 px-2.5 font-medium text-center">K 线</th>
-                          </tr>
-                        </thead>
-                        <tbody className="divide-y divide-hairline">
-                          {pagedCandidates.map((row, rowIdx) => (
-                            <tr
-                              key={row.code}
-                              onClick={() => {
-                                const list = pagedCandidates.map(toStockRowFromCandidate);
-                                onOpenKline(list[rowIdx], list, rowIdx);
-                              }}
-                              className="hover:bg-row-hover transition-colors cursor-pointer"
-                            >
-                              {onAddStocksToTheme && (
-                                <td
-                                  className="py-2 px-2.5"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                  }}
-                                >
-                                  <input
-                                    type="checkbox"
-                                    checked={selectedCandCodes.has(row.code)}
-                                    onChange={() => toggleCodeIn(setSelectedCandCodes)(row.code)}
-                                    aria-label={`选择 ${row.name}`}
-                                    className="rounded border-control cursor-pointer"
-                                  />
-                                </td>
-                              )}
-                              <td className="py-2 px-3 whitespace-nowrap">
-                                <div className="font-semibold text-ink">{row.name}</div>
-                                <div className="text-[11px] text-ink-muted tabular-nums">
-                                  {row.code}
-                                </div>
-                              </td>
-                              <td className="py-2 px-2.5 whitespace-nowrap">
-                                <span className="inline-flex px-1.5 py-0.5 rounded bg-canvas border border-hairline text-[11px] text-ink-secondary">
-                                  {row.board}
-                                </span>
-                              </td>
-                              <td className="py-2 px-2.5">
-                                <StockThemeCell row={row} />
-                              </td>
-                              <td className="py-2 px-2.5 text-right tabular-nums text-ink-secondary">
-                                #{row.mon_amount_rank}
-                              </td>
-                              <td className="py-2 px-2.5 text-right tabular-nums font-medium text-ink">
-                                {Number.isFinite(row.mon_close) ? row.mon_close.toFixed(2) : '-'}
-                              </td>
-                              <td
-                                className={`py-2 px-2.5 text-right tabular-nums font-medium ${getPriceChangeTextClass(
-                                  row.mon_change_pct,
-                                  colorScheme,
-                                )}`}
-                              >
-                                {formatPct(row.mon_change_pct)}
-                              </td>
-                              <td className="py-2 px-2.5 text-right tabular-nums text-ink">
-                                {Number.isFinite(row.mon_high) ? row.mon_high.toFixed(2) : '-'}
-                              </td>
-                              <td className="py-2 px-2.5 text-right tabular-nums text-ink-secondary">
-                                {Number.isFinite(row.prev_high) ? row.prev_high.toFixed(2) : '-'}
-                              </td>
-                              <td className="py-2 px-2.5 text-right tabular-nums text-ink-secondary">
-                                {formatAmountYuan(row.mon_amount)}
-                              </td>
-                              <td className="py-2 px-2.5 text-right tabular-nums text-ink-secondary">
-                                {formatAmountYuan(row.tue_amount)}
-                              </td>
-                              <td className="py-2 px-2.5 text-right tabular-nums text-ink-secondary">
-                                {row.mcap_yi != null ? row.mcap_yi.toFixed(1) : '-'}
-                              </td>
-                              <td className="py-2 px-2.5 text-center">
-                                <button
-                                  type="button"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    const list = pagedCandidates.map(toStockRowFromCandidate);
-                                    onOpenKline(list[rowIdx], list, rowIdx);
-                                  }}
-                                  title="查看 K 线"
-                                  className="inline-flex items-center justify-center w-7 h-7 rounded-md hover:bg-brand/10 text-ink-muted hover:text-brand transition-colors cursor-pointer"
-                                >
-                                  <LineChart className="w-3.5 h-3.5" />
-                                </button>
-                              </td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
-
-                    {totalCandPages > 1 && (
-                      <div className="flex items-center justify-between text-xs text-ink-muted pt-1">
-                        <span>
-                          共 {filteredCandidates.length} 只（第 {safeCandPage} / {totalCandPages}{' '}
-                          页）
-                        </span>
-                        <div className="inline-flex items-center gap-1.5">
-                          <button
-                            type="button"
-                            disabled={safeCandPage <= 1}
-                            onClick={() => setCandPage((p) => Math.max(1, p - 1))}
-                            className="h-7 px-2.5 rounded border border-control bg-surface hover:bg-row-hover disabled:opacity-40 cursor-pointer"
-                          >
-                            上一页
-                          </button>
-                          <button
-                            type="button"
-                            disabled={safeCandPage >= totalCandPages}
-                            onClick={() => setCandPage((p) => Math.min(totalCandPages, p + 1))}
-                            className="h-7 px-2.5 rounded border border-control bg-surface hover:bg-row-hover disabled:opacity-40 cursor-pointer"
-                          >
-                            下一页
-                          </button>
-                        </div>
-                      </div>
-                    )}
-                  </div>
-                ))}
-            </section>
+            {/* Window 1: Frozen Monday Candidate Pool */}
+            <MondayCandidatePoolSection
+              mode="wednesday"
+              runId={detail.id}
+              rows={candidateRows}
+              colorScheme={colorScheme}
+              isStatic={isStatic}
+              emptyText="该历史记录为旧版全量归档，未单独保存窗口一候选池快照"
+              exportUrl={(format) => api.getWednesdayExportUrl(detail.id, 'candidate', format)}
+              exportFilename={(format) =>
+                `wednesday_candidate_${detail.week_monday}.${format === 'csv' ? 'csv' : 'txt'}`
+              }
+              onAddStocksToTheme={onAddStocksToTheme}
+              onRowClick={(_, list, idx) => {
+                const stockList = list.map(toStockRowFromCandidate);
+                onOpenKline(stockList[idx], stockList, idx);
+              }}
+            />
           </>
         )}
       </div>
