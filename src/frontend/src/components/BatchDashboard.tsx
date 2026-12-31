@@ -1,27 +1,14 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import {
-  BarChart3,
-  CandlestickChart,
-  Download,
-  FileText,
-  FolderPlus,
-  Layers,
-  Plus,
-  Search,
-  Send,
-  Sparkles,
-  Timer,
-} from 'lucide-react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { BarChart3, Layers, Sparkles, Timer } from 'lucide-react';
 import { api, downloadExportFile } from '../api/client';
-import { useTableSelection } from '../hooks/useTableSelection';
-import { PATTERN_BADGE_CLASSES } from '../styles/tokens';
-import { getMoveDirectionColors } from '../utils/colorScheme';
 import { downloadBatchCodes, downloadBatchCsv } from '../utils/staticExport';
-import { getStockCode } from '../utils/stockCode';
-import { AppearanceBadge } from './AppearanceBadge';
 import { OverviewCollapsible } from './common/OverviewCollapsible';
-import { SortableTh } from './common/SortableTh';
-import { StockThemeCell, compareStockTaxonomy, matchesStockTaxonomy } from './StockThemeCell';
+import { FunnelAndCharts } from './FunnelAndCharts';
+import { ResultsTable } from './ResultsTable';
+import {
+  ScreenerStockTable,
+  type ScreenerSortKey,
+} from './screener/ScreenerStockTable';
 import {
   FALLBACK_STRATEGIES,
   getStrategyName,
@@ -33,8 +20,6 @@ import {
   type StockRow,
   type StrategyInfo,
 } from '../types/screener';
-import { FunnelAndCharts } from './FunnelAndCharts';
-import { ResultsTable } from './ResultsTable';
 
 interface BatchDashboardProps {
   batch: BatchDetail;
@@ -50,19 +35,6 @@ interface BatchDashboardProps {
   onAddStocksToTheme?: (stocks: { symbol: string; name: string }[]) => void;
 }
 
-type ResonanceSortKey =
-  | 'taxonomy'
-  | 'match_count'
-  | 'days_30d'
-  | 'close'
-  | 'change_pct'
-  | 'rs_score'
-  | 'relative_volume_10d'
-  | 'dist_sma10_pct'
-  | 'market_cap';
-
-type AppearanceFilter = 'ALL' | 'FIRST' | '2' | '3' | '5';
-
 export const BatchDashboard: React.FC<BatchDashboardProps> = ({
   batch,
   strategies = FALLBACK_STRATEGIES,
@@ -76,33 +48,16 @@ export const BatchDashboard: React.FC<BatchDashboardProps> = ({
   onOpenLongbridgeSyncForBatch,
   onAddStocksToTheme,
 }) => {
-  const [search, setSearch] = useState('');
   const [minHits, setMinHits] = useState<number>(1);
-  const [appearanceFilter, setAppearanceFilter] = useState<AppearanceFilter>('ALL');
   const [filterStrategy, setFilterStrategy] = useState<string>('ALL');
-  const [selectedBoard, setSelectedBoard] = useState<string>('ALL');
-  const [sortKey, setSortKey] = useState<ResonanceSortKey>('match_count');
-  const [sortAsc, setSortAsc] = useState(false);
-  const [exportError, setExportError] = useState<string | null>(null);
   const [overviewOpen, setOverviewOpen] = useState(false);
 
-  const handleExport = async (format: 'csv' | 'codes') => {
-    setExportError(null);
-    const suffix = minHits > 1 ? `_min${minHits}` : '';
-    const ext = format === 'csv' ? 'csv' : 'txt';
-    try {
-      await downloadExportFile(
-        api.getBatchExportUrl(batch.id, format, minHits),
-        `${batch.market}_resonance_batch${batch.id}${suffix}.${ext}`,
-        format === 'csv',
-      );
-    } catch (err: unknown) {
-      setExportError(err instanceof Error ? err.message : '导出失败');
-    }
-  };
+  useEffect(() => {
+    setMinHits(1);
+    setFilterStrategy('ALL');
+  }, [batch.id]);
 
   const isAshare = batch.market === 'ashare';
-  const { upText: upColor, downText: downColor } = getMoveDirectionColors(colorScheme);
 
   const activeChildRun = useMemo(() => {
     if (activeTab === 'resonance') return null;
@@ -113,15 +68,6 @@ export const BatchDashboard: React.FC<BatchDashboardProps> = ({
     () => batch.resonance_results.some((r) => typeof r.rs_score === 'number'),
     [batch.resonance_results],
   );
-
-  const boards = useMemo(() => {
-    const set = new Set<string>();
-    for (const r of batch.resonance_results) {
-      const b = isAshare ? r.board : r.exchange;
-      if (b) set.add(String(b));
-    }
-    return Array.from(set);
-  }, [batch.resonance_results, isAshare]);
 
   const hitThresholdCounts = useMemo(() => {
     const maxK = Math.max(2, batch.strategies.length);
@@ -150,56 +96,24 @@ export const BatchDashboard: React.FC<BatchDashboardProps> = ({
     return items;
   }, [batch.resonance_results, batch.strategies.length]);
 
-  const filteredRows = useMemo(() => {
-    const kw = search.trim().toLowerCase();
-    const list = batch.resonance_results.filter((row) => {
+  const customFilter = useCallback(
+    (row: ResonanceStockRow) => {
       if (row.match_count < minHits) return false;
-      if (appearanceFilter !== 'ALL') {
-        const days = row.appearance_30d?.days_30d ?? 0;
-        if (appearanceFilter === 'FIRST' && days !== 1) return false;
-        if (appearanceFilter === '2' && days < 2) return false;
-        if (appearanceFilter === '3' && days < 3) return false;
-        if (appearanceFilter === '5' && days < 5) return false;
-      }
       if (filterStrategy !== 'ALL' && !row.matched_strategies.includes(filterStrategy)) {
         return false;
       }
-      const boardVal = String((isAshare ? row.board : row.exchange) || '');
-      if (selectedBoard !== 'ALL' && boardVal !== selectedBoard) return false;
-      if (kw) {
-        const code = getStockCode(row).toLowerCase();
-        const name = String(row.name || '').toLowerCase();
-        if (!code.includes(kw) && !name.includes(kw) && !matchesStockTaxonomy(row, kw)) return false;
-      }
       return true;
-    });
+    },
+    [minHits, filterStrategy],
+  );
 
-    const getVal = (row: ResonanceStockRow, key: ResonanceSortKey): number => {
-      if (key === 'market_cap') {
-        const v = isAshare ? row.market_cap_yi : row.market_cap_b;
-        return typeof v === 'number' ? v : -1e9;
-      }
-      if (key === 'match_count') {
-        return row.match_count;
-      }
-      if (key === 'days_30d') {
-        return row.appearance_30d?.days_30d ?? -1;
-      }
-      const v = row[key];
-      return typeof v === 'number' ? v : -1e9;
-    };
-
-    return [...list].sort((a, b) => {
+  const tieBreaker = useCallback(
+    (a: ResonanceStockRow, b: ResonanceStockRow, sortKey: ScreenerSortKey) => {
       if (sortKey === 'taxonomy') {
-        const cmp = compareStockTaxonomy(a, b, sortAsc);
-        if (cmp !== 0) return cmp;
         const hitDiff = b.match_count - a.match_count;
         if (hitDiff !== 0) return hitDiff;
         return Number(b.rs_score ?? -1e9) - Number(a.rs_score ?? -1e9);
       }
-      const diff = getVal(a, sortKey) - getVal(b, sortKey);
-      if (diff !== 0) return sortAsc ? diff : -diff;
-      // Tie-breaker: higher days_30d/streak then higher match_count then higher RS then higher rel_vol
       const daysDiff = (b.appearance_30d?.days_30d ?? 0) - (a.appearance_30d?.days_30d ?? 0);
       if (sortKey === 'days_30d') {
         const streakDiff = (b.appearance_30d?.streak_days ?? 0) - (a.appearance_30d?.streak_days ?? 0);
@@ -208,62 +122,25 @@ export const BatchDashboard: React.FC<BatchDashboardProps> = ({
       const hitDiff = b.match_count - a.match_count;
       if (hitDiff !== 0) return hitDiff;
       if (daysDiff !== 0) return daysDiff;
-      const rsDiff = (Number(b.rs_score ?? -1e9) - Number(a.rs_score ?? -1e9));
+      const rsDiff = Number(b.rs_score ?? -1e9) - Number(a.rs_score ?? -1e9);
       if (rsDiff !== 0) return rsDiff;
       return Number(b.relative_volume_10d ?? -1e9) - Number(a.relative_volume_10d ?? -1e9);
-    });
-  }, [
-    batch.resonance_results,
-    minHits,
-    appearanceFilter,
-    filterStrategy,
-    selectedBoard,
-    search,
-    sortKey,
-    sortAsc,
-    isAshare,
-  ]);
+    },
+    [],
+  );
 
-  const {
-    selectedCodes,
-    allSelected: allFilteredSelected,
-    toggleOne: toggleSelectCode,
-    toggleAll: toggleSelectAllFiltered,
-    clear: clearSelection,
-  } = useTableSelection(filteredRows, getStockCode);
-
-  useEffect(() => {
-    clearSelection();
-    setMinHits(1);
-    setAppearanceFilter('ALL');
-    setFilterStrategy('ALL');
-    setSelectedBoard('ALL');
-    setSearch('');
-    setSortKey('match_count');
-    setSortAsc(false);
-  }, [batch.id, clearSelection]);
-
-  const handleBatchAddSelected = () => {
-    const chosen = batch.resonance_results
-      .filter((r) => selectedCodes.has(getStockCode(r)))
-      .map((r) => ({
-        symbol: getStockCode(r),
-        name: String(r.name || ''),
-      }))
-      .filter((item) => item.symbol);
-    if (chosen.length > 0 && onAddStocksToTheme) {
-      onAddStocksToTheme(chosen);
-    }
-  };
-
-  const toggleSort = (key: ResonanceSortKey) => {
-    if (sortKey === key) {
-      setSortAsc((v) => !v);
-    } else {
-      setSortKey(key);
-      setSortAsc(key === 'taxonomy');
-    }
-  };
+  const handleExportDynamic = useCallback(
+    async (format: 'csv' | 'codes') => {
+      const suffix = minHits > 1 ? `_min${minHits}` : '';
+      const ext = format === 'csv' ? 'csv' : 'txt';
+      await downloadExportFile(
+        api.getBatchExportUrl(batch.id, format, minHits),
+        `${batch.market}_resonance_batch${batch.id}${suffix}.${ext}`,
+        format === 'csv',
+      );
+    },
+    [batch.id, batch.market, minHits],
+  );
 
   const maxStrategyResultCount = Math.max(
     1,
@@ -347,7 +224,7 @@ export const BatchDashboard: React.FC<BatchDashboardProps> = ({
       {/* Tab Body */}
       {activeTab === 'resonance' ? (
         <div className="space-y-3.5">
-          {/* Collapsible Resonance Overview (default collapsed so results table sits up top) */}
+          {/* Collapsible Resonance Overview */}
           <OverviewCollapsible
             title="共振汇总概览"
             open={overviewOpen}
@@ -430,147 +307,66 @@ export const BatchDashboard: React.FC<BatchDashboardProps> = ({
           </OverviewCollapsible>
 
           {/* Resonance Summary Table */}
-          <section className="rounded-xl bg-surface shadow-card overflow-hidden">
-            {/* Toolbar */}
-            <div className="px-4 py-3.5 border-b border-hairline space-y-2.5">
-              <div className="flex flex-wrap items-center justify-between gap-2.5">
-                <div className="flex flex-wrap items-center gap-2">
-                  <div className="relative">
-                    <Search className="w-3.5 h-3.5 text-ink-muted absolute left-2.5 top-1/2 -translate-y-1/2" />
-                    <input
-                      type="text"
-                      placeholder="搜索代码、名称或行业主题..."
-                      value={search}
-                      onChange={(e) => setSearch(e.target.value)}
-                      className="h-8 pl-8 pr-3 w-52 rounded-lg bg-surface border border-control text-xs text-ink placeholder:text-ink-muted focus:border-brand focus:outline-none"
-                    />
-                  </div>
-
-                  {boards.length > 0 && (
-                    <select
-                      value={selectedBoard}
-                      onChange={(e) => setSelectedBoard(e.target.value)}
-                      className="h-8 rounded-lg bg-surface border border-control px-2.5 text-xs text-ink focus:border-brand focus:outline-none cursor-pointer"
-                    >
-                      <option value="ALL">全部{isAshare ? '板块' : '交易所'}</option>
-                      {boards.map((b) => (
-                        <option key={b} value={b}>
-                          {b}
-                        </option>
-                      ))}
-                    </select>
-                  )}
-
-                  <select
-                    value={appearanceFilter}
-                    onChange={(e) => setAppearanceFilter(e.target.value as AppearanceFilter)}
-                    title="按近 30 天去重上榜天数筛选"
-                    aria-label="按近30天上榜天数筛选"
-                    className="h-8 rounded-lg bg-surface border border-control px-2.5 text-xs text-ink focus:border-brand focus:outline-none cursor-pointer"
-                  >
-                    <option value="ALL">30日频次：不限</option>
-                    <option value="2">复现 &ge; 2 天</option>
-                    <option value="3">常驻 &ge; 3 天</option>
-                    <option value="5">高频 &ge; 5 天</option>
-                    <option value="FIRST">仅首次上榜</option>
-                  </select>
-
-                  {/* Hit Count Threshold Filter Pills */}
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    {hitThresholdCounts.map((item) => {
-                      const active = minHits === item.min;
-                      const isResonanceBtn = item.min >= 2;
-                      return (
-                        <button
-                          key={item.min}
-                          type="button"
-                          onClick={() => setMinHits(item.min)}
-                          className={`px-3 py-1 rounded-full text-[11px] font-medium transition-all cursor-pointer ${
-                            active
-                              ? isResonanceBtn
-                                ? 'bg-emerald text-white font-semibold'
-                                : 'bg-ink text-white font-semibold'
-                              : isResonanceBtn
-                                ? 'bg-emerald-bg text-emerald hover:opacity-90'
-                                : 'bg-subtle text-ink-secondary hover:text-ink'
-                          }`}
-                        >
-                          {item.label}{' '}
-                          <span className="font-mono tabular-nums">({item.count})</span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-
-                {/* Right Actions */}
-                <div className="flex flex-wrap items-center gap-2">
-                  {!staticMode && selectedCodes.size > 0 && onAddStocksToTheme && (
+          <ScreenerStockTable
+            resetKey={batch.id}
+            rows={batch.resonance_results}
+            market={batch.market}
+            colorScheme={colorScheme}
+            strategies={strategies}
+            staticMode={staticMode}
+            defaultSortKey="match_count"
+            showMatchColumn
+            showRsScore={hasAnyRs}
+            multiPatternTags
+            customFilter={customFilter}
+            tieBreaker={tieBreaker}
+            exportCsvLabel="导出汇总 CSV"
+            emptyText={
+              minHits >= 2
+                ? '本批次暂无同时命中多个策略的共振标的，可点击「全部去重」查看全部结果'
+                : '没有符合当前过滤条件的标的'
+            }
+            onExportDynamic={handleExportDynamic}
+            onExportStaticCsv={() => downloadBatchCsv(batch, minHits)}
+            onExportStaticCodes={() => downloadBatchCodes(batch, minHits)}
+            onOpenLongbridgeSync={
+              onOpenLongbridgeSyncForBatch
+                ? () => onOpenLongbridgeSyncForBatch(minHits)
+                : undefined
+            }
+            onSelectStock={onSelectStock}
+            onInspectAppearance={
+              onInspectAppearance ? (stock) => onInspectAppearance(stock, batch.created_at) : undefined
+            }
+            onAddStocksToTheme={onAddStocksToTheme}
+            filterPills={
+              <div className="flex flex-wrap items-center gap-1.5">
+                {hitThresholdCounts.map((item) => {
+                  const active = minHits === item.min;
+                  const isResonanceBtn = item.min >= 2;
+                  return (
                     <button
+                      key={item.min}
                       type="button"
-                      onClick={handleBatchAddSelected}
-                      className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg text-xs font-semibold bg-brand hover:bg-brand-hover text-white transition-colors cursor-pointer"
+                      onClick={() => setMinHits(item.min)}
+                      className={`px-3 py-1 rounded-full text-[11px] font-medium transition-all cursor-pointer ${
+                        active
+                          ? isResonanceBtn
+                            ? 'bg-emerald text-white font-semibold'
+                            : 'bg-ink text-white font-semibold'
+                          : isResonanceBtn
+                            ? 'bg-emerald-bg text-emerald hover:opacity-90'
+                            : 'bg-subtle text-ink-secondary hover:text-ink'
+                      }`}
                     >
-                      <FolderPlus className="w-3.5 h-3.5" />
-                      批量加入主题 ({selectedCodes.size})
+                      {item.label}{' '}
+                      <span className="font-mono tabular-nums">({item.count})</span>
                     </button>
-                  )}
-
-                  {staticMode ? (
-                    <>
-                      <button
-                        type="button"
-                        onClick={() => downloadBatchCsv(batch, minHits)}
-                        className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg text-xs font-medium bg-surface hover:bg-row-hover text-ink-secondary hover:text-ink border border-control transition-colors cursor-pointer"
-                      >
-                        <Download className="w-3.5 h-3.5" />
-                        导出汇总 CSV
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => downloadBatchCodes(batch, minHits)}
-                        className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg text-xs font-medium bg-surface hover:bg-row-hover text-ink-secondary hover:text-ink border border-control transition-colors cursor-pointer"
-                      >
-                        <FileText className="w-3.5 h-3.5" />
-                        导出代码
-                      </button>
-                    </>
-                  ) : (
-                    <>
-                      <button
-                        type="button"
-                        onClick={() => void handleExport('csv')}
-                        className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg text-xs font-medium bg-surface hover:bg-row-hover text-ink-secondary hover:text-ink border border-control transition-colors cursor-pointer"
-                      >
-                        <Download className="w-3.5 h-3.5" />
-                        导出汇总 CSV
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => void handleExport('codes')}
-                        className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg text-xs font-medium bg-surface hover:bg-row-hover text-ink-secondary hover:text-ink border border-control transition-colors cursor-pointer"
-                      >
-                        <FileText className="w-3.5 h-3.5" />
-                        导出代码
-                      </button>
-
-                      {batch.market === 'us' && onOpenLongbridgeSyncForBatch && (
-                        <button
-                          type="button"
-                          onClick={() => onOpenLongbridgeSyncForBatch(minHits)}
-                          className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg text-xs font-semibold bg-brand-tint hover:bg-brand hover:text-white text-brand transition-colors cursor-pointer"
-                        >
-                          <Send className="w-3.5 h-3.5" />
-                          同步到长桥自选
-                        </button>
-                      )}
-                    </>
-                  )}
-                </div>
+                  );
+                })}
               </div>
-
-              {/* Filter by Specific Strategy */}
+            }
+            toolbarSubRow={
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex flex-wrap items-center gap-1.5">
                   <span className="text-[11px] text-ink-muted mr-1">包含策略：</span>
@@ -611,288 +407,8 @@ export const BatchDashboard: React.FC<BatchDashboardProps> = ({
                   </span>
                 )}
               </div>
-              {exportError && (
-                <div className="rounded-lg bg-crimson-bg px-3 py-1.5 text-xs text-crimson">
-                  {exportError}
-                </div>
-              )}
-            </div>
-
-            {/* Table */}
-            <div className="overflow-x-auto max-h-[65vh]">
-              <table className="w-full text-left border-collapse">
-                <thead className="sticky top-0 z-10 bg-[#F9FAFB]">
-                  <tr className="border-b border-hairline text-[11px] font-semibold text-ink-secondary whitespace-nowrap">
-                    {!staticMode && (
-                      <th className="py-3 px-3.5 w-8">
-                        <input
-                          type="checkbox"
-                          checked={allFilteredSelected}
-                          onChange={toggleSelectAllFiltered}
-                          title="全选当前列表"
-                          aria-label="全选当前列表"
-                          className="rounded border-control accent-brand cursor-pointer"
-                        />
-                      </th>
-                    )}
-                    <th className="py-3 px-3.5">#</th>
-                    <th className="py-3 px-3.5">代码 / 名称</th>
-                    <SortableTh
-                      label="命中策略"
-                      sortKey="match_count"
-                      currentKey={sortKey}
-                      asc={sortAsc}
-                      onSort={toggleSort}
-                    />
-                    <SortableTh
-                      label="30日出现"
-                      sortKey="days_30d"
-                      currentKey={sortKey}
-                      asc={sortAsc}
-                      onSort={toggleSort}
-                      align="right"
-                      title="近 30 天内出现在选股结果中的去重交易日数（越高频通常越可靠）"
-                    />
-                    <th className="py-3 px-3.5">{isAshare ? '板块' : '交易所'}</th>
-                    <SortableTh
-                      label="行业 / 主题"
-                      sortKey="taxonomy"
-                      currentKey={sortKey}
-                      asc={sortAsc}
-                      onSort={toggleSort}
-                      title="按行业与主题中文拼音排序（无行业/主题排在最后）"
-                    />
-                    <SortableTh
-                      label="收盘价"
-                      sortKey="close"
-                      currentKey={sortKey}
-                      asc={sortAsc}
-                      onSort={toggleSort}
-                      align="right"
-                    />
-                    <SortableTh
-                      label="涨跌幅"
-                      sortKey="change_pct"
-                      currentKey={sortKey}
-                      asc={sortAsc}
-                      onSort={toggleSort}
-                      align="right"
-                    />
-                    {hasAnyRs && (
-                      <SortableTh
-                        label="RS评分"
-                        sortKey="rs_score"
-                        currentKey={sortKey}
-                        asc={sortAsc}
-                        onSort={toggleSort}
-                        align="right"
-                      />
-                    )}
-                    <SortableTh
-                      label="10日量比"
-                      sortKey="relative_volume_10d"
-                      currentKey={sortKey}
-                      asc={sortAsc}
-                      onSort={toggleSort}
-                      align="right"
-                    />
-                    <SortableTh
-                      label="偏离MA10"
-                      sortKey="dist_sma10_pct"
-                      currentKey={sortKey}
-                      asc={sortAsc}
-                      onSort={toggleSort}
-                      align="right"
-                    />
-                    <SortableTh
-                      label={`市值(${isAshare ? '亿' : 'B'})`}
-                      sortKey="market_cap"
-                      currentKey={sortKey}
-                      asc={sortAsc}
-                      onSort={toggleSort}
-                      align="right"
-                    />
-                    <th className="py-3 px-3.5">形态标签</th>
-                    <th className="py-3 px-3.5 text-center">操作</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-[#F1F3F5] text-xs bg-surface">
-                  {filteredRows.length === 0 ? (
-                    <tr>
-                      <td colSpan={15} className="py-12 text-center text-ink-muted">
-                        {minHits >= 2
-                          ? '本批次暂无同时命中多个策略的共振标的，可点击「全部去重」查看全部结果'
-                          : '没有符合当前过滤条件的标的'}
-                      </td>
-                    </tr>
-                  ) : (
-                    filteredRows.map((row, idx) => {
-                      const code = String(row.code || row.symbol || '');
-                      const chg = Number(row.change_pct ?? 0);
-                      const chgClass = chg > 0 ? upColor : chg < 0 ? downColor : 'text-ink-secondary';
-                      const mcap = isAshare ? row.market_cap_yi : row.market_cap_b;
-                      const checked = selectedCodes.has(code);
-                      const isResonant = row.match_count >= 2;
-                      const tags =
-                        row.pattern_tags && row.pattern_tags.length > 0
-                          ? row.pattern_tags
-                          : row.pattern_tag
-                            ? [row.pattern_tag]
-                            : [];
-
-                      return (
-                        <tr
-                          key={`${code}-${idx}`}
-                          onClick={() => onSelectStock(row, filteredRows, idx)}
-                          className={`cursor-pointer transition-colors ${
-                            checked ? 'bg-brand-tint/50 hover:bg-brand-tint/70' : 'hover:bg-row-hover'
-                          }`}
-                        >
-                          {!staticMode && (
-                            <td className="py-3 px-3.5" onClick={(e) => e.stopPropagation()}>
-                              <input
-                                type="checkbox"
-                                checked={checked}
-                                onChange={() => toggleSelectCode(code)}
-                                aria-label={`选择 ${code} ${row.name}`}
-                                className="rounded border-control accent-brand cursor-pointer"
-                              />
-                            </td>
-                          )}
-                          <td className="py-3 px-3.5 font-mono tabular-nums text-ink-muted">
-                            {idx + 1}
-                          </td>
-                          <td className="py-3 px-3.5">
-                            <div className="font-mono font-semibold text-ink leading-tight">
-                              {code}
-                            </div>
-                            <div className="text-[11px] text-ink-secondary truncate max-w-[140px] leading-tight mt-0.5">
-                              {row.name}
-                            </div>
-                          </td>
-                          <td className="py-3 px-3.5">
-                            <div className="flex flex-wrap items-center gap-1">
-                              <span
-                                className={`inline-flex items-center px-1.5 py-0.5 rounded-md text-[10px] font-mono font-semibold tabular-nums ${
-                                  isResonant
-                                    ? 'bg-emerald-bg text-emerald'
-                                    : 'bg-subtle text-ink-secondary'
-                                }`}
-                              >
-                                {row.match_count}/{row.total_strategies}
-                              </span>
-                              {row.matched_strategies.map((sid) => (
-                                <span
-                                  key={sid}
-                                  className="inline-flex items-center px-1.5 py-0.5 rounded-md text-[10px] font-medium bg-subtle text-ink"
-                                >
-                                  {getStrategyShortName(sid, strategies)}
-                                </span>
-                              ))}
-                            </div>
-                          </td>
-                          <td className="py-3 px-3.5 text-right">
-                            <AppearanceBadge
-                              stats={row.appearance_30d}
-                              onClick={
-                                onInspectAppearance
-                                  ? () => onInspectAppearance(row, batch.created_at)
-                                  : undefined
-                              }
-                            />
-                          </td>
-                          <td className="py-3 px-3.5 text-ink-secondary whitespace-nowrap">
-                            {String((isAshare ? row.board : row.exchange) || '—')}
-                          </td>
-                          <td className="py-3 px-3.5">
-                            <StockThemeCell row={row} />
-                          </td>
-                          <td className="py-3 px-3.5 text-right font-mono font-semibold tabular-nums text-ink">
-                            {typeof row.close === 'number' ? row.close.toFixed(2) : '—'}
-                          </td>
-                          <td
-                            className={`py-3 px-3.5 text-right font-mono font-medium tabular-nums ${chgClass}`}
-                          >
-                            {chg > 0 ? `+${chg.toFixed(2)}%` : `${chg.toFixed(2)}%`}
-                          </td>
-                          {hasAnyRs && (
-                            <td className="py-3 px-3.5 text-right font-mono font-medium tabular-nums text-ink">
-                              {typeof row.rs_score === 'number' ? row.rs_score.toFixed(1) : '—'}
-                            </td>
-                          )}
-                          <td className="py-3 px-3.5 text-right font-mono tabular-nums text-ink">
-                            {typeof row.relative_volume_10d === 'number'
-                              ? row.relative_volume_10d.toFixed(2)
-                              : '—'}
-                          </td>
-                          <td className="py-3 px-3.5 text-right font-mono tabular-nums text-ink-secondary">
-                            {typeof row.dist_sma10_pct === 'number'
-                              ? `${row.dist_sma10_pct > 0 ? '+' : ''}${row.dist_sma10_pct.toFixed(2)}%`
-                              : '—'}
-                          </td>
-                          <td className="py-3 px-3.5 text-right font-mono tabular-nums text-ink-secondary">
-                            {typeof mcap === 'number' ? mcap.toFixed(1) : '—'}
-                          </td>
-                          <td className="py-3 px-3.5">
-                            <div className="flex flex-wrap gap-1">
-                              {tags.length > 0 ? (
-                                tags.map((tag) => {
-                                  const badgeClass =
-                                    PATTERN_BADGE_CLASSES[tag] || 'bg-subtle text-ink-secondary';
-                                  return (
-                                    <span
-                                      key={tag}
-                                      className={`inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-medium whitespace-nowrap ${badgeClass}`}
-                                    >
-                                      {tag}
-                                    </span>
-                                  );
-                                })
-                              ) : (
-                                <span className="text-ink-muted">—</span>
-                              )}
-                            </div>
-                          </td>
-                          <td className="py-3 px-3.5 text-center whitespace-nowrap">
-                            <div className="inline-flex items-center gap-1.5">
-                              {!staticMode && onAddStocksToTheme && (
-                                <button
-                                  type="button"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    onAddStocksToTheme([
-                                      { symbol: code, name: String(row.name || code) },
-                                    ]);
-                                  }}
-                                  className="inline-flex items-center gap-0.5 px-2.5 py-1 rounded-lg bg-surface hover:bg-brand-tint text-[11px] font-medium text-ink-secondary hover:text-brand border border-control hover:border-brand-border transition-colors cursor-pointer"
-                                  title="加入细分主题"
-                                >
-                                  <Plus className="w-3 h-3" />
-                                  主题
-                                </button>
-                              )}
-                              <button
-                                type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  onSelectStock(row, filteredRows, idx);
-                                }}
-                                className="p-1.5 rounded-lg bg-surface hover:bg-brand-tint text-ink-secondary hover:text-brand border border-control hover:border-brand-border transition-colors cursor-pointer"
-                                title="查看交互式 K 线与多均线"
-                                aria-label={`查看 ${code} K线`}
-                              >
-                                <CandlestickChart className="w-3.5 h-3.5" />
-                              </button>
-                            </div>
-                          </td>
-                        </tr>
-                      );
-                    })
-                  )}
-                </tbody>
-              </table>
-            </div>
-          </section>
+            }
+          />
         </div>
       ) : activeChildRun ? (
         <div className="space-y-3.5">
