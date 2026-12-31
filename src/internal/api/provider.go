@@ -10,23 +10,30 @@ import (
 	"github.com/RobertCXC/FaCai/src/internal/screener"
 )
 
-// marketProvider adapts *market.Client to screener.MarketProvider while keeping
+// marketProvider adapts market.MarketService to screener.MarketProvider while keeping
 // internal/screener completely decoupled from internal/market.
 type marketProvider struct {
-	client *market.Client
+	client market.MarketService
 }
 
-// NewMarketProvider adapts *market.Client to screener.MarketProvider so cmd/server
-// and other entrypoints can reuse the same adapter without coupling screener to market.
-func NewMarketProvider(client *market.Client) screener.MarketProvider {
+func ensureMarketService(svc market.MarketService) market.MarketService {
+	if svc == nil {
+		return market.NewClient(market.ClientOptions{})
+	}
+	if c, ok := svc.(*market.Client); ok && c == nil {
+		return market.NewClient(market.ClientOptions{})
+	}
+	return svc
+}
+
+// NewMarketProvider adapts market.MarketService (including *market.Client) to screener.MarketProvider
+// so cmd/server and other entrypoints can reuse the same adapter without coupling screener to market.
+func NewMarketProvider(client market.MarketService) screener.MarketProvider {
 	return newMarketProvider(client)
 }
 
-func newMarketProvider(client *market.Client) screener.MarketProvider {
-	if client == nil {
-		client = market.NewClient(market.ClientOptions{})
-	}
-	return &marketProvider{client: client}
+func newMarketProvider(client market.MarketService) screener.MarketProvider {
+	return &marketProvider{client: ensureMarketService(client)}
 }
 
 func (p *marketProvider) FetchAShareSnapshots(ctx context.Context, minAvgAmountYi float64, useProxy bool) ([]screener.AShareCandidate, string, error) {
@@ -192,14 +199,11 @@ func scaleFloatPtr(v *float64, factor float64) *float64 {
 }
 
 type wednesdayProvider struct {
-	client *market.Client
+	client market.MarketService
 }
 
-func newWednesdayProvider(client *market.Client) screener.WednesdayProvider {
-	if client == nil {
-		client = market.NewClient(market.ClientOptions{})
-	}
-	return &wednesdayProvider{client: client}
+func newWednesdayProvider(client market.MarketService) screener.WednesdayProvider {
+	return &wednesdayProvider{client: ensureMarketService(client)}
 }
 
 func (p *wednesdayProvider) FetchIndexDaily(ctx context.Context, code string, limit int, useProxy bool) ([]screener.Bar, error) {
@@ -238,12 +242,9 @@ type tuesdayProvider struct {
 	*wednesdayProvider
 }
 
-func newTuesdayProvider(client *market.Client) screener.TuesdayProvider {
-	if client == nil {
-		client = market.NewClient(market.ClientOptions{})
-	}
+func newTuesdayProvider(client market.MarketService) screener.TuesdayProvider {
 	return &tuesdayProvider{
-		wednesdayProvider: &wednesdayProvider{client: client},
+		wednesdayProvider: &wednesdayProvider{client: ensureMarketService(client)},
 	}
 }
 

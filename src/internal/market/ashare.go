@@ -142,6 +142,64 @@ func isStarBoard(code6 string) bool {
 	return strings.HasPrefix(code6, "688") || strings.HasPrefix(code6, "689")
 }
 
+type tencentSnapshotSource struct {
+	client *Client
+	label  string
+}
+
+func (s tencentSnapshotSource) Name() string { return s.label }
+func (s tencentSnapshotSource) fetchSnapshots(ctx context.Context, q ashareSnapshotQuery) ([]AShareSnapshot, error) {
+	return s.client.fetchTencentSnapshotsWithOpts(ctx, q.MinDayAmountYuan, q.MaxRawCount, q.IncludeBSE, q.UseProxy)
+}
+
+type eastmoneySnapshotSource struct {
+	client *Client
+	label  string
+}
+
+func (s eastmoneySnapshotSource) Name() string { return s.label }
+func (s eastmoneySnapshotSource) fetchSnapshots(ctx context.Context, q ashareSnapshotQuery) ([]AShareSnapshot, error) {
+	return s.client.fetchEastmoneySnapshotsWithOpts(ctx, q.Strategy, q.EnableEarlyStop, q.ForceTurnover, q.MaxRawCount, q.IncludeBSE, q.UseProxy)
+}
+
+type sinaSnapshotSource struct {
+	client *Client
+	label  string
+}
+
+func (s sinaSnapshotSource) Name() string { return s.label }
+func (s sinaSnapshotSource) fetchSnapshots(ctx context.Context, q ashareSnapshotQuery) ([]AShareSnapshot, error) {
+	return s.client.fetchSinaSnapshotsWithOpts(ctx, q.MinDayAmountYuan, q.MaxRawCount, q.UseProxy)
+}
+
+type tencentDailySource struct{ client *Client }
+
+func (s tencentDailySource) Name() string { return "tx" }
+func (s tencentDailySource) fetchDaily(ctx context.Context, txSymbol, _ string, limit int, useProxy bool) ([]Bar, error) {
+	return s.client.fetchAShareDailyTencent(ctx, txSymbol, limit, useProxy)
+}
+
+type eastmoneyDailySource struct{ client *Client }
+
+func (s eastmoneyDailySource) Name() string { return "em" }
+func (s eastmoneyDailySource) fetchDaily(ctx context.Context, _, emSecID string, limit int, useProxy bool) ([]Bar, error) {
+	return s.client.fetchAShareDailyEastmoney(ctx, emSecID, limit, useProxy)
+}
+
+func (c *Client) runSnapshotFallback(ctx context.Context, q ashareSnapshotQuery, sources []AShareSnapshotSource) ([]AShareSnapshot, string, []error, error) {
+	named := make([]namedSource[[]AShareSnapshot], len(sources))
+	for i, src := range sources {
+		s := src
+		named[i] = namedSource[[]AShareSnapshot]{
+			label: s.Name(),
+			fn: func(ctx context.Context) ([]AShareSnapshot, error) {
+				return s.fetchSnapshots(ctx, q)
+			},
+		}
+	}
+	return fetchWithFallback(ctx, named, func(r []AShareSnapshot) bool { return len(r) > 0 })
+}
+
 // FetchAShareSnapshots fetches A-share market snapshots using the fallback chain:
 // Tencent rank (with optional turnover early-stop) -> Eastmoney clist -> Sina HQ list.
 func (c *Client) FetchAShareSnapshots(ctx context.Context, opts AShareSnapshotOptions) ([]AShareSnapshot, string, error) {
@@ -152,27 +210,17 @@ func (c *Client) FetchAShareSnapshots(ctx context.Context, opts AShareSnapshotOp
 	if opts.EarlyStopMinAmountYi > 0 {
 		minDayAmountYuan = opts.EarlyStopMinAmountYi * 1e8
 	}
-
-	rows, src, errs, ctxErr := fetchWithFallback(ctx, []namedSource[[]AShareSnapshot]{
-		{
-			label: "腾讯财经",
-			fn: func(ctx context.Context) ([]AShareSnapshot, error) {
-				return c.fetchTencentSnapshotsWithOpts(ctx, minDayAmountYuan, 0, false, opts.UseProxy)
-			},
-		},
-		{
-			label: "东方财富(备用)",
-			fn: func(ctx context.Context) ([]AShareSnapshot, error) {
-				return c.fetchEastmoneySnapshotsWithOpts(ctx, opts.Strategy, opts.EarlyStopMinAmountYi > 0, false, 0, false, opts.UseProxy)
-			},
-		},
-		{
-			label: "新浪财经(备用)",
-			fn: func(ctx context.Context) ([]AShareSnapshot, error) {
-				return c.fetchSinaSnapshotsWithOpts(ctx, minDayAmountYuan, 0, opts.UseProxy)
-			},
-		},
-	}, func(r []AShareSnapshot) bool { return len(r) > 0 })
+	q := ashareSnapshotQuery{
+		Strategy:         opts.Strategy,
+		MinDayAmountYuan: minDayAmountYuan,
+		EnableEarlyStop:  opts.EarlyStopMinAmountYi > 0,
+		UseProxy:         opts.UseProxy,
+	}
+	rows, src, errs, ctxErr := c.runSnapshotFallback(ctx, q, []AShareSnapshotSource{
+		tencentSnapshotSource{client: c, label: "腾讯财经"},
+		eastmoneySnapshotSource{client: c, label: "东方财富(备用)"},
+		sinaSnapshotSource{client: c, label: "新浪财经(备用)"},
+	})
 	if ctxErr != nil {
 		return nil, "", ctxErr
 	}
@@ -191,27 +239,17 @@ func (c *Client) FetchAShareTopTurnover(ctx context.Context, topN int, useProxy 
 	if topN <= 0 {
 		topN = 2500
 	}
-
-	rows, src, errs, ctxErr := fetchWithFallback(ctx, []namedSource[[]AShareSnapshot]{
-		{
-			label: "腾讯财经(成交额榜)",
-			fn: func(ctx context.Context) ([]AShareSnapshot, error) {
-				return c.fetchTencentSnapshotsWithOpts(ctx, 0, topN, true, useProxy)
-			},
-		},
-		{
-			label: "东方财富(成交额榜)",
-			fn: func(ctx context.Context) ([]AShareSnapshot, error) {
-				return c.fetchEastmoneySnapshotsWithOpts(ctx, "", false, true, topN, true, useProxy)
-			},
-		},
-		{
-			label: "新浪财经(成交额榜)",
-			fn: func(ctx context.Context) ([]AShareSnapshot, error) {
-				return c.fetchSinaSnapshotsWithOpts(ctx, 0, topN, useProxy)
-			},
-		},
-	}, func(r []AShareSnapshot) bool { return len(r) > 0 })
+	q := ashareSnapshotQuery{
+		ForceTurnover: true,
+		MaxRawCount:   topN,
+		IncludeBSE:    true,
+		UseProxy:      useProxy,
+	}
+	rows, src, errs, ctxErr := c.runSnapshotFallback(ctx, q, []AShareSnapshotSource{
+		tencentSnapshotSource{client: c, label: "腾讯财经(成交额榜)"},
+		eastmoneySnapshotSource{client: c, label: "东方财富(成交额榜)"},
+		sinaSnapshotSource{client: c, label: "新浪财经(成交额榜)"},
+	})
 	if ctxErr != nil {
 		return nil, "", ctxErr
 	}
@@ -823,28 +861,25 @@ func (c *Client) fetchAShareDailyBySymbol(ctx context.Context, txSymbol, emSecID
 		bars   []Bar
 		source string
 	}
-	res, _, errs, ctxErr := fetchWithFallback(ctx, []namedSource[dailyResult]{
-		{
-			label: "tx",
+	dailySources := []DailyBarSource{
+		tencentDailySource{client: c},
+		eastmoneyDailySource{client: c},
+	}
+	named := make([]namedSource[dailyResult], len(dailySources))
+	for i, ds := range dailySources {
+		s := ds
+		named[i] = namedSource[dailyResult]{
+			label: s.Name(),
 			fn: func(ctx context.Context) (dailyResult, error) {
-				b, err := c.fetchAShareDailyTencent(ctx, txSymbol, limit, useProxy)
+				b, err := s.fetchDaily(ctx, txSymbol, emSecID, limit, useProxy)
 				if err != nil {
 					return dailyResult{}, err
 				}
-				return dailyResult{bars: b, source: "tx"}, nil
+				return dailyResult{bars: b, source: s.Name()}, nil
 			},
-		},
-		{
-			label: "em",
-			fn: func(ctx context.Context) (dailyResult, error) {
-				b, err := c.fetchAShareDailyEastmoney(ctx, emSecID, limit, useProxy)
-				if err != nil {
-					return dailyResult{}, err
-				}
-				return dailyResult{bars: b, source: "em"}, nil
-			},
-		},
-	}, func(r dailyResult) bool { return len(r.bars) > 0 })
+		}
+	}
+	res, _, errs, ctxErr := fetchWithFallback(ctx, named, func(r dailyResult) bool { return len(r.bars) > 0 })
 	if ctxErr != nil {
 		return nil, "", ctxErr
 	}

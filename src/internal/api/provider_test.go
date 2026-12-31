@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/RobertCXC/FaCai/src/internal/market"
+	"github.com/RobertCXC/FaCai/src/internal/screener"
 )
 
 func TestMarketProviderAShareEarlyStopRelaxed(t *testing.T) {
@@ -113,5 +114,67 @@ func TestMarketProviderUSBlacklistAndQueryTranslation(t *testing.T) {
 	}
 	if len(ranges) != 1 || ranges[0][1] != 300 {
 		t.Fatalf("expected vcp scan limit 300, got %v", ranges)
+	}
+}
+
+type stubMarketService struct {
+	market.MarketService
+	liveQuotes []market.LiveQuote
+	kline      *market.KlineData
+}
+
+func (s *stubMarketService) FetchLiveQuotesWithOptions(_ context.Context, _ []string, _ market.LiveQuoteOptions) ([]market.LiveQuote, error) {
+	return s.liveQuotes, nil
+}
+
+func (s *stubMarketService) GetKline(_ context.Context, _, _, _ string) (*market.KlineData, error) {
+	return s.kline, nil
+}
+
+func TestHandlerAcceptsMockMarketServiceInterface(t *testing.T) {
+	lc := 100.0
+	stub := &stubMarketService{
+		liveQuotes: []market.LiveQuote{{Code: "600519", Price: 1500, ChangePct: 1.2, Amount: 1e9, Source: "mock"}},
+		kline: &market.KlineData{
+			Market:      market.MarketAShare,
+			Symbol:      "600519",
+			Interval:    "daily",
+			Source:      "mock",
+			Candles:     []market.CandlePoint{},
+			MA:          map[string][]market.MaPoint{},
+			LatestClose: &lc,
+		},
+	}
+	h := NewHandler(Options{MarketService: stub})
+
+	req := httptest.NewRequest(http.MethodGet, "/api/quotes/live?codes=600519&lite=1", nil)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for live quotes, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var liveResp struct {
+		Source string                      `json:"source"`
+		Quotes map[string]liteLiveQuoteDTO `json:"quotes"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &liveResp); err != nil {
+		t.Fatal(err)
+	}
+	if liveResp.Source != "mock" || liveResp.Quotes["600519"].Price != 1500 {
+		t.Fatalf("unexpected liveResp: %+v", liveResp)
+	}
+
+	req2 := httptest.NewRequest(http.MethodGet, "/api/kline/ashare/600519?interval=daily", nil)
+	rec2 := httptest.NewRecorder()
+	h.ServeHTTP(rec2, req2)
+	if rec2.Code != http.StatusOK {
+		t.Fatalf("expected 200 for kline, got %d", rec2.Code)
+	}
+	var kResp market.KlineData
+	if err := json.Unmarshal(rec2.Body.Bytes(), &kResp); err != nil {
+		t.Fatal(err)
+	}
+	if kResp.StopLoss7Pct == nil || *kResp.StopLoss7Pct != screener.CalcStopLoss7Pct(100) {
+		t.Fatalf("expected stop_loss_7pct populated via screener, got %+v", kResp.StopLoss7Pct)
 	}
 }

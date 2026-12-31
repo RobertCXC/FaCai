@@ -34,6 +34,7 @@ type Options struct {
 	RootCtx        context.Context
 	DB             *db.DB
 	Market         *market.Client
+	MarketService  market.MarketService
 	Longbridge     *longbridge.Client
 	TaskManager    *TaskManager
 	Token          string
@@ -45,7 +46,7 @@ type Options struct {
 
 type Server struct {
 	opts           Options
-	market         *market.Client
+	market         market.MarketService
 	lb             *longbridge.Client
 	tasks          *TaskManager
 	allowedOrigins map[string]bool
@@ -82,9 +83,13 @@ func NewHandler(opts Options) http.Handler {
 		ny = time.UTC
 	}
 
-	mkt := opts.Market
+	var mkt market.MarketService = opts.MarketService
 	if mkt == nil {
-		mkt = market.NewClient(market.ClientOptions{})
+		if opts.Market != nil {
+			mkt = opts.Market
+		} else {
+			mkt = market.NewClient(market.ClientOptions{})
+		}
 	}
 	tm := opts.TaskManager
 	if tm == nil {
@@ -140,9 +145,8 @@ func NewHandler(opts Options) http.Handler {
 			api.Delete("/runs/{run_id}", s.handleDeleteRun)
 			api.Get("/runs/{run_id}/export", s.handleExportRun)
 
-			// Market data
-			api.Get("/kline/{market}/{symbol}", s.handleGetKline)
-			api.Get("/stocks/lookup", s.handleLookupStock)
+			// Market quotes, K-line, lookup & concepts
+			s.mountQuoteRoutes(api)
 
 			// P1 routes: batches, 30-trading-day appearances, themes & import
 			s.mountP1Routes(api)
@@ -597,52 +601,6 @@ func (s *Server) handleExportRun(w http.ResponseWriter, r *http.Request) {
 	}
 	filename := fmt.Sprintf("%s_%s_run%d.csv", detail.Market, detail.Strategy, runID)
 	writeDownload(w, "text/csv; charset=utf-8", filename, csvBytes)
-}
-
-func (s *Server) handleGetKline(w http.ResponseWriter, r *http.Request) {
-	mkt := strings.TrimSpace(chi.URLParam(r, "market"))
-	sym := strings.TrimSpace(chi.URLParam(r, "symbol"))
-	interval := strings.TrimSpace(r.URL.Query().Get("interval"))
-	if interval == "" {
-		interval = "daily"
-	}
-	if mkt != market.MarketAShare && mkt != market.MarketUS {
-		writeError(w, http.StatusBadRequest, "market 仅支持 ashare 或 us")
-		return
-	}
-	if interval != "daily" && interval != "weekly" {
-		writeError(w, http.StatusBadRequest, "interval 仅支持 daily 或 weekly")
-		return
-	}
-	data, err := s.market.GetKline(r.Context(), mkt, sym, interval)
-	if err != nil {
-		writeMarketError(w, err)
-		return
-	}
-	if data != nil && data.LatestClose != nil && data.StopLoss7Pct == nil {
-		sl := screener.CalcStopLoss7Pct(*data.LatestClose)
-		data.StopLoss7Pct = &sl
-	}
-	writeJSON(w, http.StatusOK, data)
-}
-
-func (s *Server) handleLookupStock(w http.ResponseWriter, r *http.Request) {
-	sym := strings.TrimSpace(r.URL.Query().Get("symbol"))
-	if sym == "" {
-		writeError(w, http.StatusBadRequest, "symbol 不能为空")
-		return
-	}
-	mkt, err := parseMarketQuery(r, true)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	info, err := s.market.LookupStock(r.Context(), mkt, sym)
-	if err != nil {
-		writeMarketError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, info)
 }
 
 func (s *Server) handleEventsPing(w http.ResponseWriter, r *http.Request) {

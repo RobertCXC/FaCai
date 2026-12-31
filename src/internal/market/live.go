@@ -23,6 +23,20 @@ type liveCodeItem struct {
 	emSecID  string
 }
 
+type tencentLiveQuoteSource struct{ client *Client }
+
+func (s tencentLiveQuoteSource) Name() string { return "tx" }
+func (s tencentLiveQuoteSource) fetchLiveQuotes(ctx context.Context, items []liveCodeItem, _ LiveQuoteOptions) (map[string]LiveQuote, error) {
+	return s.client.fetchLiveQuotesTencent(ctx, items)
+}
+
+type eastmoneyLiveQuoteSource struct{ client *Client }
+
+func (s eastmoneyLiveQuoteSource) Name() string { return "em" }
+func (s eastmoneyLiveQuoteSource) fetchLiveQuotes(ctx context.Context, items []liveCodeItem, opts LiveQuoteOptions) (map[string]LiveQuote, error) {
+	return s.client.fetchLiveQuotesEastmoney(ctx, items, opts)
+}
+
 // FetchLiveQuotes fetches real-time A-share quotes using Tencent qt.gtimg.cn
 // with Eastmoney push2 ulist.np/get fallback, over the direct tcp4 A-share client.
 func (c *Client) FetchLiveQuotes(ctx context.Context, codes []string) ([]LiveQuote, error) {
@@ -59,7 +73,10 @@ func (c *Client) FetchLiveQuotesWithOptions(ctx context.Context, codes []string,
 		return []LiveQuote{}, fmt.Errorf("%w: 没有有效的 A 股代码", ErrInvalidInput)
 	}
 
-	quotes, txErr := c.fetchLiveQuotesTencent(ctx, items)
+	var txSrc LiveQuoteSource = tencentLiveQuoteSource{client: c}
+	var emSrc LiveQuoteSource = eastmoneyLiveQuoteSource{client: c}
+
+	quotes, txErr := txSrc.fetchLiveQuotes(ctx, items, opts)
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
@@ -82,7 +99,7 @@ func (c *Client) FetchLiveQuotesWithOptions(ctx context.Context, codes []string,
 		fallbackItems = missing
 	}
 
-	emQuotes, emErr := c.fetchLiveQuotesEastmoney(ctx, fallbackItems, opts)
+	emQuotes, emErr := emSrc.fetchLiveQuotes(ctx, fallbackItems, opts)
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}

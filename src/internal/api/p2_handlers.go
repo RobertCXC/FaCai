@@ -12,15 +12,10 @@ import (
 
 	"github.com/RobertCXC/FaCai/src/internal/db"
 	"github.com/RobertCXC/FaCai/src/internal/longbridge"
-	"github.com/RobertCXC/FaCai/src/internal/market"
 	"github.com/RobertCXC/FaCai/src/internal/screener"
 )
 
 func (s *Server) mountP2Routes(r chi.Router) {
-	// Real-time A-share quote proxy & core concept lookup for local server / Wails desktop.
-	r.Get("/quotes/live", s.handleLiveQuotes)
-	r.Get("/quotes/concepts", s.handleQuoteConcepts)
-
 	// Wednesday ("周三见") weekly amount breakout endpoints.
 	r.Post("/wednesday/run", s.handleCreateWednesdayRun)
 	r.Get("/wednesday/latest", s.handleGetLatestWednesday)
@@ -37,90 +32,6 @@ func (s *Server) mountP2Routes(r chi.Router) {
 	r.Get("/longbridge/status", s.handleLongbridgeStatus)
 	r.Post("/longbridge/sync", s.handleLongbridgeSync)
 	r.Post("/themes/{theme_id}/push-longbridge", s.handlePushThemeLongbridge)
-}
-
-type liteLiveQuoteDTO struct {
-	Price     float64 `json:"price"`
-	ChangePct float64 `json:"change_pct"`
-	Amount    float64 `json:"amount"`
-}
-
-func isTruthyQueryFlag(raw string) bool {
-	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case "1", "true", "yes":
-		return true
-	default:
-		return false
-	}
-}
-
-func (s *Server) handleLiveQuotes(w http.ResponseWriter, r *http.Request) {
-	lite := isTruthyQueryFlag(r.URL.Query().Get("lite"))
-	rawCodes := strings.TrimSpace(r.URL.Query().Get("codes"))
-	if rawCodes == "" {
-		writeJSON(w, http.StatusOK, map[string]any{
-			"source": "后端实时",
-			"quotes": map[string]market.LiveQuote{},
-		})
-		return
-	}
-	parts := strings.Split(rawCodes, ",")
-	codes := make([]string, 0, len(parts))
-	for _, p := range parts {
-		c := strings.TrimSpace(p)
-		if c != "" {
-			codes = append(codes, c)
-		}
-	}
-	if len(codes) == 0 {
-		writeJSON(w, http.StatusOK, map[string]any{
-			"source": "后端实时",
-			"quotes": map[string]market.LiveQuote{},
-		})
-		return
-	}
-	if len(codes) > 300 {
-		writeError(w, http.StatusBadRequest, "单次查询 codes 不能超过 300 只")
-		return
-	}
-
-	items, err := s.market.FetchLiveQuotesWithOptions(r.Context(), codes, market.LiveQuoteOptions{Lite: lite})
-	if err != nil {
-		writeMarketError(w, err)
-		return
-	}
-
-	source := "后端实时"
-	for _, q := range items {
-		if q.Source != "" {
-			source = q.Source
-			break
-		}
-	}
-	if lite {
-		quoteMap := make(map[string]liteLiveQuoteDTO, len(items))
-		for _, q := range items {
-			quoteMap[q.Code] = liteLiveQuoteDTO{
-				Price:     q.Price,
-				ChangePct: q.ChangePct,
-				Amount:    q.Amount,
-			}
-		}
-		writeJSON(w, http.StatusOK, map[string]any{
-			"source": source,
-			"quotes": quoteMap,
-		})
-		return
-	}
-
-	quoteMap := make(map[string]market.LiveQuote, len(items))
-	for _, q := range items {
-		quoteMap[q.Code] = q
-	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"source": source,
-		"quotes": quoteMap,
-	})
 }
 
 func (s *Server) handleCreateWednesdayRun(w http.ResponseWriter, r *http.Request) {
