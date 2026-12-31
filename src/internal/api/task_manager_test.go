@@ -13,6 +13,7 @@ import (
 
 	"github.com/RobertCXC/FaCai/src/internal/config"
 	"github.com/RobertCXC/FaCai/src/internal/market"
+	"github.com/RobertCXC/FaCai/src/internal/screener"
 )
 
 func TestQuoteConceptsConcurrentAndSharedMarketCache(t *testing.T) {
@@ -151,5 +152,122 @@ func TestTaskManagerPrunesFinishedTasks(t *testing.T) {
 	}
 	if active := tm.GetActiveTask(); active == nil || active.TaskID != running.taskID {
 		t.Fatalf("expected running task retained as active, got %+v", active)
+	}
+}
+
+func TestTaskManagerConcurrentSubscribersAndBackpressure(t *testing.T) {
+	tm := NewTaskManager(context.Background(), nil, nil, nil)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	tm.mu.Lock()
+	e, err := tm.reserveTaskSlotLocked("ashare", "stage2", false, []string{"stage2"}, cancel)
+	if err != nil {
+		tm.mu.Unlock()
+		t.Fatal(err)
+	}
+	taskID := e.taskID
+	tm.mu.Unlock()
+
+	if active := tm.GetActiveTask(); active == nil || active.TaskID != taskID {
+		t.Fatalf("expected active task %s, got %+v", taskID, active)
+	}
+
+	// Attach 6 fast subscribers and 1 unconsumed (backpressured) subscriber concurrently.
+	const fastSubs = 6
+	var subWG sync.WaitGroup
+	var received atomic.Int64
+	for i := range fastSubs {
+		ch, unsub := tm.Subscribe(taskID)
+		if ch == nil {
+			t.Fatalf("expected non-nil channel for sub %d", i)
+		}
+		subWG.Add(1)
+		go func(idx int, c <-chan TaskStatus, cleanup func()) {
+			defer subWG.Done()
+			defer cleanup()
+			for range c {
+				received.Add(1)
+				if idx == 0 && received.Load() > 5 {
+					// Early unsubscribe mid-stream must be race-free.
+					return
+				}
+			}
+		}(i, ch, unsub)
+	}
+	slowCh, slowUnsub := tm.Subscribe(taskID)
+	defer slowUnsub()
+
+	// Drive emitter concurrently from helper goroutine + hit CancelTask mid-flight.
+	emit := tm.makeEmitter(e, true)
+	batchEmit := tm.makeBatchEmitter(e)
+	var emitWG sync.WaitGroup
+	emitWG.Add(2)
+	go func() {
+		defer emitWG.Done()
+		for i := range 90 {
+			emit("筛选中", float64(i), i, 100, i%7, fmt.Sprintf("log %d", i))
+		}
+	}()
+	go func() {
+		defer emitWG.Done()
+		for i := range 20 {
+			batchEmit("批量进度", float64(i), i, 20, i, "", map[string]int{"stage2": i})
+		}
+	}()
+	emitWG.Wait()
+
+	if cancelled := tm.CancelTask(taskID); cancelled == nil {
+		t.Fatalf("expected CancelTask snapshot")
+	}
+	tm.finishTaskWithError(e, ctx.Err())
+
+	subWG.Wait()
+	if received.Load() == 0 {
+		t.Fatalf("expected subscribers to receive events")
+	}
+	// Drain slow subscriber without panic after channel close.
+	for range slowCh {
+	}
+
+	if snap := tm.GetTask(taskID); snap == nil || snap.Status != taskStatusCancelled {
+		t.Fatalf("expected cancelled terminal snapshot, got %+v", snap)
+	}
+	if ch, _ := tm.Subscribe("missing-task"); ch != nil {
+		t.Fatalf("expected nil channel for unknown task")
+	}
+}
+
+func TestTaskManagerParamValidationBounds(t *testing.T) {
+	tm := NewTaskManager(context.Background(), nil, &fakeMarketProvider{}, nil)
+
+	badAShare := []screener.AShareParams{
+		{MinMCap: -1},
+		{MinAvgAmount: -1},
+		{MinPrice: -1},
+		{AlignDays: 61},
+		{ScanLimit: 5001},
+		{Workers: 25},
+		{Top: 1001},
+	}
+	for i, p := range badAShare {
+		cp := p
+		if _, err := tm.StartSingleTask(screener.MarketAShare, &cp, nil); err == nil {
+			t.Fatalf("case %d: expected validation error for %+v", i, p)
+		}
+	}
+
+	badUS := []screener.USParams{
+		{Top: 501},
+		{AlignDays: 61},
+	}
+	for i, p := range badUS {
+		cp := p
+		if _, err := tm.StartSingleTask(screener.MarketUS, nil, &cp); err == nil {
+			t.Fatalf("us case %d: expected validation error for %+v", i, p)
+		}
+	}
+	if _, err := tm.StartSingleTask("hk", nil, nil); err == nil {
+		t.Fatalf("expected unsupported market error")
 	}
 }

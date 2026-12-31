@@ -36,16 +36,19 @@ FaCai/
 │   │   ├── server/           # Web 服务端 + 无状态 CLI（-a / -u）入口
 │   │   └── cli/              # 预留独立 CLI 目录（当前无状态批跑已整合在 server -a/-u）
 │   ├── internal/
-│   │   ├── api/              # chi 路由、CORS 中间件、Token 鉴权、TaskManager 与 SSE 推送
+│   │   ├── api/              # chi 路由、CORS 中间件、Token 鉴权、TaskManager、SSE 推送与行情出口 (quotes_handlers.go)
 │   │   ├── config/           # 运行模式、数据目录、WebView2 路径、HTTP Transport 构造与 tzdata
 │   │   ├── db/               # modernc.org/sqlite 读写池、增量迁移、仓储、30 交易日统计与导出
 │   │   ├── longbridge/       # 长桥 OpenAPI（API Key / OAuth 2.0）、自选同步与错误分类
-│   │   ├── market/           # A 股/美股行情适配器、实时行情代理、K 线、F10 概念、日历与 TTLCache
-│   │   ├── screener/         # 7 套选股策略、共振批跑、周二见/周三见算法、W-FRI 周线与画质过滤
+│   │   ├── market/           # A 股/美股声明式行情适配器、MarketService 接口、实时行情代理、K 线、F10 概念、日历与 TTLCache
+│   │   ├── screener/         # 7 套选股策略、共振批跑、周二见/周三见算法与刷新状态机、美股扫描条件与画质过滤
+│   │   ├── series/           # 纯基础时间序列与交易时段工具（Bar/WeeklyBar、W-FRI 周线聚合、241 格分时槽、USRangeRank）
 │   │   └── theme/            # AI 文本/JSON 题材导入解析与校验
+│   ├── integration_test.go   # 真实 SQLite WAL + api.NewHandler + SSE + CSV BOM 全链路集成测试
 │   └── frontend/             # React 18 + TypeScript + Vite 6 + Tailwind CSS v4 + ECharts + Lightweight Charts
 └── test/
-    └── golden/               # Python 原版算法对拍 Golden JSON（周线、画质、7 套策略）
+    ├── golden/               # Python 原版算法对拍 Golden JSON（周线、画质、7 套策略）
+    └── integration/          # 集成测试固定样本（题材导入等）
 ```
 
 ---
@@ -70,11 +73,11 @@ FaCai/
 
 前端在桌面端（`isDesktopRuntime() === true`）展示「周二见」与「周三见」页签，Web 端隐藏入口：
 
-1. **周二见（`tuesday.go` + `tuesday_handlers.go`）**
+1. **周二见（`tuesday.go` + `tuesday_refresh.go` + `tuesday_handlers.go`）**
    - **窗口一（冻结候选池）**：基于上证指数 `sh000001` 定位目标交易周（或最近完整交易日），按成交额排序取 Top N（默认 `2500`，上限 `10000`；剔除 ST/退/新股/北交所与停牌等不合规标的后**不补足**），保留「周一最高价 ≤ 上一交易日最高价」的标的，并异步补全东财 F10 核心概念，持久化到 `tuesday_runs` 表。
    - **窗口二（周二实时/收盘冻结）**：周二盘中调用 `POST /api/tuesday/{run_id}/refresh` 拉取非精简实时行情（含当日最高价），筛选 `tue_amount > mon_amount` 写入窗口二；周二收盘后冻结窗口二名单，周三不再执行成交额筛选或重算窗口二。
    - **窗口三（周三破高独立窗口）**：周三盘中对齐窗口二剩余标的的前复权 `tue_high`，仅判断 **周三截至当前日内最高价 ＞ 周二全天最高价**（严格大于、不判断成交额），触发标的在单事务内原子写入窗口三（按代码去重）并从窗口二移出（永不回写）；周三收盘后锁定停止转移，窗口二未触发剩余标的保留至新周记录覆盖。支持主题显示、主题搜索、排序与导出。
-2. **周三见（`wednesday.go` + `wednesday_live.go` + `p2_handlers.go` + `wednesday_refresh.go`）**
+2. **周三见（`wednesday.go` + `wednesday_live.go` + `wednesday_refresh.go` + `p2_handlers.go`）**
    - **窗口一（周一冻结候选池）**：基于 `sh000001` 锚定交易周的周一/周二/周三日期，取周一成交额 **Top 1500**（支持自定义 `top_n`，上限 `10000`）中 **周一最高价 > 上一交易日最高价** 且剔除退市/停牌的标的冻结为窗口一，并补全过滤噪声词表后的东财 F10 核心概念（历史已收盘周直接回填全部三窗口与并集）。
    - **窗口二（周二实时/收盘冻结）**：周二盘中调用 `POST /api/wednesday/{run_id}/refresh` 筛选「周二成交额 > 周一成交额」写入窗口二，周二收盘冻结并记录周二全天成交额。
    - **窗口三与最终并集**：周三盘中实时筛选「周三成交额 > 周二全天成交额」写入窗口三；周三收盘后自动对 **窗口二 ∪ 窗口三** 按股票代码去重取并集作为本周最终池并锁定。
@@ -90,7 +93,7 @@ FaCai/
 ### 3.4 行情适配、网络与缓存（`src/internal/market` + `src/internal/config`）
 
 - **A 股**：默认 `Proxy: nil` + 强制 `tcp4`（避免系统代理或 IPv6 导致国内接口异常）。快照按 **腾讯排行（非周三见支持成交额早停） → 东财 → 新浪** 回退；日线按 **腾讯前复权 → 东财前复权** 回退；内置 `FlexFloat` / `FlexInt` 兼容上游异常字段；科创板 `688`/`689` 成交额统一规范化为元；实时行情支持 `lite=1` 精简传输（仅 `price`、`change_pct`、`amount`）。
-- **美股**：扫描池使用 TradingView America Scanner（内置扇区与行业中文映射 `us_industry_zh.go`）；日线以 **Yahoo Finance v8 `chart` API**（免 crumb、走环境变量代理）为主，**长桥 `HistoryCandlesticksByDate`** 兜底。
+- **美股**：扫描池使用声明式 TradingView America Scanner（内置扇区与行业中文映射 `us_industry_zh.go`，策略条件与黑名单由 `screener` 层注入）；日线以 **Yahoo Finance v8 `chart` API**（免 crumb、走环境变量代理）为主，**长桥 `HistoryCandlesticksByDate`** 兜底。
 - **交易日历**：主口径采用基准指数（A 股 `sh000001`、美股 `SPY`）最近 N 个交易日；离线/失败时回退到 SQLite 已完成运行观测到的交易日序列。
 - **进程内缓存**：统一使用泛型并发安全 `TTLCache[K, V]`（美股日线 30m、K 线 10m、股票查询 `lookup` 5m、交易日历 10m、A 股非交易时段日线跨日失效）。
 
