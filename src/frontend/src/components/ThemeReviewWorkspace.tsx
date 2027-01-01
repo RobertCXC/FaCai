@@ -11,6 +11,7 @@ import { api } from '../api/client';
 import { useLiveQuotes } from '../hooks/useLiveQuotes';
 import { normalizeAshareCode6 } from '../utils/stockCode';
 import { EmptyState, ErrorBanner } from './common/StatusStates';
+import { compareStockTaxonomy } from './StockThemeCell';
 import { ThemeImportModal } from './ThemeImportModal';
 import { ThemeQuickAddForm } from './theme/ThemeQuickAddForm';
 import { ThemeSidebar } from './theme/ThemeSidebar';
@@ -29,10 +30,12 @@ import type {
 } from '../types/screener';
 
 const THEME_SORT_LABELS: Record<ThemeSortKey, string> = {
+  taxonomy: '核心主题',
   live_price: '实时价',
   live_change_pct: '涨跌幅',
   live_amount: '成交额',
   days_30d: '30日上榜',
+  sub_theme: '细分方向',
   updated_at: '更新时间',
 };
 
@@ -275,13 +278,39 @@ export const ThemeReviewWorkspace: React.FC<ThemeReviewWorkspaceProps> = ({
     const activeSortKey =
       sortKey &&
       (market === 'ashare' ||
-        (sortKey !== 'live_price' &&
+        (sortKey !== 'taxonomy' &&
+          sortKey !== 'live_price' &&
           sortKey !== 'live_change_pct' &&
           sortKey !== 'live_amount'))
         ? sortKey
         : null;
 
     if (!activeSortKey) return filtered;
+
+    if (activeSortKey === 'taxonomy') {
+      const toTaxonomy = (row: ThemeStockItem) => {
+        const code6 = normalizeAshareCode6(row.symbol);
+        return {
+          core_themes: code6 ? conceptsMap[code6] : undefined,
+          user_themes: row.other_themes.map((ot) => ot.name),
+        };
+      };
+      return [...filtered].sort((a, b) =>
+        compareStockTaxonomy(toTaxonomy(a), toTaxonomy(b), sortAsc),
+      );
+    }
+
+    if (activeSortKey === 'sub_theme') {
+      return [...filtered].sort((a, b) => {
+        const sa = (a.sub_theme || '').trim();
+        const sb = (b.sub_theme || '').trim();
+        if (!sa && !sb) return 0;
+        if (!sa) return 1;
+        if (!sb) return -1;
+        const cmp = sa.localeCompare(sb, 'zh-CN');
+        return sortAsc ? cmp : -cmp;
+      });
+    }
 
     const getSortValue = (row: ThemeStockItem, key: ThemeSortKey): number | null => {
       if (key === 'live_price' || key === 'live_change_pct' || key === 'live_amount') {
@@ -329,13 +358,14 @@ export const ThemeReviewWorkspace: React.FC<ThemeReviewWorkspaceProps> = ({
   }, [market, stocks, searchFilter, conceptsMap, sortKey, sortAsc, liveQuotes]);
 
   const handleSort = (key: ThemeSortKey) => {
-    let nextAsc = false;
+    const initialAsc = key === 'taxonomy' || key === 'sub_theme';
+    let nextAsc = initialAsc;
     if (sortKey === key) {
       nextAsc = !sortAsc;
       setSortAsc(nextAsc);
     } else {
       setSortKey(key);
-      setSortAsc(false);
+      setSortAsc(initialAsc);
     }
     const dirLabel = nextAsc ? '升序' : '降序';
     setSortStatusText(

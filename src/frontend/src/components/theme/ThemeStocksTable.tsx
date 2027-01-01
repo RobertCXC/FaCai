@@ -32,10 +32,12 @@ import { ThemeMindMap } from '../ThemeMindMap';
 import { GenePillSelectCells, GeneTagSelects } from './GeneTagSelects';
 
 export type ThemeSortKey =
+  | 'taxonomy'
   | 'live_price'
   | 'live_change_pct'
   | 'live_amount'
   | 'days_30d'
+  | 'sub_theme'
   | 'updated_at';
 
 interface ThemeStocksTableProps {
@@ -310,9 +312,15 @@ export const ThemeStocksTable: React.FC<ThemeStocksTableProps> = ({
                   </th>
                   {isAshare && (
                     <>
-                      <th scope="col" className="py-3 px-3.5 whitespace-nowrap">
-                        核心主题
-                      </th>
+                      <SortableTh
+                        label="核心主题"
+                        sortKey="taxonomy"
+                        currentKey={sortKey}
+                        asc={sortAsc}
+                        onSort={onSort}
+                        title="按题材与核心概念中文拼音排序（无主题排在最后）"
+                        className="py-3 px-3.5 whitespace-nowrap"
+                      />
                       <SortableTh
                         label="实时价"
                         sortKey="live_price"
@@ -348,9 +356,15 @@ export const ThemeStocksTable: React.FC<ThemeStocksTableProps> = ({
                     align="right"
                     title="近 30 天内出现在趋势选股结果中的去重交易日数"
                   />
-                  <th scope="col" className="py-3 px-3.5 whitespace-nowrap">
-                    细分方向
-                  </th>
+                  <SortableTh
+                    label="细分方向"
+                    sortKey="sub_theme"
+                    currentKey={sortKey}
+                    asc={sortAsc}
+                    onSort={onSort}
+                    title="按细分方向中文拼音排序（未填写排在最后）"
+                    className="py-3 px-3.5 whitespace-nowrap"
+                  />
                   {isAshare && (
                     <>
                       <th scope="col" className="py-3 px-3.5">
