@@ -1,4 +1,4 @@
-import React, { useEffect, useId, useMemo, useState } from 'react';
+import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
   Download,
   FileText,
@@ -9,6 +9,7 @@ import {
   Search,
 } from 'lucide-react';
 import { downloadExportFile } from '../../api/client';
+import { usePreserveScroll } from '../../hooks/usePreserveScroll';
 import { useTableSelection } from '../../hooks/useTableSelection';
 import { SortableTh } from '../common/SortableTh';
 
@@ -23,6 +24,7 @@ export interface WeeklyPoolColumn<TRow, TSortKey extends string> {
 }
 
 export interface WeeklyPoolTableSectionProps<TRow, TSortKey extends string> {
+  isActive?: boolean;
   title: string;
   icon?: React.ReactNode;
   subtitle: string;
@@ -62,6 +64,7 @@ export interface WeeklyPoolTableSectionProps<TRow, TSortKey extends string> {
 }
 
 export function WeeklyPoolTableSection<TRow, TSortKey extends string>({
+  isActive = true,
   title,
   icon,
   subtitle,
@@ -105,6 +108,8 @@ export function WeeklyPoolTableSection<TRow, TSortKey extends string>({
   const [sortStatusText, setSortStatusText] = useState('');
   const [exportError, setExportError] = useState<string | null>(null);
   const captionId = useId();
+  const tableScrollRef = useRef<HTMLDivElement>(null);
+  usePreserveScroll(tableScrollRef, isActive);
 
   const filteredAndSorted = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -306,6 +311,7 @@ export function WeeklyPoolTableSection<TRow, TSortKey extends string>({
         </div>
       ) : (
         <div
+          ref={tableScrollRef}
           tabIndex={0}
           role="region"
           aria-labelledby={tableCaption ? captionId : undefined}

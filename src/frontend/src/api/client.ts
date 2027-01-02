@@ -224,7 +224,7 @@ async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 const LIVE_QUOTE_PROXY_BATCH_SIZE = 240;
-const LIVE_QUOTE_PROXY_CONCURRENCY = 3;
+const LIVE_QUOTE_PROXY_CONCURRENCY = 2;
 
 export interface FetchLiveQuotesProxyOptions {
   lite?: boolean;

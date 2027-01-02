@@ -1,6 +1,7 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { BarChart3, Flame, Layers, Radar, Sparkles, TrendingUp } from 'lucide-react';
 import { api, isDesktopRuntime } from './api/client';
+import { usePreserveScroll } from './hooks/usePreserveScroll';
 import { useScreenerTask } from './hooks/useScreenerTask';
 import { useStockModals } from './hooks/useStockModals';
 import { getStockCode } from './utils/stockCode';
@@ -102,6 +103,18 @@ export const App: React.FC = () => {
   >(null);
 
   const [activeTab, setActiveTab] = useState<WorkspaceTab>('screener');
+  const [visitedTabs, setVisitedTabs] = useState<Record<WorkspaceTab, boolean>>({
+    screener: true,
+    tuesday: false,
+    wednesday: false,
+    themes: false,
+  });
+  const screenerMainRef = useRef<HTMLElement>(null);
+  usePreserveScroll(screenerMainRef, activeTab === 'screener');
+
+  useEffect(() => {
+    setVisitedTabs((prev) => (prev[activeTab] ? prev : { ...prev, [activeTab]: true }));
+  }, [activeTab]);
   const isDesktop = isDesktopRuntime();
   const [tuesdayRuns, setTuesdayRuns] = useState<TuesdayRunSummary[]>([]);
   const [tuesdayDetail, setTuesdayDetail] = useState<TuesdayRunDetail | null>(null);
@@ -574,12 +587,7 @@ export const App: React.FC = () => {
               <>
                 <button
                   type="button"
-                  onClick={() => {
-                    setActiveTab('tuesday');
-                    if (tuesdayDetail?.id) {
-                      void loadTuesdayRunDetail(tuesdayDetail.id);
-                    }
-                  }}
+                  onClick={() => setActiveTab('tuesday')}
                   className={`h-full inline-flex items-center gap-1.5 px-3 text-xs transition-colors border-b-2 cursor-pointer ${
                     activeTab === 'tuesday'
                       ? 'border-brand text-brand font-semibold'
@@ -591,12 +599,7 @@ export const App: React.FC = () => {
                 </button>
                 <button
                   type="button"
-                  onClick={() => {
-                    setActiveTab('wednesday');
-                    if (wednesdayDetail?.id) {
-                      void loadWednesdayRunDetail(wednesdayDetail.id);
-                    }
-                  }}
+                  onClick={() => setActiveTab('wednesday')}
                   className={`h-full inline-flex items-center gap-1.5 px-3 text-xs transition-colors border-b-2 cursor-pointer ${
                     activeTab === 'wednesday'
                       ? 'border-brand text-brand font-semibold'
@@ -648,25 +651,41 @@ export const App: React.FC = () => {
         </div>
       </header>
 
-      {activeTab === 'themes' ? (
-        <ThemeReviewWorkspace
-          initialTarget={themeTarget}
-          colorScheme={colorScheme}
-          onConsumeInitialTarget={() => setThemeTarget(null)}
-          onInspectAppearance={(target) =>
-            openAppearance({
-              market: target.market,
-              symbol: target.symbol,
-              name: target.name,
-            })
+      {(visitedTabs.themes || activeTab === 'themes') && (
+        <div
+          className={
+            activeTab === 'themes' ? 'flex-1 flex overflow-hidden min-h-0' : 'hidden'
           }
-          onOpenKline={(stock, targetMarket, list, index) =>
-            openKline({ market: targetMarket, stock, list, index })
+          aria-hidden={activeTab !== 'themes'}
+        >
+          <ThemeReviewWorkspace
+            isActive={activeTab === 'themes'}
+            initialTarget={themeTarget}
+            colorScheme={colorScheme}
+            onConsumeInitialTarget={() => setThemeTarget(null)}
+            onInspectAppearance={(target) =>
+              openAppearance({
+                market: target.market,
+                symbol: target.symbol,
+                name: target.name,
+              })
+            }
+            onOpenKline={(stock, targetMarket, list, index) =>
+              openKline({ market: targetMarket, stock, list, index })
+            }
+          />
+        </div>
+      )}
+
+      {isDesktop && (visitedTabs.tuesday || activeTab === 'tuesday') && (
+        <div
+          className={
+            activeTab === 'tuesday' ? 'flex-1 flex overflow-hidden min-h-0' : 'hidden'
           }
-        />
-      ) : isDesktop && activeTab === 'tuesday' ? (
-        <div className="flex-1 flex overflow-hidden">
+          aria-hidden={activeTab !== 'tuesday'}
+        >
           <TuesdayHistorySidebar
+            isPanelActive={activeTab === 'tuesday'}
             runs={tuesdayRuns}
             selectedId={tuesdayDetail?.id ?? null}
             onSelectRun={(runId) => void loadTuesdayRunDetail(runId)}
@@ -679,6 +698,7 @@ export const App: React.FC = () => {
               </div>
             )}
             <TuesdayWorkspace
+              isActive={activeTab === 'tuesday'}
               detail={tuesdayDetail}
               activeTask={activeTask}
               colorScheme={colorScheme}
@@ -717,9 +737,17 @@ export const App: React.FC = () => {
             />
           </div>
         </div>
-      ) : isDesktop && activeTab === 'wednesday' ? (
-        <div className="flex-1 flex overflow-hidden">
+      )}
+
+      {isDesktop && (visitedTabs.wednesday || activeTab === 'wednesday') && (
+        <div
+          className={
+            activeTab === 'wednesday' ? 'flex-1 flex overflow-hidden min-h-0' : 'hidden'
+          }
+          aria-hidden={activeTab !== 'wednesday'}
+        >
           <WednesdayHistorySidebar
+            isPanelActive={activeTab === 'wednesday'}
             runs={wednesdayRuns}
             selectedId={wednesdayDetail?.id ?? null}
             onSelectRun={(runId) => void loadWednesdayRunDetail(runId)}
@@ -732,6 +760,7 @@ export const App: React.FC = () => {
               </div>
             )}
             <WednesdayWorkspace
+              isActive={activeTab === 'wednesday'}
               detail={wednesdayDetail}
               activeTask={activeTask}
               colorScheme={colorScheme}
@@ -771,20 +800,27 @@ export const App: React.FC = () => {
             />
           </div>
         </div>
-      ) : (
-        <div className="flex-1 flex overflow-hidden">
-          <HistorySidebar
-            batches={batches}
-            standaloneRuns={standaloneRuns}
-            strategies={strategies}
-            selection={selection}
-            onSelectBatch={handleSelectBatch}
-            onSelectRun={handleSelectRun}
-            onDeleteBatch={handleDeleteBatch}
-            onDeleteRun={handleDeleteRun}
-          />
+      )}
 
-          <main className="flex-1 overflow-y-auto">
+      <div
+        className={
+          activeTab === 'screener' ? 'flex-1 flex overflow-hidden min-h-0' : 'hidden'
+        }
+        aria-hidden={activeTab !== 'screener'}
+      >
+        <HistorySidebar
+          isPanelActive={activeTab === 'screener'}
+          batches={batches}
+          standaloneRuns={standaloneRuns}
+          strategies={strategies}
+          selection={selection}
+          onSelectBatch={handleSelectBatch}
+          onSelectRun={handleSelectRun}
+          onDeleteBatch={handleDeleteBatch}
+          onDeleteRun={handleDeleteRun}
+        />
+
+        <main ref={screenerMainRef} className="flex-1 overflow-y-auto">
             <div className="max-w-[1480px] mx-auto p-4 space-y-3.5">
               {/* Top Parameter Control Panel */}
               <ParameterPanel
@@ -915,8 +951,7 @@ export const App: React.FC = () => {
               )}
             </div>
           </main>
-        </div>
-      )}
+      </div>
 
       {/* K-Line Modal */}
       {klineTarget && (

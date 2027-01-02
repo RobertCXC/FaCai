@@ -193,7 +193,7 @@ function fetchEastmoneyBatch(
 }
 
 const STATIC_LIVE_BATCH_SIZE = 60;
-const STATIC_LIVE_CONCURRENCY = 4;
+const STATIC_LIVE_CONCURRENCY = 2;
 
 export interface FetchLiveQuotesOptions {
   signal?: AbortSignal;

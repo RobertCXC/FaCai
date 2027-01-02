@@ -1,8 +1,9 @@
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
-import { Calendar, Lock, Play, RefreshCw, Sparkles, TrendingUp } from 'lucide-react';
+import { Calendar, Flame, Layers, Lock, Play, RefreshCw, Sparkles, TrendingUp } from 'lucide-react';
 import { api } from '../api/client';
 import { useAutoRefresh } from '../hooks/useAutoRefresh';
 import { useLiveQuotes } from '../hooks/useLiveQuotes';
+import { usePreserveScroll } from '../hooks/usePreserveScroll';
 import { getPriceChangeTextClass } from '../utils/colorScheme';
 import { formatAmountYuan, formatPct } from '../utils/format';
 import type { LiveQuote } from '../utils/liveQuotes';
@@ -27,7 +28,37 @@ import type {
   WednesdayStockRow,
 } from '../types/screener';
 
+type WednesdaySubTab = 'overlap' | 'wednesday' | 'tuesday' | 'candidate';
+
+const WEDNESDAY_SUBTAB_STORAGE_KEY = 'givemimoney.wednesday.subTab.v1';
+
+function loadSavedWednesdaySubTab(): WednesdaySubTab | null {
+  try {
+    const raw = window.localStorage.getItem(WEDNESDAY_SUBTAB_STORAGE_KEY);
+    if (
+      raw === 'overlap' ||
+      raw === 'wednesday' ||
+      raw === 'tuesday' ||
+      raw === 'candidate'
+    ) {
+      return raw;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function saveWednesdaySubTab(tab: WednesdaySubTab): void {
+  try {
+    window.localStorage.setItem(WEDNESDAY_SUBTAB_STORAGE_KEY, tab);
+  } catch {
+    // ignore storage errors
+  }
+}
+
 interface WednesdayWorkspaceProps {
+  isActive?: boolean;
   detail: WednesdayRunDetail | null;
   activeTask?: TaskStatus | null;
   colorScheme: ColorScheme;
@@ -199,6 +230,7 @@ type PoolSortKey =
   | 'mcap_yi';
 
 interface PoolWindowSectionProps {
+  isActive?: boolean;
   title: string;
   subtitle: string;
   badge?: React.ReactNode;
@@ -215,9 +247,11 @@ interface PoolWindowSectionProps {
   liveQuotes: Record<string, LiveQuote>;
   marketState: WednesdayMarketState | null;
   liveLoading?: boolean;
+  liveError?: string | null;
   liveSource?: string;
   liveUpdatedAt?: string;
   liveRefreshIntervalSec?: 0 | 10 | 30 | 60;
+  liveRefreshSelectAriaLabel?: string;
   onRefreshLiveQuotes?: () => void;
   onLiveRefreshIntervalChange?: (sec: 0 | 10 | 30 | 60) => void;
   headerExtra?: React.ReactNode;
@@ -226,6 +260,7 @@ interface PoolWindowSectionProps {
 }
 
 const PoolWindowSection: React.FC<PoolWindowSectionProps> = ({
+  isActive = true,
   title,
   subtitle,
   badge,
@@ -242,9 +277,11 @@ const PoolWindowSection: React.FC<PoolWindowSectionProps> = ({
   liveQuotes,
   marketState,
   liveLoading = false,
+  liveError = null,
   liveSource = '',
   liveUpdatedAt = '',
   liveRefreshIntervalSec = 0,
+  liveRefreshSelectAriaLabel,
   onRefreshLiveQuotes,
   onLiveRefreshIntervalChange,
   headerExtra,
@@ -551,6 +588,7 @@ const PoolWindowSection: React.FC<PoolWindowSectionProps> = ({
 
   return (
     <WeeklyPoolTableSection
+      isActive={isActive}
       title={title}
       subtitle={subtitle}
       badge={badge}
@@ -573,10 +611,11 @@ const PoolWindowSection: React.FC<PoolWindowSectionProps> = ({
       }
       headerExtra={headerExtra}
       liveLoading={liveLoading}
+      liveError={liveError}
       liveSource={liveSource}
       liveUpdatedAt={liveUpdatedAt}
       liveRefreshIntervalSec={liveRefreshIntervalSec}
-      liveRefreshSelectAriaLabel="周三见实时行情自动刷新间隔"
+      liveRefreshSelectAriaLabel={liveRefreshSelectAriaLabel ?? `${title}实时行情自动刷新间隔`}
       onRefreshLiveQuotes={onRefreshLiveQuotes}
       onLiveRefreshIntervalChange={onLiveRefreshIntervalChange}
       onAddStocksToTheme={onBatchAddToTheme}
@@ -590,6 +629,7 @@ const PoolWindowSection: React.FC<PoolWindowSectionProps> = ({
 };
 
 export const WednesdayWorkspace: React.FC<WednesdayWorkspaceProps> = ({
+  isActive = true,
   detail,
   activeTask,
   colorScheme,
@@ -601,6 +641,18 @@ export const WednesdayWorkspace: React.FC<WednesdayWorkspaceProps> = ({
   onAddStocksToTheme,
   onDetailUpdated,
 }) => {
+  const mainRef = useRef<HTMLElement>(null);
+  usePreserveScroll(mainRef, isActive);
+
+  const hasSavedSubTabRef = useRef<boolean>(loadSavedWednesdaySubTab() !== null);
+  const [activeSubTab, setActiveSubTab] = useState<WednesdaySubTab>(
+    () => loadSavedWednesdaySubTab() ?? 'overlap',
+  );
+  const handleSelectSubTab = useCallback((tab: WednesdaySubTab) => {
+    hasSavedSubTabRef.current = true;
+    saveWednesdaySubTab(tab);
+    setActiveSubTab(tab);
+  }, []);
   const [selectedWeekMonday, setSelectedWeekMonday] = useState<string>('');
   const [topNInput, setTopNInput] = useState<string>(String(DEFAULT_WEDNESDAY_TOP_N));
   const [topNTouched, setTopNTouched] = useState(false);
@@ -624,14 +676,18 @@ export const WednesdayWorkspace: React.FC<WednesdayWorkspaceProps> = ({
   const [tueRefreshedAt, setTueRefreshedAt] = useState('');
   const [wedRefreshedAt, setWedRefreshedAt] = useState('');
   const [quoteSource, setQuoteSource] = useState('');
-  const [statusMessage, setStatusMessage] = useState('');
   const [refreshLoading, setRefreshLoading] = useState(false);
   const [refreshError, setRefreshError] = useState<string | null>(null);
   const [refreshIntervalSec, setRefreshIntervalSec] = useState<0 | 10 | 30 | 60>(0);
-  const [liveRefreshIntervalSec, setLiveRefreshIntervalSec] = useState<0 | 10 | 30 | 60>(0);
+  const [overlapRefreshIntervalSec, setOverlapRefreshIntervalSec] = useState<0 | 10 | 30 | 60>(0);
+  const [wedRefreshIntervalSec, setWedRefreshIntervalSec] = useState<0 | 10 | 30 | 60>(0);
+  const [tueRefreshIntervalSec, setTueRefreshIntervalSec] = useState<0 | 10 | 30 | 60>(0);
 
   const refreshReqRef = useRef<{ id: number; inFlight: boolean }>({ id: 0, inFlight: false });
-  const liveAutoFetchedRunIdRef = useRef<number | null>(null);
+  const pendingRefreshRunIdRef = useRef<number | null>(null);
+  const overlapAutoFetchedRunIdRef = useRef<number | null>(null);
+  const wedAutoFetchedRunIdRef = useRef<number | null>(null);
+  const tueAutoFetchedRunIdRef = useRef<number | null>(null);
   const tuesdayRowsRef = useRef<WednesdayStockRow[]>(tuesdayRows);
   tuesdayRowsRef.current = tuesdayRows;
   const wednesdayRowsRef = useRef<WednesdayStockRow[]>(wednesdayRows);
@@ -640,30 +696,68 @@ export const WednesdayWorkspace: React.FC<WednesdayWorkspaceProps> = ({
   overlapRowsRef.current = overlapRows;
   const detailRef = useRef<WednesdayRunDetail | null>(detail);
   detailRef.current = detail;
+  const isActiveRef = useRef(isActive);
+  isActiveRef.current = isActive;
+  const activeSubTabRef = useRef<WednesdaySubTab>(activeSubTab);
+  activeSubTabRef.current = activeSubTab;
 
-  const liveQuoteItems = useMemo(
-    () => [...overlapRows, ...wednesdayRows, ...tuesdayRows],
-    [overlapRows, wednesdayRows, tuesdayRows],
-  );
   const isRefreshLiveTrading = marketState === 'tue_trading';
 
   const {
-    quotes: liveQuotes,
-    quotesRef: liveQuotesRef,
-    source: liveSource,
-    updatedAt: liveUpdatedAt,
-    loading: liveLoading,
-    error: liveError,
+    quotes: overlapLiveQuotes,
+    quotesRef: overlapLiveQuotesRef,
+    source: overlapLiveSource,
+    updatedAt: overlapLiveUpdatedAt,
+    loading: overlapLiveLoading,
+    error: overlapLiveError,
+    refresh: handleRefreshOverlapLiveQuotes,
+    seedQuotes: seedOverlapLiveQuotes,
+    reset: resetOverlapLiveQuotes,
+  } = useLiveQuotes({
+    items: overlapRows,
+    enabled: isActive && Boolean(detail) && !isStatic && activeSubTab === 'overlap',
+    intervalSec:
+      refreshIntervalSec > 0 && isRefreshLiveTrading ? 0 : overlapRefreshIntervalSec,
+    resetKey: detail?.id ?? null,
+    errorMessage: '最终并集实时行情获取失败',
+  });
+
+  const {
+    quotes: wedLiveQuotes,
+    quotesRef: wedLiveQuotesRef,
+    source: wedLiveSource,
+    updatedAt: wedLiveUpdatedAt,
+    loading: wedLiveLoading,
+    error: wedLiveError,
     refresh: handleRefreshWedLiveQuotes,
     seedQuotes: seedWedLiveQuotes,
     reset: resetWedLiveQuotes,
   } = useLiveQuotes({
-    items: liveQuoteItems,
-    enabled: Boolean(detail) && !isStatic,
+    items: wednesdayRows,
+    enabled: isActive && Boolean(detail) && !isStatic && activeSubTab === 'wednesday',
     intervalSec:
-      refreshIntervalSec > 0 && isRefreshLiveTrading ? 0 : liveRefreshIntervalSec,
+      refreshIntervalSec > 0 && isRefreshLiveTrading ? 0 : wedRefreshIntervalSec,
     resetKey: detail?.id ?? null,
-    errorMessage: '周三见实时行情获取失败',
+    errorMessage: '窗口三实时行情获取失败',
+  });
+
+  const {
+    quotes: tueLiveQuotes,
+    quotesRef: tueLiveQuotesRef,
+    source: tueLiveSource,
+    updatedAt: tueLiveUpdatedAt,
+    loading: tueLiveLoading,
+    error: tueLiveError,
+    refresh: handleRefreshTueLiveQuotes,
+    seedQuotes: seedTueLiveQuotes,
+    reset: resetTueLiveQuotes,
+  } = useLiveQuotes({
+    items: tuesdayRows,
+    enabled: isActive && Boolean(detail) && !isStatic && activeSubTab === 'tuesday',
+    intervalSec:
+      refreshIntervalSec > 0 && isRefreshLiveTrading ? 0 : tueRefreshIntervalSec,
+    resetKey: detail?.id ?? null,
+    errorMessage: '窗口二实时行情获取失败',
   });
 
   const handleRefreshWednesday = useCallback(
@@ -699,10 +793,13 @@ export const WednesdayWorkspace: React.FC<WednesdayWorkspaceProps> = ({
         setTueRefreshedAt(res.tue_refreshed_at || '');
         setWedRefreshedAt(res.wed_refreshed_at || '');
         setQuoteSource(res.quote_source || '');
-        setStatusMessage(res.message || '');
 
         const nextQuotes: Record<string, LiveQuote> = {};
-        const prevQuotes = liveQuotesRef.current;
+        const prevQuotes = {
+          ...tueLiveQuotesRef.current,
+          ...wedLiveQuotesRef.current,
+          ...overlapLiveQuotesRef.current,
+        };
         const seedRow = (r: WednesdayStockRow, isLiveToday: boolean, amt?: number | null) => {
           const code = (r.code || '').trim();
           if (!code) return;
@@ -736,8 +833,7 @@ export const WednesdayWorkspace: React.FC<WednesdayWorkspaceProps> = ({
 
         const isLivePhase =
           res.market_state === 'tue_trading' || res.market_state === 'wed_trading';
-        seedWedLiveQuotes(
-          nextQuotes,
+        const seedMeta =
           isLivePhase && Object.keys(nextQuotes).length > 0
             ? {
                 source: res.quote_source || '后端实时',
@@ -748,19 +844,36 @@ export const WednesdayWorkspace: React.FC<WednesdayWorkspaceProps> = ({
                   new Date().toLocaleTimeString('zh-CN', { hour12: false }),
                 clearError: true,
               }
-            : undefined,
-        );
+            : undefined;
+        seedOverlapLiveQuotes(nextQuotes, seedMeta);
+        seedWedLiveQuotes(nextQuotes, seedMeta);
+        seedTueLiveQuotes(nextQuotes, seedMeta);
 
-        if (liveAutoFetchedRunIdRef.current !== cur.id && res.market_state !== 'tue_trading') {
-          const wedCodes = new Set(nextWed.map((r) => r.code));
-          const missingItems = (
-            res.market_state === 'wed_trading'
-              ? nextTue.filter((r) => !wedCodes.has(r.code))
-              : [...nextOverlap, ...nextWed, ...nextTue]
-          ).filter((r) => Boolean(r.code) && !nextQuotes[r.code]);
-          if (missingItems.length > 0) {
-            liveAutoFetchedRunIdRef.current = cur.id;
-            void handleRefreshWedLiveQuotes({ itemsOverride: missingItems, merge: true });
+        if (isActiveRef.current && res.market_state !== 'tue_trading') {
+          const currentTab = activeSubTabRef.current;
+          if (currentTab === 'overlap' && overlapAutoFetchedRunIdRef.current !== cur.id) {
+            const missing = nextOverlap.filter((r) => Boolean(r.code) && !nextQuotes[r.code]);
+            if (missing.length > 0) {
+              overlapAutoFetchedRunIdRef.current = cur.id;
+              void handleRefreshOverlapLiveQuotes({ itemsOverride: missing, merge: true });
+            }
+          } else if (currentTab === 'wednesday' && wedAutoFetchedRunIdRef.current !== cur.id) {
+            const missing = nextWed.filter((r) => Boolean(r.code) && !nextQuotes[r.code]);
+            if (missing.length > 0) {
+              wedAutoFetchedRunIdRef.current = cur.id;
+              void handleRefreshWedLiveQuotes({ itemsOverride: missing, merge: true });
+            }
+          } else if (currentTab === 'tuesday' && tueAutoFetchedRunIdRef.current !== cur.id) {
+            const wedCodes = new Set(nextWed.map((r) => r.code));
+            const missing = (
+              res.market_state === 'wed_trading'
+                ? nextTue.filter((r) => !wedCodes.has(r.code))
+                : nextTue
+            ).filter((r) => Boolean(r.code) && !nextQuotes[r.code]);
+            if (missing.length > 0) {
+              tueAutoFetchedRunIdRef.current = cur.id;
+              void handleRefreshTueLiveQuotes({ itemsOverride: missing, merge: true });
+            }
           }
         }
 
@@ -786,18 +899,32 @@ export const WednesdayWorkspace: React.FC<WednesdayWorkspaceProps> = ({
       } catch (err: unknown) {
         if (refreshReqRef.current.id !== reqId) return;
         setRefreshError(err instanceof Error ? err.message : '周三见实时刷新失败');
-        const allActiveRows = [
-          ...overlapRowsRef.current,
-          ...wednesdayRowsRef.current,
-          ...tuesdayRowsRef.current,
-        ];
-        if (liveAutoFetchedRunIdRef.current !== cur.id) {
-          const missingItems = allActiveRows.filter(
-            (r) => Boolean(r.code) && !liveQuotesRef.current[r.code],
-          );
-          if (missingItems.length > 0) {
-            liveAutoFetchedRunIdRef.current = cur.id;
-            void handleRefreshWedLiveQuotes({ itemsOverride: missingItems, merge: true });
+        if (isActiveRef.current) {
+          const currentTab = activeSubTabRef.current;
+          if (currentTab === 'overlap' && overlapAutoFetchedRunIdRef.current !== cur.id) {
+            const missing = overlapRowsRef.current.filter(
+              (r) => Boolean(r.code) && !overlapLiveQuotesRef.current[r.code],
+            );
+            if (missing.length > 0) {
+              overlapAutoFetchedRunIdRef.current = cur.id;
+              void handleRefreshOverlapLiveQuotes({ itemsOverride: missing, merge: true });
+            }
+          } else if (currentTab === 'wednesday' && wedAutoFetchedRunIdRef.current !== cur.id) {
+            const missing = wednesdayRowsRef.current.filter(
+              (r) => Boolean(r.code) && !wedLiveQuotesRef.current[r.code],
+            );
+            if (missing.length > 0) {
+              wedAutoFetchedRunIdRef.current = cur.id;
+              void handleRefreshWedLiveQuotes({ itemsOverride: missing, merge: true });
+            }
+          } else if (currentTab === 'tuesday' && tueAutoFetchedRunIdRef.current !== cur.id) {
+            const missing = tuesdayRowsRef.current.filter(
+              (r) => Boolean(r.code) && !tueLiveQuotesRef.current[r.code],
+            );
+            if (missing.length > 0) {
+              tueAutoFetchedRunIdRef.current = cur.id;
+              void handleRefreshTueLiveQuotes({ itemsOverride: missing, merge: true });
+            }
           }
         }
       } finally {
@@ -807,16 +934,32 @@ export const WednesdayWorkspace: React.FC<WednesdayWorkspaceProps> = ({
         }
       }
     },
-    [isStatic, onDetailUpdated, handleRefreshWedLiveQuotes, liveQuotesRef, seedWedLiveQuotes],
+    [
+      isStatic,
+      onDetailUpdated,
+      handleRefreshOverlapLiveQuotes,
+      handleRefreshWedLiveQuotes,
+      handleRefreshTueLiveQuotes,
+      overlapLiveQuotesRef,
+      wedLiveQuotesRef,
+      tueLiveQuotesRef,
+      seedOverlapLiveQuotes,
+      seedWedLiveQuotes,
+      seedTueLiveQuotes,
+    ],
   );
 
   useEffect(() => {
     refreshReqRef.current.id += 1;
     refreshReqRef.current.inFlight = false;
+    pendingRefreshRunIdRef.current = null;
+    resetOverlapLiveQuotes();
     resetWedLiveQuotes();
-    liveAutoFetchedRunIdRef.current = null;
+    resetTueLiveQuotes();
+    overlapAutoFetchedRunIdRef.current = null;
+    wedAutoFetchedRunIdRef.current = null;
+    tueAutoFetchedRunIdRef.current = null;
     setRefreshError(null);
-    setStatusMessage('');
 
     if (!detail) {
       tuesdayRowsRef.current = [];
@@ -837,13 +980,16 @@ export const WednesdayWorkspace: React.FC<WednesdayWorkspaceProps> = ({
       return;
     }
 
-    tuesdayRowsRef.current = detail.tuesday_pool || [];
-    wednesdayRowsRef.current = detail.wednesday_pool || [];
-    overlapRowsRef.current = detail.overlap_pool || [];
+    const nextTue = detail.tuesday_pool || [];
+    const nextWed = detail.wednesday_pool || [];
+    const nextOverlap = detail.overlap_pool || [];
+    tuesdayRowsRef.current = nextTue;
+    wednesdayRowsRef.current = nextWed;
+    overlapRowsRef.current = nextOverlap;
     setCandidateRows(detail.candidate_pool || []);
-    setTuesdayRows(detail.tuesday_pool || []);
-    setWednesdayRows(detail.wednesday_pool || []);
-    setOverlapRows(detail.overlap_pool || []);
+    setTuesdayRows(nextTue);
+    setWednesdayRows(nextWed);
+    setOverlapRows(nextOverlap);
     setWindow2Frozen(Boolean(detail.window2_frozen));
     setWindow3Frozen(Boolean(detail.window3_frozen));
     setTueAsOf(detail.tue_last_as_of_time || '');
@@ -851,10 +997,80 @@ export const WednesdayWorkspace: React.FC<WednesdayWorkspaceProps> = ({
     setTueRefreshedAt(detail.tue_last_refreshed_at || '');
     setWedRefreshedAt(detail.wed_last_refreshed_at || '');
     setMarketState(null);
+    if (!hasSavedSubTabRef.current) {
+      setActiveSubTab(
+        nextOverlap.length > 0
+          ? 'overlap'
+          : nextWed.length > 0
+            ? 'wednesday'
+            : nextTue.length > 0
+              ? 'tuesday'
+              : 'overlap',
+      );
+    }
     if (!isStatic) {
-      void handleRefreshWednesday();
+      if (isActiveRef.current) {
+        void handleRefreshWednesday();
+      } else {
+        pendingRefreshRunIdRef.current = detail.id;
+      }
     }
   }, [detail?.id]);
+
+  useEffect(() => {
+    if (!isActive || isStatic || !detail) return;
+    if (pendingRefreshRunIdRef.current === detail.id) {
+      pendingRefreshRunIdRef.current = null;
+      void handleRefreshWednesday();
+    }
+  }, [isActive, isStatic, detail, handleRefreshWednesday]);
+
+  // On-demand one-shot live quote hydration when switching to a pool sub-tab in non-live phase
+  useEffect(() => {
+    if (!isActive || isStatic || !detail || marketState == null || marketState === 'tue_trading') {
+      return;
+    }
+    if (activeSubTab === 'overlap' && overlapAutoFetchedRunIdRef.current !== detail.id) {
+      const missing = overlapRowsRef.current.filter(
+        (r) => Boolean(r.code) && !overlapLiveQuotesRef.current[r.code],
+      );
+      if (missing.length > 0) {
+        overlapAutoFetchedRunIdRef.current = detail.id;
+        void handleRefreshOverlapLiveQuotes({ itemsOverride: missing, merge: true });
+      }
+    } else if (activeSubTab === 'wednesday' && wedAutoFetchedRunIdRef.current !== detail.id) {
+      const missing = wednesdayRowsRef.current.filter(
+        (r) => Boolean(r.code) && !wedLiveQuotesRef.current[r.code],
+      );
+      if (missing.length > 0) {
+        wedAutoFetchedRunIdRef.current = detail.id;
+        void handleRefreshWedLiveQuotes({ itemsOverride: missing, merge: true });
+      }
+    } else if (activeSubTab === 'tuesday' && tueAutoFetchedRunIdRef.current !== detail.id) {
+      const wedCodes = new Set(wednesdayRowsRef.current.map((r) => r.code));
+      const missing = (
+        marketState === 'wed_trading'
+          ? tuesdayRowsRef.current.filter((r) => !wedCodes.has(r.code))
+          : tuesdayRowsRef.current
+      ).filter((r) => Boolean(r.code) && !tueLiveQuotesRef.current[r.code]);
+      if (missing.length > 0) {
+        tueAutoFetchedRunIdRef.current = detail.id;
+        void handleRefreshTueLiveQuotes({ itemsOverride: missing, merge: true });
+      }
+    }
+  }, [
+    isActive,
+    isStatic,
+    activeSubTab,
+    detail?.id,
+    marketState,
+    handleRefreshOverlapLiveQuotes,
+    handleRefreshWedLiveQuotes,
+    handleRefreshTueLiveQuotes,
+    overlapLiveQuotesRef,
+    wedLiveQuotesRef,
+    tueLiveQuotesRef,
+  ]);
 
   useEffect(() => {
     if (!detail) return;
@@ -888,7 +1104,7 @@ export const WednesdayWorkspace: React.FC<WednesdayWorkspaceProps> = ({
   useAutoRefresh(
     handleRefreshWednesday,
     refreshIntervalSec,
-    Boolean(detail) && !isStatic && !isClosedOrPreMarket,
+    isActive && Boolean(detail) && !isStatic && !isClosedOrPreMarket && activeSubTab !== 'candidate',
   );
 
   const handleStartSubmit = (e: React.FormEvent<HTMLFormElement>) => {
@@ -960,7 +1176,7 @@ export const WednesdayWorkspace: React.FC<WednesdayWorkspaceProps> = ({
   ) : null;
 
   return (
-    <main className="flex-1 overflow-y-auto">
+    <main ref={mainRef} className="flex-1 overflow-y-auto">
       <div className="max-w-[1480px] mx-auto p-4 space-y-4">
         {/* Control Card */}
         <section className="bg-surface border border-hairline rounded-xl p-4 space-y-3">
@@ -1098,245 +1314,271 @@ export const WednesdayWorkspace: React.FC<WednesdayWorkspaceProps> = ({
           </section>
         ) : (
           <>
-            {/* Summary Metrics */}
-            <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-              <div className="bg-surface border border-hairline rounded-xl p-3">
-                <div className="text-[11px] text-ink-muted">基准交易周与数据源</div>
-                <div className="text-xs font-semibold text-ink mt-1 tabular-nums">
-                  {detail.mon_date} ~ {detail.wed_date}
-                </div>
-                <div className="text-[11px] text-ink-muted mt-0.5 truncate">
-                  {detail.data_source || '在线行情'} · {detail.duration_sec.toFixed(1)}s
-                </div>
-              </div>
-
-              <div className="bg-surface border border-hairline rounded-xl p-3">
-                <div className="text-[11px] text-ink-muted flex items-center gap-1">
-                  <Lock className="w-3 h-3 text-ink-muted" />
-                  窗口一 · 周一冻结候选池
-                </div>
-                <div className="text-lg font-semibold text-ink mt-0.5 tabular-nums">
-                  {candidateRows.length > 0
-                    ? candidateRows.length
-                    : (stats.monday_pool_count ?? 0)}
-                  <span className="text-xs font-normal text-ink-muted ml-1">只</span>
-                </div>
-                <div className="text-[11px] text-ink-muted">
-                  Top {stats.monday_top_count ?? detail.top_n ?? 1500} 中 周一高 &gt; 前高
-                </div>
-              </div>
-
-              <div className="bg-surface border border-hairline rounded-xl p-3">
-                <div className="text-[11px] text-ink-secondary font-medium flex items-center gap-1">
-                  {window2Frozen && <Lock className="w-3 h-3 text-brand" />}
-                  窗口二 · 周二额 &gt; 周一
-                </div>
-                <div className="text-lg font-semibold text-ink mt-0.5 tabular-nums">
-                  {tuesdayRows.length}
-                  <span className="text-xs font-normal text-ink-muted ml-1">只</span>
-                </div>
-                <div className="text-[11px] text-ink-muted tabular-nums">
-                  {window2Frozen
-                    ? `周二收盘已冻结（${tueAsOf || '15:00'}）`
-                    : tueAsOf
-                      ? `周二盘中 ${tueAsOf}`
-                      : `待周二（${detail.tue_date}）盘中筛选`}
-                </div>
-              </div>
-
-              <div className="bg-surface border border-brand/40 rounded-xl p-3">
-                <div className="text-[11px] text-brand font-medium flex items-center gap-1">
-                  <TrendingUp className="w-3 h-3" />
-                  窗口三 ({wednesdayRows.length}) / 最终并集 ({overlapRows.length})
-                </div>
-                <div className="text-lg font-bold text-brand mt-0.5 tabular-nums">
-                  {overlapRows.length}
-                  <span className="text-xs font-normal ml-1">只</span>
-                  <span className="text-xs font-normal text-ink-muted ml-2">
-                    （周三实时 {wednesdayRows.length} 只）
-                  </span>
-                </div>
-                <div className="text-[11px] text-ink-muted tabular-nums">
-                  {window3Frozen
-                    ? `周三收盘已并集锁定（${wedAsOf || '15:00'}）`
-                    : wedAsOf
-                      ? `周三盘中 ${wedAsOf}（收盘取并集）`
-                      : `待周三（${detail.wed_date}）盘中与收盘并集`}
-                </div>
-              </div>
-            </section>
-
-            {/* Shared Live Refresh & Status Strip */}
-            {(refreshError || liveError || statusMessage) && (
-              <div className="space-y-2">
-                {refreshError && (
-                  <div className="px-3.5 py-2.5 rounded-xl bg-crimson/10 border border-crimson/30 text-xs text-crimson">
-                    {refreshError}
-                  </div>
-                )}
-                {liveError && (
-                  <div className="px-3.5 py-2.5 rounded-xl bg-crimson/10 border border-crimson/30 text-xs text-crimson">
-                    {liveError}
-                  </div>
-                )}
-                {statusMessage && (
-                  <div className="px-3.5 py-2.5 rounded-xl bg-surface border border-hairline text-xs text-ink-secondary flex items-center justify-between gap-3">
-                    <span>{statusMessage}</span>
-                    {stateBadge && (
-                      <span
-                        className={`inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-medium border shrink-0 ${stateBadge.cls}`}
-                      >
-                        {stateBadge.label}
-                      </span>
-                    )}
-                  </div>
-                )}
+            {refreshError && (
+              <div className="px-3.5 py-2.5 rounded-xl bg-crimson/10 border border-crimson/30 text-xs text-crimson">
+                {refreshError}
               </div>
             )}
 
+            {/* Sub-Tab Bar */}
+            <div
+              className="bg-surface border border-hairline rounded-xl px-3 flex items-center gap-1 overflow-x-auto"
+              role="tablist"
+              aria-label="周三见数据窗口视图"
+            >
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeSubTab === 'overlap'}
+                onClick={() => handleSelectSubTab('overlap')}
+                className={`shrink-0 inline-flex items-center gap-1.5 px-3 py-2.5 text-xs border-b-2 transition-colors cursor-pointer ${
+                  activeSubTab === 'overlap'
+                    ? 'border-brand text-brand font-semibold'
+                    : 'border-transparent text-ink-secondary hover:text-ink font-medium'
+                }`}
+              >
+                <Sparkles className="w-3.5 h-3.5" />
+                <span>最终结果 · 窗口二 ∪ 三并集</span>
+                <span className="font-mono tabular-nums text-[11px] px-1.5 py-0.2 rounded bg-subtle text-ink-secondary">
+                  {overlapRows.length}
+                </span>
+                {!isStatic && overlapRefreshIntervalSec > 0 && (
+                  <span className="font-mono text-[10px] px-1.5 py-0.2 rounded-full bg-brand/10 text-brand">
+                    {activeSubTab === 'overlap' ? `自动 ${overlapRefreshIntervalSec}s` : '已暂停'}
+                  </span>
+                )}
+              </button>
+
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeSubTab === 'wednesday'}
+                onClick={() => handleSelectSubTab('wednesday')}
+                className={`shrink-0 inline-flex items-center gap-1.5 px-3 py-2.5 text-xs border-b-2 transition-colors cursor-pointer ${
+                  activeSubTab === 'wednesday'
+                    ? 'border-brand text-brand font-semibold'
+                    : 'border-transparent text-ink-secondary hover:text-ink font-medium'
+                }`}
+              >
+                <TrendingUp className="w-3.5 h-3.5" />
+                <span>窗口三 · 周三放量池</span>
+                <span className="font-mono tabular-nums text-[11px] px-1.5 py-0.2 rounded bg-subtle text-ink-secondary">
+                  {wednesdayRows.length}
+                </span>
+                {!isStatic && wedRefreshIntervalSec > 0 && (
+                  <span className="font-mono text-[10px] px-1.5 py-0.2 rounded-full bg-brand/10 text-brand">
+                    {activeSubTab === 'wednesday' ? `自动 ${wedRefreshIntervalSec}s` : '已暂停'}
+                  </span>
+                )}
+              </button>
+
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeSubTab === 'tuesday'}
+                onClick={() => handleSelectSubTab('tuesday')}
+                className={`shrink-0 inline-flex items-center gap-1.5 px-3 py-2.5 text-xs border-b-2 transition-colors cursor-pointer ${
+                  activeSubTab === 'tuesday'
+                    ? 'border-brand text-brand font-semibold'
+                    : 'border-transparent text-ink-secondary hover:text-ink font-medium'
+                }`}
+              >
+                <Flame className="w-3.5 h-3.5" />
+                <span>窗口二 · 周二放量池</span>
+                <span className="font-mono tabular-nums text-[11px] px-1.5 py-0.2 rounded bg-subtle text-ink-secondary">
+                  {tuesdayRows.length}
+                </span>
+                {!isStatic && tueRefreshIntervalSec > 0 && (
+                  <span className="font-mono text-[10px] px-1.5 py-0.2 rounded-full bg-brand/10 text-brand">
+                    {activeSubTab === 'tuesday' ? `自动 ${tueRefreshIntervalSec}s` : '已暂停'}
+                  </span>
+                )}
+              </button>
+
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeSubTab === 'candidate'}
+                onClick={() => handleSelectSubTab('candidate')}
+                className={`shrink-0 inline-flex items-center gap-1.5 px-3 py-2.5 text-xs border-b-2 transition-colors cursor-pointer ${
+                  activeSubTab === 'candidate'
+                    ? 'border-brand text-brand font-semibold'
+                    : 'border-transparent text-ink-secondary hover:text-ink font-medium'
+                }`}
+              >
+                <Layers className="w-3.5 h-3.5" />
+                <span>窗口一 · 周一候选池</span>
+                <span className="font-mono tabular-nums text-[11px] px-1.5 py-0.2 rounded bg-subtle text-ink-secondary">
+                  {candidateRows.length > 0
+                    ? candidateRows.length
+                    : (stats.monday_pool_count ?? 0)}
+                </span>
+              </button>
+            </div>
+
             {/* Final Union Pool: Window 2 ∪ Window 3 */}
-            <PoolWindowSection
-              title="最终结果 · 窗口二 ∪ 窗口三并集"
-              subtitle={`周三（${detail.wed_date}）收盘结束后，将窗口二与窗口三标的按代码去重合并作为本周最终池${
-                wedRefreshedAt ? ` · ${quoteSource || '实时'}更新于 ${wedRefreshedAt}` : ''
-              }`}
-              badge={
-                window3Frozen ? (
-                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium bg-brand/10 text-brand border border-brand/30">
-                    <Lock className="w-3 h-3" />
-                    周三收盘已锁定并集
-                  </span>
-                ) : stateBadge ? (
-                  <span
-                    className={`inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-medium border ${stateBadge.cls}`}
-                  >
-                    {stateBadge.label}
-                  </span>
-                ) : null
-              }
-              accent
-              rows={overlapRows}
-              poolType="overlap"
-              runId={detail.id}
-              weekMonday={detail.week_monday}
-              isStatic={isStatic}
-              emptyText={
-                window3Frozen
-                  ? '本周窗口二与窗口三均无符合条件的标的'
-                  : '周三收盘（15:00）后自动将窗口二与窗口三标的取并集去重写入此处；盘中请查看下方窗口二与窗口三'
-              }
-              colorScheme={colorScheme}
-              defaultSortKey="wed_vs_mon_ratio"
-              showWednesdayCols
-              liveQuotes={liveQuotes}
-              marketState={marketState}
-              liveLoading={liveLoading}
-              liveSource={liveSource}
-              liveUpdatedAt={liveUpdatedAt}
-              liveRefreshIntervalSec={liveRefreshIntervalSec}
-              onRefreshLiveQuotes={() => void handleRefreshWedLiveQuotes()}
-              onLiveRefreshIntervalChange={setLiveRefreshIntervalSec}
-              headerExtra={refreshToolbar}
-              onBatchAddToTheme={onAddStocksToTheme}
-              onOpenKline={onOpenKline}
-            />
+            <div className={activeSubTab === 'overlap' ? '' : 'hidden'} aria-hidden={activeSubTab !== 'overlap'}>
+              <PoolWindowSection
+                isActive={isActive && activeSubTab === 'overlap'}
+                title="最终结果 · 窗口二 ∪ 窗口三并集"
+                subtitle={`周三（${detail.wed_date}）收盘结束后，将窗口二与窗口三标的按代码去重合并作为本周最终池${
+                  wedRefreshedAt ? ` · ${quoteSource || '实时'}更新于 ${wedRefreshedAt}` : ''
+                }`}
+                badge={
+                  window3Frozen ? (
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium bg-brand/10 text-brand border border-brand/30">
+                      <Lock className="w-3 h-3" />
+                      周三收盘已锁定并集
+                    </span>
+                  ) : stateBadge ? (
+                    <span
+                      className={`inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-medium border ${stateBadge.cls}`}
+                    >
+                      {stateBadge.label}
+                    </span>
+                  ) : null
+                }
+                accent
+                rows={overlapRows}
+                poolType="overlap"
+                runId={detail.id}
+                weekMonday={detail.week_monday}
+                isStatic={isStatic}
+                emptyText={
+                  window3Frozen
+                    ? '本周窗口二与窗口三均无符合条件的标的'
+                    : '周三收盘（15:00）后自动将窗口二与窗口三标的取并集去重写入此处；盘中请查看下方窗口二与窗口三'
+                }
+                colorScheme={colorScheme}
+                defaultSortKey="wed_vs_mon_ratio"
+                showWednesdayCols
+                liveQuotes={overlapLiveQuotes}
+                marketState={marketState}
+                liveLoading={overlapLiveLoading}
+                liveError={overlapLiveError}
+                liveSource={overlapLiveSource}
+                liveUpdatedAt={overlapLiveUpdatedAt}
+                liveRefreshIntervalSec={overlapRefreshIntervalSec}
+                liveRefreshSelectAriaLabel="最终并集实时行情自动刷新间隔"
+                onRefreshLiveQuotes={() => void handleRefreshOverlapLiveQuotes()}
+                onLiveRefreshIntervalChange={setOverlapRefreshIntervalSec}
+                headerExtra={refreshToolbar}
+                onBatchAddToTheme={onAddStocksToTheme}
+                onOpenKline={onOpenKline}
+              />
+            </div>
 
             {/* Window 3: Wednesday Live (wed_amount > tue_amount) */}
-            <PoolWindowSection
-              title="窗口三 · 周三放量池（周三成交额 > 周二成交额）"
-              subtitle={`周三（${detail.wed_date}）盘中对比冻结候选池当日成交额与周二全天成交额${
-                wedRefreshedAt ? ` · 更新于 ${wedRefreshedAt}` : ''
-              }`}
-              badge={
-                window3Frozen ? (
-                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium bg-brand/10 text-brand border border-brand/30">
-                    <Lock className="w-3 h-3" />
-                    周三收盘已冻结
-                  </span>
-                ) : undefined
-              }
-              rows={wednesdayRows}
-              poolType="wednesday"
-              runId={detail.id}
-              weekMonday={detail.week_monday}
-              isStatic={isStatic}
-              emptyText={
-                marketState === 'wed_trading'
-                  ? '当前暂无「周三成交额 > 周二」标的'
-                  : `待周三（${detail.wed_date}）09:25 后实时筛入窗口三`
-              }
-              colorScheme={colorScheme}
-              defaultSortKey="wed_vs_mon_ratio"
-              showWednesdayCols
-              liveQuotes={liveQuotes}
-              marketState={marketState}
-              liveLoading={liveLoading}
-              liveSource={liveSource}
-              liveUpdatedAt={liveUpdatedAt}
-              liveRefreshIntervalSec={liveRefreshIntervalSec}
-              onRefreshLiveQuotes={() => void handleRefreshWedLiveQuotes()}
-              onLiveRefreshIntervalChange={setLiveRefreshIntervalSec}
-              onBatchAddToTheme={onAddStocksToTheme}
-              onOpenKline={onOpenKline}
-            />
+            <div className={activeSubTab === 'wednesday' ? '' : 'hidden'} aria-hidden={activeSubTab !== 'wednesday'}>
+              <PoolWindowSection
+                isActive={isActive && activeSubTab === 'wednesday'}
+                title="窗口三 · 周三放量池（周三成交额 > 周二成交额）"
+                subtitle={`周三（${detail.wed_date}）盘中对比冻结候选池当日成交额与周二全天成交额${
+                  wedRefreshedAt ? ` · 更新于 ${wedRefreshedAt}` : ''
+                }`}
+                badge={
+                  window3Frozen ? (
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium bg-brand/10 text-brand border border-brand/30">
+                      <Lock className="w-3 h-3" />
+                      周三收盘已冻结
+                    </span>
+                  ) : undefined
+                }
+                rows={wednesdayRows}
+                poolType="wednesday"
+                runId={detail.id}
+                weekMonday={detail.week_monday}
+                isStatic={isStatic}
+                emptyText={
+                  marketState === 'wed_trading'
+                    ? '当前暂无「周三成交额 > 周二」标的'
+                    : `待周三（${detail.wed_date}）09:25 后实时筛入窗口三`
+                }
+                colorScheme={colorScheme}
+                defaultSortKey="wed_vs_mon_ratio"
+                showWednesdayCols
+                liveQuotes={wedLiveQuotes}
+                marketState={marketState}
+                liveLoading={wedLiveLoading}
+                liveError={wedLiveError}
+                liveSource={wedLiveSource}
+                liveUpdatedAt={wedLiveUpdatedAt}
+                liveRefreshIntervalSec={wedRefreshIntervalSec}
+                liveRefreshSelectAriaLabel="窗口三实时行情自动刷新间隔"
+                onRefreshLiveQuotes={() => void handleRefreshWedLiveQuotes()}
+                onLiveRefreshIntervalChange={setWedRefreshIntervalSec}
+                headerExtra={!window3Frozen ? refreshToolbar : undefined}
+                onBatchAddToTheme={onAddStocksToTheme}
+                onOpenKline={onOpenKline}
+              />
+            </div>
 
             {/* Window 2: Tuesday Live / Frozen (tue_amount > mon_amount) */}
-            <PoolWindowSection
-              title="窗口二 · 周二放量池（周二成交额 > 周一成交额）"
-              subtitle={`周二（${detail.tue_date}）盘中实时筛出超周一成交额标的，周二收盘后冻结供周三对比与并集使用${
-                tueRefreshedAt ? ` · 周二更新于 ${tueRefreshedAt}` : ''
-              }`}
-              badge={
-                window2Frozen ? (
-                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium bg-brand/10 text-brand border border-brand/30">
-                    <Lock className="w-3 h-3" />
-                    周二收盘已冻结
-                  </span>
-                ) : undefined
-              }
-              rows={tuesdayRows}
-              poolType="tuesday"
-              runId={detail.id}
-              weekMonday={detail.week_monday}
-              isStatic={isStatic}
-              emptyText={
-                marketState === 'tue_trading'
-                  ? '当前暂无「周二成交额 > 周一」标的'
-                  : `待周二（${detail.tue_date}）09:25 后实时筛入窗口二`
-              }
-              colorScheme={colorScheme}
-              defaultSortKey="tue_vs_mon_ratio"
-              showWednesdayCols={false}
-              liveQuotes={liveQuotes}
-              marketState={marketState}
-              liveLoading={liveLoading}
-              liveSource={liveSource}
-              liveUpdatedAt={liveUpdatedAt}
-              liveRefreshIntervalSec={liveRefreshIntervalSec}
-              onRefreshLiveQuotes={() => void handleRefreshWedLiveQuotes()}
-              onLiveRefreshIntervalChange={setLiveRefreshIntervalSec}
-              onBatchAddToTheme={onAddStocksToTheme}
-              onOpenKline={onOpenKline}
-            />
+            <div className={activeSubTab === 'tuesday' ? '' : 'hidden'} aria-hidden={activeSubTab !== 'tuesday'}>
+              <PoolWindowSection
+                isActive={isActive && activeSubTab === 'tuesday'}
+                title="窗口二 · 周二放量池（周二成交额 > 周一成交额）"
+                subtitle={`周二（${detail.tue_date}）盘中实时筛出超周一成交额标的，周二收盘后冻结供周三对比与并集使用${
+                  tueRefreshedAt ? ` · 周二更新于 ${tueRefreshedAt}` : ''
+                }`}
+                badge={
+                  window2Frozen ? (
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium bg-brand/10 text-brand border border-brand/30">
+                      <Lock className="w-3 h-3" />
+                      周二收盘已冻结
+                    </span>
+                  ) : undefined
+                }
+                rows={tuesdayRows}
+                poolType="tuesday"
+                runId={detail.id}
+                weekMonday={detail.week_monday}
+                isStatic={isStatic}
+                emptyText={
+                  marketState === 'tue_trading'
+                    ? '当前暂无「周二成交额 > 周一」标的'
+                    : `待周二（${detail.tue_date}）09:25 后实时筛入窗口二`
+                }
+                colorScheme={colorScheme}
+                defaultSortKey="tue_vs_mon_ratio"
+                showWednesdayCols={false}
+                liveQuotes={tueLiveQuotes}
+                marketState={marketState}
+                liveLoading={tueLiveLoading}
+                liveError={tueLiveError}
+                liveSource={tueLiveSource}
+                liveUpdatedAt={tueLiveUpdatedAt}
+                liveRefreshIntervalSec={tueRefreshIntervalSec}
+                liveRefreshSelectAriaLabel="窗口二实时行情自动刷新间隔"
+                onRefreshLiveQuotes={() => void handleRefreshTueLiveQuotes()}
+                onLiveRefreshIntervalChange={setTueRefreshIntervalSec}
+                headerExtra={!window2Frozen ? refreshToolbar : undefined}
+                onBatchAddToTheme={onAddStocksToTheme}
+                onOpenKline={onOpenKline}
+              />
+            </div>
 
             {/* Window 1: Frozen Monday Candidate Pool */}
-            <MondayCandidatePoolSection
-              mode="wednesday"
-              runId={detail.id}
-              rows={candidateRows}
-              colorScheme={colorScheme}
-              isStatic={isStatic}
-              emptyText="该历史记录为旧版全量归档，未单独保存窗口一候选池快照"
-              exportUrl={(format) => api.getWednesdayExportUrl(detail.id, 'candidate', format)}
-              exportFilename={(format) =>
-                `wednesday_candidate_${detail.week_monday}.${format === 'csv' ? 'csv' : 'txt'}`
-              }
-              onAddStocksToTheme={onAddStocksToTheme}
-              onRowClick={(_, list, idx) => {
-                const stockList = list.map(toStockRowFromCandidate);
-                onOpenKline(stockList[idx], stockList, idx);
-              }}
-            />
+            <div className={activeSubTab === 'candidate' ? '' : 'hidden'} aria-hidden={activeSubTab !== 'candidate'}>
+              <MondayCandidatePoolSection
+                isActive={isActive && activeSubTab === 'candidate'}
+                mode="wednesday"
+                runId={detail.id}
+                rows={candidateRows}
+                colorScheme={colorScheme}
+                isStatic={isStatic}
+                emptyText="该历史记录为旧版全量归档，未单独保存窗口一候选池快照"
+                exportUrl={(format) => api.getWednesdayExportUrl(detail.id, 'candidate', format)}
+                exportFilename={(format) =>
+                  `wednesday_candidate_${detail.week_monday}.${format === 'csv' ? 'csv' : 'txt'}`
+                }
+                onAddStocksToTheme={onAddStocksToTheme}
+                onRowClick={(_, list, idx) => {
+                  const stockList = list.map(toStockRowFromCandidate);
+                  onOpenKline(stockList[idx], stockList, idx);
+                }}
+              />
+            </div>
           </>
         )}
       </div>

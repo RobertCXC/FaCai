@@ -1,7 +1,10 @@
-import React, { useState } from 'react';
+import React, { useRef } from 'react';
 import { History, PanelLeftClose, PanelLeftOpen, Trash2 } from 'lucide-react';
+import { usePreserveScroll } from '../../hooks/usePreserveScroll';
+import { useSidebarCollapsed } from '../../hooks/useSidebarCollapsed';
 
 export interface HistorySidebarShellProps<T> {
+  isPanelActive?: boolean;
   title: string;
   icon?: React.ReactNode;
   items: T[];
@@ -19,6 +22,7 @@ export interface HistorySidebarShellProps<T> {
 }
 
 export function HistorySidebarShell<T>({
+  isPanelActive = true,
   title,
   icon,
   items,
@@ -34,7 +38,9 @@ export function HistorySidebarShell<T>({
   hideOnMobile = false,
   renderItem,
 }: HistorySidebarShellProps<T>) {
-  const [collapsed, setCollapsed] = useState(false);
+  const [collapsed, setCollapsed] = useSidebarCollapsed();
+  const listRef = useRef<HTMLDivElement>(null);
+  usePreserveScroll(listRef, isPanelActive && !collapsed);
 
   const expandText = expandLabel ?? `展开${title}`;
   const collapseText = collapseLabel ?? `收起${title}`;
@@ -85,7 +91,7 @@ export function HistorySidebarShell<T>({
         </button>
       </div>
 
-      <div className="flex-1 overflow-y-auto p-2.5 space-y-1.5">
+      <div ref={listRef} className="flex-1 overflow-y-auto p-2.5 space-y-1.5">
         {items.length === 0 ? (
           <div className="text-center py-10 px-4 text-xs text-ink-muted leading-relaxed">
             {emptyText}

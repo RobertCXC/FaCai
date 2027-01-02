@@ -187,6 +187,7 @@ function matchesTuesdaySearch(
 }
 
 interface TuesdayWindow3SectionProps {
+  isActive?: boolean;
   detail: TuesdayRunDetail;
   rows: TuesdayWindow3Row[];
   window3Frozen: boolean;
@@ -213,6 +214,7 @@ interface TuesdayWindow3SectionProps {
 }
 
 export const TuesdayWindow3Section: React.FC<TuesdayWindow3SectionProps> = ({
+  isActive = true,
   detail,
   rows,
   window3Frozen,
@@ -524,6 +526,7 @@ export const TuesdayWindow3Section: React.FC<TuesdayWindow3SectionProps> = ({
 
   return (
     <WeeklyPoolTableSection
+      isActive={isActive}
       title="窗口三 · 周三突破周二最高价独立窗口"
       icon={
         <span className="inline-flex items-center justify-center w-5 h-5 rounded-md bg-brand/10 text-brand">
@@ -574,7 +577,7 @@ export const TuesdayWindow3Section: React.FC<TuesdayWindow3SectionProps> = ({
             title="自动刷新间隔"
             className="h-8 px-2 rounded-lg border border-control bg-canvas text-xs text-ink focus:outline-none focus:border-brand cursor-pointer"
           >
-            <option value={0}>手动刷新</option>
+            <option value={0}>手动筛选</option>
             <option value={10}>每 10 秒</option>
             <option value={30}>每 30 秒</option>
             <option value={60}>每 60 秒</option>
@@ -602,6 +605,7 @@ export const TuesdayWindow3Section: React.FC<TuesdayWindow3SectionProps> = ({
 };
 
 interface TuesdayWindow2SectionProps {
+  isActive?: boolean;
   detail: TuesdayRunDetail;
   rows: TuesdayMatchedRow[];
   window3Count: number;
@@ -610,7 +614,9 @@ interface TuesdayWindow2SectionProps {
   stateBadge: { label: string; cls: string } | null;
   refreshedAt: string;
   refreshLoading: boolean;
+  refreshIntervalSec: 0 | 10 | 30 | 60;
   onRefreshTuesday: () => void;
+  onRefreshIntervalChange: (sec: 0 | 10 | 30 | 60) => void;
   liveQuotes: Record<string, LiveQuote>;
   liveLoading: boolean;
   liveError: string | null;
@@ -625,6 +631,7 @@ interface TuesdayWindow2SectionProps {
 }
 
 export const TuesdayWindow2Section: React.FC<TuesdayWindow2SectionProps> = ({
+  isActive = true,
   detail,
   rows,
   window3Count,
@@ -633,7 +640,9 @@ export const TuesdayWindow2Section: React.FC<TuesdayWindow2SectionProps> = ({
   stateBadge,
   refreshedAt,
   refreshLoading,
+  refreshIntervalSec,
   onRefreshTuesday,
+  onRefreshIntervalChange,
   liveQuotes,
   liveLoading,
   liveError,
@@ -945,6 +954,7 @@ export const TuesdayWindow2Section: React.FC<TuesdayWindow2SectionProps> = ({
 
   return (
     <WeeklyPoolTableSection
+      isActive={isActive}
       title="窗口二 · 周二超周一总成交额池"
       countLabel={`当前剩余 ${rows.length} 只`}
       icon={window2Frozen ? <Lock className="w-3.5 h-3.5 text-brand" /> : undefined}
@@ -967,15 +977,31 @@ export const TuesdayWindow2Section: React.FC<TuesdayWindow2SectionProps> = ({
       }
       headerExtra={
         !window2Frozen ? (
-          <button
-            type="button"
-            disabled={refreshLoading}
-            onClick={onRefreshTuesday}
-            className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg bg-brand/10 hover:bg-brand/20 border border-brand/30 text-xs font-medium text-brand disabled:opacity-50 transition-colors cursor-pointer"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${refreshLoading ? 'animate-spin' : ''}`} />
-            {refreshLoading ? '刷新中...' : '刷新周二对比'}
-          </button>
+          <>
+            <button
+              type="button"
+              disabled={refreshLoading}
+              onClick={onRefreshTuesday}
+              className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg bg-brand/10 hover:bg-brand/20 border border-brand/30 text-xs font-medium text-brand disabled:opacity-50 transition-colors cursor-pointer"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${refreshLoading ? 'animate-spin' : ''}`} />
+              {refreshLoading ? '刷新中...' : '刷新周二对比'}
+            </button>
+            <select
+              value={refreshIntervalSec}
+              onChange={(e) =>
+                onRefreshIntervalChange(Number(e.target.value) as 0 | 10 | 30 | 60)
+              }
+              aria-label="周二见自动刷新间隔"
+              title="自动刷新间隔"
+              className="h-8 px-2 rounded-lg border border-control bg-canvas text-xs text-ink focus:outline-none focus:border-brand cursor-pointer"
+            >
+              <option value={0}>手动筛选</option>
+              <option value={10}>每 10 秒</option>
+              <option value={30}>每 30 秒</option>
+              <option value={60}>每 60 秒</option>
+            </select>
+          </>
         ) : undefined
       }
       liveLoading={liveLoading}

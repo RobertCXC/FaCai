@@ -1,8 +1,9 @@
 import React, { useCallback, useEffect, useId, useRef, useState } from 'react';
-import { Calendar, Flame, Lock, Play, TrendingUp } from 'lucide-react';
+import { ArrowRightLeft, Calendar, Flame, Layers, Play } from 'lucide-react';
 import { api } from '../api/client';
 import { useAutoRefresh } from '../hooks/useAutoRefresh';
 import { useLiveQuotes } from '../hooks/useLiveQuotes';
+import { usePreserveScroll } from '../hooks/usePreserveScroll';
 import type { LiveQuote } from '../utils/liveQuotes';
 import { TaskProgressBar } from './TaskProgressBar';
 import { MondayCandidatePoolSection } from './weekly/MondayCandidatePoolSection';
@@ -21,7 +22,32 @@ import type {
   TuesdayWindow3Row,
 } from '../types/screener';
 
+type TuesdaySubTab = 'window3' | 'window2' | 'candidate';
+
+const TUESDAY_SUBTAB_STORAGE_KEY = 'givemimoney.tuesday.subTab.v1';
+
+function loadSavedTuesdaySubTab(): TuesdaySubTab | null {
+  try {
+    const raw = window.localStorage.getItem(TUESDAY_SUBTAB_STORAGE_KEY);
+    if (raw === 'window3' || raw === 'window2' || raw === 'candidate') {
+      return raw;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function saveTuesdaySubTab(tab: TuesdaySubTab): void {
+  try {
+    window.localStorage.setItem(TUESDAY_SUBTAB_STORAGE_KEY, tab);
+  } catch {
+    // ignore storage errors
+  }
+}
+
 interface TuesdayWorkspaceProps {
+  isActive?: boolean;
   detail: TuesdayRunDetail | null;
   activeTask?: TaskStatus | null;
   colorScheme: ColorScheme;
@@ -118,6 +144,7 @@ function marketStateBadge(
 }
 
 export const TuesdayWorkspace: React.FC<TuesdayWorkspaceProps> = ({
+  isActive = true,
   detail,
   activeTask,
   colorScheme,
@@ -128,6 +155,18 @@ export const TuesdayWorkspace: React.FC<TuesdayWorkspaceProps> = ({
   onAddStocksToTheme,
   onDetailUpdated,
 }) => {
+  const mainRef = useRef<HTMLElement>(null);
+  usePreserveScroll(mainRef, isActive);
+
+  const hasSavedSubTabRef = useRef<boolean>(loadSavedTuesdaySubTab() !== null);
+  const [activeSubTab, setActiveSubTab] = useState<TuesdaySubTab>(
+    () => loadSavedTuesdaySubTab() ?? 'window3',
+  );
+  const handleSelectSubTab = useCallback((tab: TuesdaySubTab) => {
+    hasSavedSubTabRef.current = true;
+    saveTuesdaySubTab(tab);
+    setActiveSubTab(tab);
+  }, []);
   const [selectedWeekMonday, setSelectedWeekMonday] = useState<string>('');
   const [topNInput, setTopNInput] = useState<string>(String(DEFAULT_TUESDAY_TOP_N));
   const [topNTouched, setTopNTouched] = useState(false);
@@ -149,7 +188,6 @@ export const TuesdayWorkspace: React.FC<TuesdayWorkspaceProps> = ({
   const [quoteSource, setQuoteSource] = useState<string>('');
   const [refreshedAt, setRefreshedAt] = useState<string>('');
   const [wedRefreshedAt, setWedRefreshedAt] = useState<string>('');
-  const [statusMessage, setStatusMessage] = useState<string>('');
   const [refreshLoading, setRefreshLoading] = useState(false);
   const [refreshError, setRefreshError] = useState<string | null>(null);
   const [refreshIntervalSec, setRefreshIntervalSec] = useState<0 | 10 | 30 | 60>(0);
@@ -157,6 +195,7 @@ export const TuesdayWorkspace: React.FC<TuesdayWorkspaceProps> = ({
   const [w2RefreshIntervalSec, setW2RefreshIntervalSec] = useState<0 | 10 | 30 | 60>(0);
 
   const refreshReqRef = useRef<{ id: number; inFlight: boolean }>({ id: 0, inFlight: false });
+  const pendingRefreshRunIdRef = useRef<number | null>(null);
   const w3AutoFetchedRunIdRef = useRef<number | null>(null);
   const window3RowsRef = useRef<TuesdayWindow3Row[]>(window3Rows);
   window3RowsRef.current = window3Rows;
@@ -165,6 +204,10 @@ export const TuesdayWorkspace: React.FC<TuesdayWorkspaceProps> = ({
   matchedRowsRef.current = matchedRows;
   const detailRef = useRef<TuesdayRunDetail | null>(detail);
   detailRef.current = detail;
+  const isActiveRef = useRef(isActive);
+  isActiveRef.current = isActive;
+  const activeSubTabRef = useRef<TuesdaySubTab>(activeSubTab);
+  activeSubTabRef.current = activeSubTab;
 
   const isRefreshLiveTrading =
     marketState === 'trading' || marketState === 'wed_trading';
@@ -181,7 +224,7 @@ export const TuesdayWorkspace: React.FC<TuesdayWorkspaceProps> = ({
     reset: resetW3LiveQuotes,
   } = useLiveQuotes({
     items: window3Rows,
-    enabled: Boolean(detail),
+    enabled: isActive && Boolean(detail) && activeSubTab === 'window3',
     intervalSec:
       refreshIntervalSec > 0 && isRefreshLiveTrading ? 0 : w3RefreshIntervalSec,
     resetKey: detail?.id ?? null,
@@ -200,7 +243,7 @@ export const TuesdayWorkspace: React.FC<TuesdayWorkspaceProps> = ({
     reset: resetW2LiveQuotes,
   } = useLiveQuotes({
     items: matchedRows,
-    enabled: Boolean(detail),
+    enabled: isActive && Boolean(detail) && activeSubTab === 'window2',
     intervalSec:
       refreshIntervalSec > 0 && isRefreshLiveTrading ? 0 : w2RefreshIntervalSec,
     resetKey: detail?.id ?? null,
@@ -234,7 +277,6 @@ export const TuesdayWorkspace: React.FC<TuesdayWorkspaceProps> = ({
       setQuoteSource(res.quote_source || '');
       setRefreshedAt(res.refreshed_at || '');
       setWedRefreshedAt(res.wed_refreshed_at || '');
-      setStatusMessage(res.message || '');
 
       const nextQuotes: Record<string, LiveQuote> = {};
       const prevQuotes = w2LiveQuotesRef.current;
@@ -285,7 +327,12 @@ export const TuesdayWorkspace: React.FC<TuesdayWorkspaceProps> = ({
           : undefined,
       );
 
-      if (!isLivePhase && w2AutoFetchedRunIdRef.current !== cur.id) {
+      if (
+        !isLivePhase &&
+        isActiveRef.current &&
+        activeSubTabRef.current === 'window2' &&
+        w2AutoFetchedRunIdRef.current !== cur.id
+      ) {
         const missingW2 = nextMatched.filter((r) => Boolean(r.code) && !nextQuotes[r.code]);
         if (missingW2.length > 0) {
           w2AutoFetchedRunIdRef.current = cur.id;
@@ -329,7 +376,12 @@ export const TuesdayWorkspace: React.FC<TuesdayWorkspaceProps> = ({
           : undefined,
       );
 
-      if (res.market_state !== 'wed_trading' && w3AutoFetchedRunIdRef.current !== cur.id) {
+      if (
+        res.market_state !== 'wed_trading' &&
+        isActiveRef.current &&
+        activeSubTabRef.current === 'window3' &&
+        w3AutoFetchedRunIdRef.current !== cur.id
+      ) {
         const missingW3 = nextW3.filter((r) => Boolean(r.code) && !nextW3Quotes[r.code]);
         if (missingW3.length > 0) {
           w3AutoFetchedRunIdRef.current = cur.id;
@@ -357,7 +409,11 @@ export const TuesdayWorkspace: React.FC<TuesdayWorkspaceProps> = ({
     } catch (err: unknown) {
       if (refreshReqRef.current.id !== reqId) return;
       setRefreshError(err instanceof Error ? err.message : '周二见实时筛选刷新失败');
-      if (w2AutoFetchedRunIdRef.current !== cur.id) {
+      if (
+        isActiveRef.current &&
+        activeSubTabRef.current === 'window2' &&
+        w2AutoFetchedRunIdRef.current !== cur.id
+      ) {
         const missingW2 = matchedRowsRef.current.filter(
           (r) => Boolean(r.code) && !w2LiveQuotesRef.current[r.code],
         );
@@ -366,7 +422,11 @@ export const TuesdayWorkspace: React.FC<TuesdayWorkspaceProps> = ({
           void handleRefreshW2LiveQuotes({ itemsOverride: missingW2, merge: true });
         }
       }
-      if (w3AutoFetchedRunIdRef.current !== cur.id) {
+      if (
+        isActiveRef.current &&
+        activeSubTabRef.current === 'window3' &&
+        w3AutoFetchedRunIdRef.current !== cur.id
+      ) {
         const missingW3 = window3RowsRef.current.filter(
           (r) => Boolean(r.code) && !w3LiveQuotesRef.current[r.code],
         );
@@ -394,12 +454,12 @@ export const TuesdayWorkspace: React.FC<TuesdayWorkspaceProps> = ({
   useEffect(() => {
     refreshReqRef.current.id += 1;
     refreshReqRef.current.inFlight = false;
+    pendingRefreshRunIdRef.current = null;
     resetW3LiveQuotes();
     w3AutoFetchedRunIdRef.current = null;
     resetW2LiveQuotes();
     w2AutoFetchedRunIdRef.current = null;
     setRefreshError(null);
-    setStatusMessage('');
 
     if (!detail) {
       matchedRowsRef.current = [];
@@ -417,10 +477,12 @@ export const TuesdayWorkspace: React.FC<TuesdayWorkspaceProps> = ({
       return;
     }
 
-    matchedRowsRef.current = detail.matched_pool || [];
-    window3RowsRef.current = detail.window3_pool || [];
-    setWindow3Rows(detail.window3_pool || []);
-    setMatchedRows(detail.matched_pool || []);
+    const nextMatched = detail.matched_pool || [];
+    const nextW3 = detail.window3_pool || [];
+    matchedRowsRef.current = nextMatched;
+    window3RowsRef.current = nextW3;
+    setWindow3Rows(nextW3);
+    setMatchedRows(nextMatched);
     setWindow2Frozen(Boolean(detail.window2_frozen));
     setWindow3Frozen(Boolean(detail.window3_frozen));
     setAsOfTime(detail.last_as_of_time || '');
@@ -428,8 +490,61 @@ export const TuesdayWorkspace: React.FC<TuesdayWorkspaceProps> = ({
     setRefreshedAt(detail.last_refreshed_at || '');
     setWedRefreshedAt(detail.wed_last_refreshed_at || '');
     setMarketState(null);
-    void handleRefreshTuesday();
+    if (!hasSavedSubTabRef.current) {
+      setActiveSubTab(
+        nextW3.length > 0 ? 'window3' : nextMatched.length > 0 ? 'window2' : 'window3',
+      );
+    }
+    if (isActiveRef.current) {
+      void handleRefreshTuesday();
+    } else {
+      pendingRefreshRunIdRef.current = detail.id;
+    }
   }, [detail?.id]);
+
+  useEffect(() => {
+    if (!isActive || !detail) return;
+    if (pendingRefreshRunIdRef.current === detail.id) {
+      pendingRefreshRunIdRef.current = null;
+      void handleRefreshTuesday();
+    }
+  }, [isActive, detail, handleRefreshTuesday]);
+
+  // On-demand one-shot live quote hydration when activating Window 2 or Window 3 sub-tab in non-live phase
+  useEffect(() => {
+    if (!isActive || !detail || marketState == null) return;
+    if (activeSubTab === 'window2') {
+      const isLivePhase = marketState === 'trading' || marketState === 'wed_trading';
+      if (!isLivePhase && w2AutoFetchedRunIdRef.current !== detail.id) {
+        const missingW2 = matchedRowsRef.current.filter(
+          (r) => Boolean(r.code) && !w2LiveQuotesRef.current[r.code],
+        );
+        if (missingW2.length > 0) {
+          w2AutoFetchedRunIdRef.current = detail.id;
+          void handleRefreshW2LiveQuotes({ itemsOverride: missingW2, merge: true });
+        }
+      }
+    } else if (activeSubTab === 'window3') {
+      if (marketState !== 'wed_trading' && w3AutoFetchedRunIdRef.current !== detail.id) {
+        const missingW3 = window3RowsRef.current.filter(
+          (r) => Boolean(r.code) && !w3LiveQuotesRef.current[r.code],
+        );
+        if (missingW3.length > 0) {
+          w3AutoFetchedRunIdRef.current = detail.id;
+          void handleRefreshW3LiveQuotes({ itemsOverride: missingW3, merge: true });
+        }
+      }
+    }
+  }, [
+    isActive,
+    activeSubTab,
+    detail?.id,
+    marketState,
+    handleRefreshW2LiveQuotes,
+    handleRefreshW3LiveQuotes,
+    w2LiveQuotesRef,
+    w3LiveQuotesRef,
+  ]);
 
   useEffect(() => {
     if (!detail) return;
@@ -451,7 +566,7 @@ export const TuesdayWorkspace: React.FC<TuesdayWorkspaceProps> = ({
   useAutoRefresh(
     handleRefreshTuesday,
     refreshIntervalSec,
-    Boolean(detail) && !isClosedOrPreMarket,
+    isActive && Boolean(detail) && !isClosedOrPreMarket && activeSubTab !== 'candidate',
   );
 
   const handleStartSubmit = (e: React.FormEvent<HTMLFormElement>) => {
@@ -497,7 +612,7 @@ export const TuesdayWorkspace: React.FC<TuesdayWorkspaceProps> = ({
     : null;
 
   return (
-    <main className="flex-1 overflow-y-auto">
+    <main ref={mainRef} className="flex-1 overflow-y-auto">
       <div className="max-w-[1480px] mx-auto p-4 space-y-4">
         {/* Control Card */}
         <section className="bg-surface border border-hairline rounded-xl p-4 space-y-3">
@@ -631,162 +746,160 @@ export const TuesdayWorkspace: React.FC<TuesdayWorkspaceProps> = ({
           </section>
         ) : (
           <>
-            {/* Summary Metrics */}
-            <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-              <div className="bg-surface border border-hairline rounded-xl p-3">
-                <div className="text-[11px] text-ink-muted">基准交易周与数据源</div>
-                <div className="text-xs font-semibold text-ink mt-1 tabular-nums">
-                  周一 {detail.mon_date}（前高 {detail.prev_trade_date}）
-                </div>
-                <div className="text-[11px] text-ink-muted mt-0.5 tabular-nums truncate">
-                  周二 {detail.tue_date}
-                  {detail.wed_date ? ` → 周三 ${detail.wed_date.slice(5)}` : ''} ·{' '}
-                  {detail.data_source || '在线行情'}
-                </div>
-              </div>
-
-              <div className="bg-surface border border-hairline rounded-xl p-3">
-                <div className="text-[11px] text-ink-muted flex items-center gap-1">
-                  <Lock className="w-3 h-3 text-ink-muted" />
-                  窗口一 · 周一收盘冻结池
-                </div>
-                <div className="text-lg font-semibold text-ink mt-0.5 tabular-nums">
-                  {detail.candidate_pool.length}
-                  <span className="text-xs font-normal text-ink-muted ml-1">只</span>
-                </div>
-                <div className="text-[11px] text-ink-muted">
-                  Top {stats.monday_top_count ?? detail.top_n} 中 周一高 ≤ 前高
-                </div>
-              </div>
-
-              <div className="bg-surface border border-hairline rounded-xl p-3">
-                <div className="text-[11px] text-ink-secondary font-medium flex items-center gap-1">
-                  {window2Frozen && <Lock className="w-3 h-3 text-brand" />}
-                  窗口二 · 周二放量当前池
-                </div>
-                <div className="text-lg font-semibold text-ink mt-0.5 tabular-nums">
-                  {matchedRows.length}
-                  <span className="text-xs font-normal text-ink-muted ml-1">只</span>
-                </div>
-                <div className="text-[11px] text-ink-muted tabular-nums">
-                  {window2Frozen
-                    ? `周二收盘已冻结（已移出 ${window3Rows.length} 只至窗口三）`
-                    : asOfTime
-                      ? `周二 ${asOfTime}（当日额 > 周一总额）`
-                      : '待周二开盘实时筛选'}
-                </div>
-              </div>
-
-              <div className="bg-surface border border-brand/40 rounded-xl p-3">
-                <div className="text-[11px] text-brand font-medium flex items-center gap-1">
-                  <TrendingUp className="w-3 h-3" />
-                  窗口三 · 周三破周二高点（独立窗口）
-                </div>
-                <div className="text-lg font-bold text-brand mt-0.5 tabular-nums">
-                  {window3Rows.length}
-                  <span className="text-xs font-normal ml-1">只</span>
-                </div>
-                <div className="text-[11px] text-ink-muted tabular-nums">
-                  {window3Frozen
-                    ? `周三收盘已锁定（${wedAsOfTime || '15:00'} 停止转移）`
-                    : wedAsOfTime
-                      ? `周三 ${wedAsOfTime}（日内高 > 周二高，原子转移）`
-                      : detail.wed_date
-                        ? `待周三（${detail.wed_date}）盘中破高转移`
-                        : '对应周三休市'}
-                </div>
-              </div>
-            </section>
-
-            {/* Shared Live Refresh & Status Strip */}
-            {(refreshError || statusMessage) && (
-              <div className="space-y-2">
-                {refreshError && (
-                  <div className="px-3.5 py-2.5 rounded-xl bg-crimson/10 border border-crimson/30 text-xs text-crimson">
-                    {refreshError}
-                  </div>
-                )}
-                {statusMessage && (
-                  <div className="px-3.5 py-2.5 rounded-xl bg-surface border border-hairline text-xs text-ink-secondary flex items-center justify-between gap-3">
-                    <span>{statusMessage}</span>
-                    {stateBadge && (
-                      <span
-                        className={`inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-medium border shrink-0 ${stateBadge.cls}`}
-                      >
-                        {stateBadge.label}
-                      </span>
-                    )}
-                  </div>
-                )}
+            {refreshError && (
+              <div className="px-3.5 py-2.5 rounded-xl bg-crimson/10 border border-crimson/30 text-xs text-crimson">
+                {refreshError}
               </div>
             )}
 
-            <TuesdayWindow3Section
-              detail={detail}
-              rows={window3Rows}
-              window3Frozen={window3Frozen}
-              marketState={marketState}
-              stateBadge={stateBadge}
-              quoteSource={quoteSource}
-              refreshedAt={refreshedAt}
-              wedRefreshedAt={wedRefreshedAt}
-              refreshLoading={refreshLoading}
-              refreshIntervalSec={refreshIntervalSec}
-              onRefreshTuesday={() => void handleRefreshTuesday()}
-              onRefreshIntervalChange={setRefreshIntervalSec}
-              liveQuotes={w3LiveQuotes}
-              liveLoading={w3LiveLoading}
-              liveError={w3LiveError}
-              liveSource={w3LiveSource}
-              liveUpdatedAt={w3LiveUpdatedAt}
-              liveRefreshIntervalSec={w3RefreshIntervalSec}
-              onRefreshLiveQuotes={() => void handleRefreshW3LiveQuotes()}
-              onLiveRefreshIntervalChange={setW3RefreshIntervalSec}
-              colorScheme={colorScheme}
-              onAddStocksToTheme={onAddStocksToTheme}
-              onOpenKline={onOpenKline}
-            />
+            {/* Sub-Tab Bar */}
+            <div
+              className="bg-surface border border-hairline rounded-xl px-3 flex items-center gap-1 overflow-x-auto"
+              role="tablist"
+              aria-label="周二见数据窗口视图"
+            >
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeSubTab === 'window3'}
+                onClick={() => handleSelectSubTab('window3')}
+                className={`shrink-0 inline-flex items-center gap-1.5 px-3 py-2.5 text-xs border-b-2 transition-colors cursor-pointer ${
+                  activeSubTab === 'window3'
+                    ? 'border-brand text-brand font-semibold'
+                    : 'border-transparent text-ink-secondary hover:text-ink font-medium'
+                }`}
+              >
+                <ArrowRightLeft className="w-3.5 h-3.5" />
+                <span>窗口三 · 周三破周二高点</span>
+                <span className="font-mono tabular-nums text-[11px] px-1.5 py-0.2 rounded bg-subtle text-ink-secondary">
+                  {window3Rows.length}
+                </span>
+                {w3RefreshIntervalSec > 0 && (
+                  <span className="font-mono text-[10px] px-1.5 py-0.2 rounded-full bg-brand/10 text-brand">
+                    {activeSubTab === 'window3' ? `自动 ${w3RefreshIntervalSec}s` : '已暂停'}
+                  </span>
+                )}
+              </button>
 
-            <TuesdayWindow2Section
-              detail={detail}
-              rows={matchedRows}
-              window3Count={window3Rows.length}
-              window2Frozen={window2Frozen}
-              marketState={marketState}
-              stateBadge={stateBadge}
-              refreshedAt={refreshedAt}
-              refreshLoading={refreshLoading}
-              onRefreshTuesday={() => void handleRefreshTuesday()}
-              liveQuotes={w2LiveQuotes}
-              liveLoading={w2LiveLoading}
-              liveError={w2LiveError}
-              liveSource={w2LiveSource}
-              liveUpdatedAt={w2LiveUpdatedAt}
-              liveRefreshIntervalSec={w2RefreshIntervalSec}
-              onRefreshLiveQuotes={() => void handleRefreshW2LiveQuotes()}
-              onLiveRefreshIntervalChange={setW2RefreshIntervalSec}
-              colorScheme={colorScheme}
-              onAddStocksToTheme={onAddStocksToTheme}
-              onOpenKline={onOpenKline}
-            />
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeSubTab === 'window2'}
+                onClick={() => handleSelectSubTab('window2')}
+                className={`shrink-0 inline-flex items-center gap-1.5 px-3 py-2.5 text-xs border-b-2 transition-colors cursor-pointer ${
+                  activeSubTab === 'window2'
+                    ? 'border-brand text-brand font-semibold'
+                    : 'border-transparent text-ink-secondary hover:text-ink font-medium'
+                }`}
+              >
+                <Flame className="w-3.5 h-3.5" />
+                <span>窗口二 · 周二放量当前池</span>
+                <span className="font-mono tabular-nums text-[11px] px-1.5 py-0.2 rounded bg-subtle text-ink-secondary">
+                  {matchedRows.length}
+                </span>
+                {w2RefreshIntervalSec > 0 && (
+                  <span className="font-mono text-[10px] px-1.5 py-0.2 rounded-full bg-brand/10 text-brand">
+                    {activeSubTab === 'window2' ? `自动 ${w2RefreshIntervalSec}s` : '已暂停'}
+                  </span>
+                )}
+              </button>
 
-            <MondayCandidatePoolSection
-              mode="tuesday"
-              runId={detail.id}
-              rows={detail.candidate_pool}
-              badgeText={`周一 Top ${detail.top_n} ∩ 周一最高价 ≤ ${detail.prev_trade_date} 最高价`}
-              subtitle={`在 ${detail.mon_date} 收盘后冻结（Top ${stats.raw_top_count ?? detail.top_n} 剔除 ST/北交所/停牌 ${stats.excluded_in_top_count ?? 0} 只、不补足，有效 ${stats.monday_top_count ?? detail.top_n} 只），周二/周三均不重新计算 Top ${detail.top_n}`}
-              colorScheme={colorScheme}
-              exportUrl={(format) => api.getTuesdayExportUrl(detail.id, 'candidate', format)}
-              exportFilename={(format) =>
-                `tuesday_candidate_${detail.week_monday}.${format === 'csv' ? 'csv' : 'txt'}`
-              }
-              onAddStocksToTheme={onAddStocksToTheme}
-              onRowClick={(_, list, idx) => {
-                const stockList = list.map(toStockRowFromCandidate);
-                onOpenKline(stockList[idx], stockList, idx);
-              }}
-            />
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeSubTab === 'candidate'}
+                onClick={() => handleSelectSubTab('candidate')}
+                className={`shrink-0 inline-flex items-center gap-1.5 px-3 py-2.5 text-xs border-b-2 transition-colors cursor-pointer ${
+                  activeSubTab === 'candidate'
+                    ? 'border-brand text-brand font-semibold'
+                    : 'border-transparent text-ink-secondary hover:text-ink font-medium'
+                }`}
+              >
+                <Layers className="w-3.5 h-3.5" />
+                <span>窗口一 · 周一收盘冻结池</span>
+                <span className="font-mono tabular-nums text-[11px] px-1.5 py-0.2 rounded bg-subtle text-ink-secondary">
+                  {detail.candidate_pool.length}
+                </span>
+              </button>
+            </div>
+
+            <div className={activeSubTab === 'window3' ? '' : 'hidden'} aria-hidden={activeSubTab !== 'window3'}>
+              <TuesdayWindow3Section
+                isActive={isActive && activeSubTab === 'window3'}
+                detail={detail}
+                rows={window3Rows}
+                window3Frozen={window3Frozen}
+                marketState={marketState}
+                stateBadge={stateBadge}
+                quoteSource={quoteSource}
+                refreshedAt={refreshedAt}
+                wedRefreshedAt={wedRefreshedAt}
+                refreshLoading={refreshLoading}
+                refreshIntervalSec={refreshIntervalSec}
+                onRefreshTuesday={() => void handleRefreshTuesday()}
+                onRefreshIntervalChange={setRefreshIntervalSec}
+                liveQuotes={w3LiveQuotes}
+                liveLoading={w3LiveLoading}
+                liveError={w3LiveError}
+                liveSource={w3LiveSource}
+                liveUpdatedAt={w3LiveUpdatedAt}
+                liveRefreshIntervalSec={w3RefreshIntervalSec}
+                onRefreshLiveQuotes={() => void handleRefreshW3LiveQuotes()}
+                onLiveRefreshIntervalChange={setW3RefreshIntervalSec}
+                colorScheme={colorScheme}
+                onAddStocksToTheme={onAddStocksToTheme}
+                onOpenKline={onOpenKline}
+              />
+            </div>
+
+            <div className={activeSubTab === 'window2' ? '' : 'hidden'} aria-hidden={activeSubTab !== 'window2'}>
+              <TuesdayWindow2Section
+                isActive={isActive && activeSubTab === 'window2'}
+                detail={detail}
+                rows={matchedRows}
+                window3Count={window3Rows.length}
+                window2Frozen={window2Frozen}
+                marketState={marketState}
+                stateBadge={stateBadge}
+                refreshedAt={refreshedAt}
+                refreshLoading={refreshLoading}
+                refreshIntervalSec={refreshIntervalSec}
+                onRefreshTuesday={() => void handleRefreshTuesday()}
+                onRefreshIntervalChange={setRefreshIntervalSec}
+                liveQuotes={w2LiveQuotes}
+                liveLoading={w2LiveLoading}
+                liveError={w2LiveError}
+                liveSource={w2LiveSource}
+                liveUpdatedAt={w2LiveUpdatedAt}
+                liveRefreshIntervalSec={w2RefreshIntervalSec}
+                onRefreshLiveQuotes={() => void handleRefreshW2LiveQuotes()}
+                onLiveRefreshIntervalChange={setW2RefreshIntervalSec}
+                colorScheme={colorScheme}
+                onAddStocksToTheme={onAddStocksToTheme}
+                onOpenKline={onOpenKline}
+              />
+            </div>
+
+            <div className={activeSubTab === 'candidate' ? '' : 'hidden'} aria-hidden={activeSubTab !== 'candidate'}>
+              <MondayCandidatePoolSection
+                isActive={isActive && activeSubTab === 'candidate'}
+                mode="tuesday"
+                runId={detail.id}
+                rows={detail.candidate_pool}
+                badgeText={`周一 Top ${detail.top_n} ∩ 周一最高价 ≤ ${detail.prev_trade_date} 最高价`}
+                subtitle={`在 ${detail.mon_date} 收盘后冻结（Top ${stats.raw_top_count ?? detail.top_n} 剔除 ST/北交所/停牌 ${stats.excluded_in_top_count ?? 0} 只、不补足，有效 ${stats.monday_top_count ?? detail.top_n} 只），周二/周三均不重新计算 Top ${detail.top_n}`}
+                colorScheme={colorScheme}
+                exportUrl={(format) => api.getTuesdayExportUrl(detail.id, 'candidate', format)}
+                exportFilename={(format) =>
+                  `tuesday_candidate_${detail.week_monday}.${format === 'csv' ? 'csv' : 'txt'}`
+                }
+                onAddStocksToTheme={onAddStocksToTheme}
+                onRowClick={(_, list, idx) => {
+                  const stockList = list.map(toStockRowFromCandidate);
+                  onOpenKline(stockList[idx], stockList, idx);
+                }}
+              />
+            </div>
           </>
         )}
       </div>

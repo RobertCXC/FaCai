@@ -15,6 +15,7 @@ export type HistorySelection =
   | { kind: 'run'; id: number };
 
 interface HistorySidebarProps {
+  isPanelActive?: boolean;
   batches: BatchSummary[];
   standaloneRuns: RunSummary[];
   strategies?: StrategyInfo[];
@@ -30,6 +31,7 @@ type HistoryEntry =
   | { kind: 'run'; created_at: string; id: number; run: RunSummary };
 
 export const HistorySidebar: React.FC<HistorySidebarProps> = ({
+  isPanelActive = true,
   batches,
   standaloneRuns,
   strategies = FALLBACK_STRATEGIES,
@@ -64,6 +66,7 @@ export const HistorySidebar: React.FC<HistorySidebarProps> = ({
 
   return (
     <HistorySidebarShell
+      isPanelActive={isPanelActive}
       title="运行历史"
       items={timeline}
       getKey={(entry) => `${entry.kind}-${entry.id}`}

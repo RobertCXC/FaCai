@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import {
   Archive,
   ArchiveRestore,
@@ -10,9 +10,12 @@ import {
   Trash2,
   Upload,
 } from 'lucide-react';
+import { usePreserveScroll } from '../../hooks/usePreserveScroll';
+import { useSidebarCollapsed } from '../../hooks/useSidebarCollapsed';
 import type { Theme, ThemeMarketType } from '../../types/screener';
 
 interface ThemeSidebarProps {
+  isActive?: boolean;
   market: ThemeMarketType;
   onMarketChange: (market: ThemeMarketType) => void;
   includeArchived: boolean;
@@ -29,6 +32,7 @@ interface ThemeSidebarProps {
 }
 
 export const ThemeSidebar: React.FC<ThemeSidebarProps> = ({
+  isActive = true,
   market,
   onMarketChange,
   includeArchived,
@@ -43,7 +47,7 @@ export const ThemeSidebar: React.FC<ThemeSidebarProps> = ({
   onDeleteTheme,
   onOpenImport,
 }) => {
-  const [collapsed, setCollapsed] = useState(false);
+  const [collapsed, setCollapsed] = useSidebarCollapsed();
   const [showCreateForm, setShowCreateForm] = useState(false);
   const [newThemeName, setNewThemeName] = useState('');
   const [newThemeDesc, setNewThemeDesc] = useState('');
@@ -53,6 +57,8 @@ export const ThemeSidebar: React.FC<ThemeSidebarProps> = ({
   const [editThemeName, setEditThemeName] = useState('');
   const [editThemeDesc, setEditThemeDesc] = useState('');
   const [confirmDeleteThemeId, setConfirmDeleteThemeId] = useState<number | null>(null);
+  const listRef = useRef<HTMLDivElement>(null);
+  usePreserveScroll(listRef, isActive && !collapsed);
 
   const handleCreateSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -203,7 +209,7 @@ export const ThemeSidebar: React.FC<ThemeSidebarProps> = ({
       </div>
 
       {/* Theme List */}
-      <div className="flex-1 overflow-y-auto p-2.5 space-y-1.5">
+      <div ref={listRef} className="flex-1 overflow-y-auto p-2.5 space-y-1.5">
         {loadingThemes && themes.length === 0 ? (
           <div className="py-10 flex justify-center text-ink-muted">
             <Loader2 className="w-4 h-4 animate-spin" />

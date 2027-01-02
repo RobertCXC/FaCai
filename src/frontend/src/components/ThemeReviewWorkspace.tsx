@@ -9,6 +9,7 @@ import {
 } from 'lucide-react';
 import { api } from '../api/client';
 import { useLiveQuotes } from '../hooks/useLiveQuotes';
+import { usePreserveScroll } from '../hooks/usePreserveScroll';
 import { normalizeAshareCode6 } from '../utils/stockCode';
 import { EmptyState, ErrorBanner } from './common/StatusStates';
 import { compareStockTaxonomy } from './StockThemeCell';
@@ -40,6 +41,7 @@ const THEME_SORT_LABELS: Record<ThemeSortKey, string> = {
 };
 
 interface ThemeReviewWorkspaceProps {
+  isActive?: boolean;
   initialTarget?: { market: ThemeMarketType; themeId: number } | null;
   colorScheme?: ColorScheme;
   onConsumeInitialTarget?: () => void;
@@ -57,12 +59,16 @@ interface ThemeReviewWorkspaceProps {
 }
 
 export const ThemeReviewWorkspace: React.FC<ThemeReviewWorkspaceProps> = ({
+  isActive = true,
   initialTarget,
   colorScheme = 'cn',
   onConsumeInitialTarget,
   onInspectAppearance,
   onOpenKline,
 }) => {
+  const mainRef = useRef<HTMLElement>(null);
+  usePreserveScroll(mainRef, isActive);
+
   const [market, setMarket] = useState<ThemeMarketType>(initialTarget?.market ?? 'ashare');
   const [includeArchived, setIncludeArchived] = useState(false);
   const [themes, setThemes] = useState<Theme[]>([]);
@@ -76,6 +82,7 @@ export const ThemeReviewWorkspace: React.FC<ThemeReviewWorkspaceProps> = ({
   const [stocks, setStocks] = useState<ThemeStockItem[]>([]);
   const [loadingStocks, setLoadingStocks] = useState(false);
   const [searchFilter, setSearchFilter] = useState('');
+  const [debouncedUsSearch, setDebouncedUsSearch] = useState('');
   const [relevanceFilter, setRelevanceFilter] = useState<RelevanceType | ''>('');
   const [characterFilter, setCharacterFilter] = useState<CharacterType | ''>('');
   const [recognitionFilter, setRecognitionFilter] = useState<RecognitionType | ''>('');
@@ -154,6 +161,22 @@ export const ThemeReviewWorkspace: React.FC<ThemeReviewWorkspaceProps> = ({
     }
   }, [market]);
 
+  useEffect(() => {
+    if (market !== 'us') {
+      setDebouncedUsSearch('');
+      return;
+    }
+    const trimmed = searchFilter.trim();
+    if (!trimmed) {
+      setDebouncedUsSearch('');
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setDebouncedUsSearch(trimmed);
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, [market, searchFilter]);
+
   const loadStocks = useCallback(async () => {
     if (!selectedThemeId) {
       setStocks([]);
@@ -162,7 +185,7 @@ export const ThemeReviewWorkspace: React.FC<ThemeReviewWorkspaceProps> = ({
     setLoadingStocks(true);
     try {
       const rows = await api.listThemeStocks(selectedThemeId, {
-        search: market === 'ashare' ? undefined : searchFilter,
+        search: market === 'ashare' ? undefined : debouncedUsSearch,
         relevance: relevanceFilter,
         character: characterFilter,
         recognition: recognitionFilter,
@@ -173,7 +196,7 @@ export const ThemeReviewWorkspace: React.FC<ThemeReviewWorkspaceProps> = ({
     } finally {
       setLoadingStocks(false);
     }
-  }, [selectedThemeId, market, searchFilter, relevanceFilter, characterFilter, recognitionFilter]);
+  }, [selectedThemeId, market, debouncedUsSearch, relevanceFilter, characterFilter, recognitionFilter]);
 
   useEffect(() => {
     void loadStocks();
@@ -209,7 +232,7 @@ export const ThemeReviewWorkspace: React.FC<ThemeReviewWorkspaceProps> = ({
     refresh: handleRefreshLiveQuotes,
   } = useLiveQuotes({
     items: liveQuoteItems,
-    enabled: selectedTheme?.market === 'ashare' && stocks.length > 0,
+    enabled: isActive && selectedTheme?.market === 'ashare' && stocks.length > 0,
     intervalSec: refreshIntervalSec,
     resetKey: selectedThemeId,
     autoFetchKey:
@@ -221,7 +244,7 @@ export const ThemeReviewWorkspace: React.FC<ThemeReviewWorkspaceProps> = ({
 
   // Fetch core concepts for newly visible A-share theme stocks.
   useEffect(() => {
-    if (market !== 'ashare' || !stocksKey) return;
+    if (!isActive || market !== 'ashare' || !stocksKey) return;
     const missingCodes: string[] = [];
     for (const code6 of stocksKey.split(',')) {
       if (!code6) continue;
@@ -253,7 +276,7 @@ export const ThemeReviewWorkspace: React.FC<ThemeReviewWorkspaceProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [market, stocksKey]);
+  }, [isActive, market, stocksKey]);
 
   const displayedStocks = useMemo(() => {
     let filtered = stocks;
@@ -478,6 +501,7 @@ export const ThemeReviewWorkspace: React.FC<ThemeReviewWorkspaceProps> = ({
   return (
     <div className="flex-1 flex overflow-hidden">
       <ThemeSidebar
+        isActive={isActive}
         market={market}
         onMarketChange={setMarket}
         includeArchived={includeArchived}
@@ -493,7 +517,7 @@ export const ThemeReviewWorkspace: React.FC<ThemeReviewWorkspaceProps> = ({
         onOpenImport={() => setShowImportModal(true)}
       />
 
-      <main className="flex-1 overflow-y-auto">
+      <main ref={mainRef} className="flex-1 overflow-y-auto">
         <div className="max-w-[1480px] mx-auto p-4 lg:p-5 space-y-4">
           {bannerError && (
             <ErrorBanner message={bannerError} onDismiss={() => setBannerError(null)} />

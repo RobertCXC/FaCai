@@ -5,6 +5,7 @@ import { formatShortTime } from '../utils/format';
 import { HistorySidebarShell } from './common/HistorySidebarShell';
 
 interface WednesdayHistorySidebarProps {
+  isPanelActive?: boolean;
   runs: WednesdayRunSummary[];
   selectedId: number | null;
   onSelectRun: (runId: number) => void;
@@ -12,6 +13,7 @@ interface WednesdayHistorySidebarProps {
 }
 
 export const WednesdayHistorySidebar: React.FC<WednesdayHistorySidebarProps> = ({
+  isPanelActive = true,
   runs,
   selectedId,
   onSelectRun,
@@ -19,6 +21,7 @@ export const WednesdayHistorySidebar: React.FC<WednesdayHistorySidebarProps> = (
 }) => {
   return (
     <HistorySidebarShell
+      isPanelActive={isPanelActive}
       title="历史记录"
       expandLabel="展开周三见历史"
       collapseLabel="收起周三见历史"

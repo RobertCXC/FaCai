@@ -71,10 +71,12 @@ export function useLiveQuotes({
     controller: AbortController | null;
     inFlight: boolean;
   }>({ id: 0, controller: null, inFlight: false });
+  const lastAutoFetchedKeyRef = useRef<string | number | null>(null);
 
   const reset = useCallback(() => {
     reqRef.current.controller?.abort();
     reqRef.current = { id: reqRef.current.id + 1, controller: null, inFlight: false };
+    lastAutoFetchedKeyRef.current = null;
     quotesRef.current = {};
     setQuotes({});
     setSource('');
@@ -149,8 +151,25 @@ export function useLiveQuotes({
   }, [resetKey, reset]);
 
   useEffect(() => {
-    if (!enabled || autoFetchKey == null || autoFetchKey === '') return;
-    void refresh();
+    if (!enabled) {
+      reqRef.current.controller?.abort();
+      if (reqRef.current.inFlight) {
+        reqRef.current.inFlight = false;
+        setLoading(false);
+      }
+      return;
+    }
+    if (autoFetchKey == null || autoFetchKey === '') return;
+    if (lastAutoFetchedKeyRef.current === autoFetchKey) return;
+    let cancelled = false;
+    void refresh().then(() => {
+      if (!cancelled && !reqRef.current.controller?.signal.aborted) {
+        lastAutoFetchedKeyRef.current = autoFetchKey;
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
   }, [enabled, autoFetchKey, refresh]);
 
   useAutoRefresh(

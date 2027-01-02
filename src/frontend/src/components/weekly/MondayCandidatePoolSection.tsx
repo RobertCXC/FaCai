@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ChevronDown,
   ChevronUp,
@@ -12,6 +12,7 @@ import {
   Search,
 } from 'lucide-react';
 import { downloadExportFile } from '../../api/client';
+import { usePreserveScroll } from '../../hooks/usePreserveScroll';
 import { useTableSelection } from '../../hooks/useTableSelection';
 import type { ColorScheme } from '../../types/screener';
 import { getPriceChangeTextClass } from '../../utils/colorScheme';
@@ -57,6 +58,7 @@ type CandidateSortKey =
 const PAGE_SIZE = 100;
 
 interface MondayCandidatePoolSectionProps<TRow extends MondayCandidateBaseRow> {
+  isActive?: boolean;
   mode: 'tuesday' | 'wednesday';
   runId: number;
   rows: TRow[];
@@ -72,6 +74,7 @@ interface MondayCandidatePoolSectionProps<TRow extends MondayCandidateBaseRow> {
 }
 
 export function MondayCandidatePoolSection<TRow extends MondayCandidateBaseRow>({
+  isActive = true,
   mode,
   runId,
   rows,
@@ -91,6 +94,8 @@ export function MondayCandidatePoolSection<TRow extends MondayCandidateBaseRow>(
   const [sortAsc, setSortAsc] = useState(true);
   const [page, setPage] = useState(1);
   const [exportError, setExportError] = useState<string | null>(null);
+  const tableScrollRef = useRef<HTMLDivElement>(null);
+  usePreserveScroll(tableScrollRef, isActive && open);
 
   const filteredCandidates = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -302,7 +307,10 @@ export function MondayCandidatePoolSection<TRow extends MondayCandidateBaseRow>(
           </div>
         ) : (
           <div className="space-y-2">
-            <div className="overflow-x-auto max-h-[520px] overflow-y-auto border border-hairline rounded-lg">
+            <div
+              ref={tableScrollRef}
+              className="overflow-x-auto max-h-[520px] overflow-y-auto border border-hairline rounded-lg"
+            >
               <table className="w-full text-xs text-left border-collapse">
                 <thead className="sticky top-0 z-10 bg-canvas border-b border-hairline text-ink-secondary">
                   <tr className="whitespace-nowrap">

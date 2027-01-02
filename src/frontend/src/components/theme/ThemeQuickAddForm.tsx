@@ -30,6 +30,8 @@ export const ThemeQuickAddForm: React.FC<ThemeQuickAddFormProps> = ({
   const [lookupError, setLookupError] = useState<string | null>(null);
   const [lookingUp, setLookingUp] = useState(false);
   const lookupSeqRef = useRef(0);
+  const inFlightLookupKeyRef = useRef<string | null>(null);
+  const lastLookupRef = useRef<{ key: string; at: number; ok: boolean } | null>(null);
 
   const [addRelevance, setAddRelevance] = useState<RelevanceType | ''>('');
   const [addCharacter, setAddCharacter] = useState<CharacterType | ''>('');
@@ -41,6 +43,8 @@ export const ThemeQuickAddForm: React.FC<ThemeQuickAddFormProps> = ({
 
   useEffect(() => {
     lookupSeqRef.current += 1;
+    inFlightLookupKeyRef.current = null;
+    lastLookupRef.current = null;
     setSymbolInput('');
     setLookupResult(null);
     setLookupError(null);
@@ -55,6 +59,8 @@ export const ThemeQuickAddForm: React.FC<ThemeQuickAddFormProps> = ({
 
   useEffect(() => {
     lookupSeqRef.current += 1;
+    inFlightLookupKeyRef.current = null;
+    lastLookupRef.current = null;
     setLookupResult(null);
     setLookupError(null);
     setLookingUp(false);
@@ -62,27 +68,52 @@ export const ThemeQuickAddForm: React.FC<ThemeQuickAddFormProps> = ({
     setAddLogic('');
   }, [themeId]);
 
-  const handleLookupSymbol = async (raw: string) => {
+  const handleLookupSymbol = async (raw: string, source: 'blur' | 'click') => {
     const trimmed = raw.trim();
-    const seq = ++lookupSeqRef.current;
     if (!trimmed) {
+      lookupSeqRef.current += 1;
+      inFlightLookupKeyRef.current = null;
+      lastLookupRef.current = null;
       setLookupResult(null);
       setLookupError(null);
       return;
     }
+
+    const key = `${market}:${trimmed.toUpperCase()}`;
+    if (inFlightLookupKeyRef.current === key) {
+      return;
+    }
+    const last = lastLookupRef.current;
+    const now = Date.now();
+    if (last && last.key === key) {
+      // Avoid duplicate requests when onBlur + onClick fire in the same interaction,
+      // or when blurring again after a successful lookup for unchanged input.
+      if (now - last.at < 350 || (source === 'blur' && last.ok)) {
+        return;
+      }
+    }
+
+    const seq = ++lookupSeqRef.current;
+    inFlightLookupKeyRef.current = key;
+    lastLookupRef.current = { key, at: now, ok: false };
     setLookingUp(true);
     setLookupError(null);
     try {
       const res = await api.lookupStock(trimmed, market);
       if (seq === lookupSeqRef.current) {
         setLookupResult(res);
+        lastLookupRef.current = { key, at: Date.now(), ok: true };
       }
     } catch (err: unknown) {
       if (seq === lookupSeqRef.current) {
         setLookupResult(null);
         setLookupError(err instanceof Error ? err.message : '行情校验失败');
+        lastLookupRef.current = { key, at: Date.now(), ok: false };
       }
     } finally {
+      if (inFlightLookupKeyRef.current === key) {
+        inFlightLookupKeyRef.current = null;
+      }
       if (seq === lookupSeqRef.current) {
         setLookingUp(false);
       }
@@ -93,6 +124,8 @@ export const ThemeQuickAddForm: React.FC<ThemeQuickAddFormProps> = ({
     e.preventDefault();
     if (!themeId || !symbolInput.trim()) return;
     lookupSeqRef.current += 1;
+    inFlightLookupKeyRef.current = null;
+    lastLookupRef.current = null;
     setLookingUp(false);
     setAddingStock(true);
     onClearBannerError();
@@ -107,6 +140,8 @@ export const ThemeQuickAddForm: React.FC<ThemeQuickAddFormProps> = ({
         core_logic: addLogic.trim(),
       });
       lookupSeqRef.current += 1;
+      inFlightLookupKeyRef.current = null;
+      lastLookupRef.current = null;
       setSymbolInput('');
       setLookupResult(null);
       setAddSubTheme('');
@@ -148,10 +183,11 @@ export const ThemeQuickAddForm: React.FC<ThemeQuickAddFormProps> = ({
             value={symbolInput}
             onChange={(e) => {
               setSymbolInput(e.target.value);
+              lastLookupRef.current = null;
               if (lookupResult) setLookupResult(null);
               if (lookupError) setLookupError(null);
             }}
-            onBlur={() => void handleLookupSymbol(symbolInput)}
+            onBlur={() => void handleLookupSymbol(symbolInput, 'blur')}
             placeholder={
               market === 'ashare' ? '输入代码如 600519 / 300750' : '输入代码如 NVDA / BRK.B'
             }
@@ -160,7 +196,8 @@ export const ThemeQuickAddForm: React.FC<ThemeQuickAddFormProps> = ({
           <button
             type="button"
             disabled={lookingUp || !symbolInput.trim()}
-            onClick={() => void handleLookupSymbol(symbolInput)}
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => void handleLookupSymbol(symbolInput, 'click')}
             className="h-8 px-3 rounded-lg bg-surface hover:bg-row-hover border border-control text-[11px] font-medium text-ink-secondary hover:text-ink disabled:opacity-40 cursor-pointer"
           >
             {lookingUp ? '校验中...' : '校验'}
