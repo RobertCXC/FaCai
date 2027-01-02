@@ -12,7 +12,7 @@ import {
 } from 'lucide-react';
 import { usePreserveScroll } from '../../hooks/usePreserveScroll';
 import { useSidebarCollapsed } from '../../hooks/useSidebarCollapsed';
-import type { Theme, ThemeMarketType } from '../../types/screener';
+import type { Theme, ThemeMarketType } from '../../types/theme';
 
 interface ThemeSidebarProps {
   isActive?: boolean;

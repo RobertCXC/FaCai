@@ -21,7 +21,7 @@ import {
 import type {
   Theme,
   ThemeStockItem,
-} from '../types/screener';
+} from '../types/theme';
 
 interface ThemeMindMapProps {
   theme: Theme;

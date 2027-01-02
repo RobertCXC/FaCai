@@ -11,16 +11,15 @@ import {
   TuesdayWindow2Section,
   TuesdayWindow3Section,
 } from './weekly/TuesdayWindowSections';
+import type { ColorScheme } from '../types/common';
+import type { StockRow, TaskStatus } from '../types/screener';
 import type {
-  ColorScheme,
-  StockRow,
-  TaskStatus,
   TuesdayCandidateRow,
   TuesdayMarketState,
   TuesdayMatchedRow,
   TuesdayRunDetail,
   TuesdayWindow3Row,
-} from '../types/screener';
+} from '../types/weeklyWindow';
 
 type TuesdaySubTab = 'window3' | 'window2' | 'candidate';
 

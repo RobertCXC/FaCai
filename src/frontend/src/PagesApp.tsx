@@ -22,7 +22,7 @@ import {
   type MarketType,
   type StockRow,
   type StrategyInfo,
-} from './types/screener';
+} from './types';
 import { formatCstDateTime } from './utils/format';
 import {
   buildExternalKlineUrl,

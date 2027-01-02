@@ -2,7 +2,7 @@ import type {
   CharacterType,
   RecognitionType,
   RelevanceType,
-} from '../types/screener';
+} from '../types/theme';
 
 /**
  * Shared crisp Apple/Notion light-mode palette tokens for UI & chart libraries.

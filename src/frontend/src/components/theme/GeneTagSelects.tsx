@@ -11,7 +11,7 @@ import {
   type CharacterType,
   type RecognitionType,
   type RelevanceType,
-} from '../../types/screener';
+} from '../../types/theme';
 
 interface GeneTagSelectsProps {
   relevance: RelevanceType | '';

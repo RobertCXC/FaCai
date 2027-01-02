@@ -1,4 +1,4 @@
-import type { MarketType } from '../types/screener';
+import type { MarketType } from '../types/common';
 
 export function normalizeAshareCode6(symbol: string): string {
   const s = symbol.trim().toUpperCase();

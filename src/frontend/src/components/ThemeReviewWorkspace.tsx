@@ -17,18 +17,17 @@ import { ThemeImportModal } from './ThemeImportModal';
 import { ThemeQuickAddForm } from './theme/ThemeQuickAddForm';
 import { ThemeSidebar } from './theme/ThemeSidebar';
 import { ThemeStocksTable, type ThemeSortKey } from './theme/ThemeStocksTable';
+import type { ColorScheme, LongbridgeStatus } from '../types/common';
+import type { StockRow } from '../types/screener';
 import type {
   CharacterType,
-  ColorScheme,
-  LongbridgeStatus,
   RecognitionType,
   RelevanceType,
-  StockRow,
   Theme,
   ThemeMarketType,
   ThemePushLongbridgeResponse,
   ThemeStockItem,
-} from '../types/screener';
+} from '../types/theme';
 
 const THEME_SORT_LABELS: Record<ThemeSortKey, string> = {
   taxonomy: '核心主题',

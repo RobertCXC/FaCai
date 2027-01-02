@@ -37,7 +37,6 @@ const (
 	defaultTencentKlineURL    = "https://proxy.finance.qq.com/ifzqgtimg/appstock/app/newfqkline/get"
 	defaultEastmoneyClistURL  = "https://push2.eastmoney.com/api/qt/clist/get"
 	defaultEastmoneyKlineURL  = "https://push2his.eastmoney.com/api/qt/stock/kline/get"
-	defaultSinaListURL        = "https://vip.stock.finance.sina.com.cn/quotes_service/api/json_v2.php/Market_Center.getHQNodeData"
 	defaultTradingViewScanURL = "https://scanner.tradingview.com/america/scan"
 	defaultYahooChartBaseURL  = "https://query1.finance.yahoo.com/v8/finance/chart"
 	defaultTencentQuoteURL    = "https://qt.gtimg.cn/q="
@@ -68,7 +67,7 @@ func mustLoadLocation(name string, fallbackOffset int) *time.Location {
 // Eastmoney parts[5] is hands) for exact parity with legacy Python golden outputs.
 type Bar = series.Bar
 
-// AShareSnapshot holds a single A-share market snapshot row from Tencent, Eastmoney, or Sina.
+// AShareSnapshot holds a single A-share market snapshot row from Tencent or Eastmoney.
 type AShareSnapshot struct {
 	Code         string   `json:"code"`
 	Symbol       string   `json:"symbol"`
@@ -99,7 +98,7 @@ type AShareSnapshot struct {
 // AShareSnapshotOptions configures FetchAShareSnapshots.
 type AShareSnapshotOptions struct {
 	Strategy string
-	// EarlyStopMinAmountYi stops Tencent/Sina pagination once daily turnover drops below
+	// EarlyStopMinAmountYi stops Tencent/Eastmoney pagination once daily turnover drops below
 	// this threshold in 亿元 (1e8 yuan). When <= 0, the full market is scanned without early stop.
 	EarlyStopMinAmountYi float64
 	UseProxy             bool
@@ -205,7 +204,6 @@ type Endpoints struct {
 	TencentKlineURL    string
 	EastmoneyClistURL  string
 	EastmoneyKlineURL  string
-	SinaListURL        string
 	TradingViewScanURL string
 	YahooChartBaseURL  string
 	TencentQuoteURL    string
@@ -225,9 +223,6 @@ func (e Endpoints) withDefaults() Endpoints {
 	}
 	if e.EastmoneyKlineURL == "" {
 		e.EastmoneyKlineURL = defaultEastmoneyKlineURL
-	}
-	if e.SinaListURL == "" {
-		e.SinaListURL = defaultSinaListURL
 	}
 	if e.TradingViewScanURL == "" {
 		e.TradingViewScanURL = defaultTradingViewScanURL

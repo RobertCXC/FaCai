@@ -1,6 +1,6 @@
 import React from 'react';
 import { Clock, Lock } from 'lucide-react';
-import type { TuesdayRunSummary } from '../types/screener';
+import type { TuesdayRunSummary } from '../types/weeklyWindow';
 import { formatShortTime } from '../utils/format';
 import { HistorySidebarShell } from './common/HistorySidebarShell';
 

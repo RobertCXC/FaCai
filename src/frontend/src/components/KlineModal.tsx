@@ -28,8 +28,8 @@ import type {
   KlineIntervalType,
   KlineResponse,
   MarketType,
-  StockRow,
-} from '../types/screener';
+} from '../types/common';
+import type { StockRow } from '../types/screener';
 import { getAppearanceBadgeTone } from './AppearanceBadge';
 
 const NAV_HINT_DISMISSED_KEY = 'givememoney.klineNavHintDismissed.v2';

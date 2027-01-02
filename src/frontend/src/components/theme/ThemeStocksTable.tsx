@@ -10,16 +10,16 @@ import {
   Trash2,
 } from 'lucide-react';
 import { openExternalURL } from '../../api/client';
+import type { ColorScheme } from '../../types/common';
+import type { StockRow } from '../../types/screener';
 import type {
   CharacterType,
-  ColorScheme,
   RecognitionType,
   RelevanceType,
-  StockRow,
   Theme,
   ThemeMarketType,
   ThemeStockItem,
-} from '../../types/screener';
+} from '../../types/theme';
 import { getPriceChangeTextClass } from '../../utils/colorScheme';
 import { formatAmountYuanShort, formatDateTime, formatPct } from '../../utils/format';
 import type { LiveQuote } from '../../utils/liveQuotes';

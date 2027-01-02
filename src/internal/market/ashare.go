@@ -20,12 +20,9 @@ const (
 	tencentRankPageSize    = 200
 	tencentRankMaxOffset   = 6000
 	eastmoneyMaxPages      = 65
-	sinaMaxPages           = 50
-	sinaPageSize           = 80
 	defaultEastmoneyUT     = "bd1d9ddb04089700cf9c27f6f7426281"
 	tencentSnapshotReferer = "https://gu.qq.com/"
 	eastmoneyReferer       = "https://quote.eastmoney.com/"
-	sinaReferer            = "https://vip.stock.finance.sina.com.cn/"
 )
 
 var cnSymbolRe = regexp.MustCompile(`^(?:(SH|SZ)(\d{6})|(\d{6})(?:\.(SH|SZ))?)$`)
@@ -162,16 +159,6 @@ func (s eastmoneySnapshotSource) fetchSnapshots(ctx context.Context, q ashareSna
 	return s.client.fetchEastmoneySnapshotsWithOpts(ctx, q.Strategy, q.EnableEarlyStop, q.ForceTurnover, q.MaxRawCount, q.IncludeBSE, q.UseProxy)
 }
 
-type sinaSnapshotSource struct {
-	client *Client
-	label  string
-}
-
-func (s sinaSnapshotSource) Name() string { return s.label }
-func (s sinaSnapshotSource) fetchSnapshots(ctx context.Context, q ashareSnapshotQuery) ([]AShareSnapshot, error) {
-	return s.client.fetchSinaSnapshotsWithOpts(ctx, q.MinDayAmountYuan, q.MaxRawCount, q.UseProxy)
-}
-
 type tencentDailySource struct{ client *Client }
 
 func (s tencentDailySource) Name() string { return "tx" }
@@ -201,7 +188,7 @@ func (c *Client) runSnapshotFallback(ctx context.Context, q ashareSnapshotQuery,
 }
 
 // FetchAShareSnapshots fetches A-share market snapshots using the fallback chain:
-// Tencent rank (with optional turnover early-stop) -> Eastmoney clist -> Sina HQ list.
+// Tencent rank (with optional turnover early-stop) -> Eastmoney clist.
 func (c *Client) FetchAShareSnapshots(ctx context.Context, opts AShareSnapshotOptions) ([]AShareSnapshot, string, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, "", err
@@ -219,7 +206,6 @@ func (c *Client) FetchAShareSnapshots(ctx context.Context, opts AShareSnapshotOp
 	rows, src, errs, ctxErr := c.runSnapshotFallback(ctx, q, []AShareSnapshotSource{
 		tencentSnapshotSource{client: c, label: "腾讯财经"},
 		eastmoneySnapshotSource{client: c, label: "东方财富(备用)"},
-		sinaSnapshotSource{client: c, label: "新浪财经(备用)"},
 	})
 	if ctxErr != nil {
 		return nil, "", ctxErr
@@ -227,7 +213,7 @@ func (c *Client) FetchAShareSnapshots(ctx context.Context, opts AShareSnapshotOp
 	if src != "" {
 		return rows, src, nil
 	}
-	return nil, "", fmt.Errorf("腾讯、东方财富与新浪财经快照接口均不可用（tx=%v; em=%v; sina=%v）", errs[0], errs[1], errs[2])
+	return nil, "", fmt.Errorf("腾讯与东方财富快照接口均不可用（tx=%v; em=%v）", errs[0], errs[1])
 }
 
 // FetchAShareTopTurnover fetches only the topN A-share stocks sorted by daily turnover descending
@@ -248,7 +234,6 @@ func (c *Client) FetchAShareTopTurnover(ctx context.Context, topN int, useProxy 
 	rows, src, errs, ctxErr := c.runSnapshotFallback(ctx, q, []AShareSnapshotSource{
 		tencentSnapshotSource{client: c, label: "腾讯财经(成交额榜)"},
 		eastmoneySnapshotSource{client: c, label: "东方财富(成交额榜)"},
-		sinaSnapshotSource{client: c, label: "新浪财经(成交额榜)"},
 	})
 	if ctxErr != nil {
 		return nil, "", ctxErr
@@ -256,7 +241,7 @@ func (c *Client) FetchAShareTopTurnover(ctx context.Context, topN int, useProxy 
 	if src != "" {
 		return rows, src, nil
 	}
-	return nil, "", fmt.Errorf("腾讯、东方财富与新浪财经成交额排行接口均不可用（tx=%v; em=%v; sina=%v）", errs[0], errs[1], errs[2])
+	return nil, "", fmt.Errorf("腾讯与东方财富成交额排行接口均不可用（tx=%v; em=%v）", errs[0], errs[1])
 }
 
 type tencentRankResp struct {
@@ -669,125 +654,6 @@ func (c *Client) fetchEastmoneySnapshotsWithOpts(ctx context.Context, strategy s
 			if lastVal, ok := ParseFlexFloat(diff[len(diff)-1][fid]); ok && lastVal <= stopThreshold {
 				break
 			}
-		}
-	}
-	return rows, nil
-}
-
-type sinaListItem struct {
-	Code          string    `json:"code"`
-	Name          string    `json:"name"`
-	Trade         FlexFloat `json:"trade"`
-	ChangePercent FlexFloat `json:"changepercent"`
-	High          FlexFloat `json:"high"`
-	Low           FlexFloat `json:"low"`
-	Volume        FlexFloat `json:"volume"`        // shares
-	Amount        FlexFloat `json:"amount"`        // yuan
-	TurnoverRatio FlexFloat `json:"turnoverratio"` // %
-	MktCap        FlexFloat `json:"mktcap"`        // 万元
-	NMC           FlexFloat `json:"nmc"`           // 万元
-}
-
-func (c *Client) fetchSinaSnapshotsWithOpts(ctx context.Context, minDayAmountYuan float64, maxRawCount int, useProxy bool) ([]AShareSnapshot, error) {
-	httpClient := c.ashareHTTP(useProxy)
-	rows := make([]AShareSnapshot, 0)
-	seen := make(map[string]struct{})
-
-	maxPages := sinaMaxPages
-	if maxRawCount > 0 {
-		needed := (maxRawCount+sinaPageSize-1)/sinaPageSize + 1
-		if needed > maxPages {
-			maxPages = needed
-		}
-	}
-
-	for page := 1; page < maxPages; page++ {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		q := url.Values{}
-		q.Set("page", strconv.Itoa(page))
-		q.Set("num", strconv.Itoa(sinaPageSize))
-		q.Set("sort", "amount")
-		q.Set("asc", "0")
-		q.Set("node", "hs_a")
-		q.Set("symbol", "")
-		reqURL := c.endpoints.SinaListURL + "?" + q.Encode()
-
-		items, status, err := doJSON[[]sinaListItem](ctx, c, httpClient, http.MethodGet, reqURL, nil, RequestOptions{
-			Headers: map[string]string{"Referer": sinaReferer},
-		})
-		if err != nil {
-			if status != 0 && status != http.StatusOK {
-				err = fmt.Errorf("sina list HTTP %d", status)
-			}
-			if page == 1 {
-				return nil, err
-			}
-			break
-		}
-		if len(items) == 0 {
-			break
-		}
-
-		for _, item := range items {
-			code6 := strings.TrimSpace(item.Code)
-			if len(code6) != 6 {
-				continue
-			}
-			if _, dup := seen[code6]; dup {
-				continue
-			}
-			seen[code6] = struct{}{}
-
-			meta := BuildAShareSymbolMeta(code6, nil, false)
-			var volHand *float64
-			if item.Volume.Valid {
-				h := item.Volume.Val / 100.0
-				volHand = &h
-			}
-			var mcapYi, floatCapYi *float64
-			if item.MktCap.Valid {
-				yi := item.MktCap.Val / 1e4
-				mcapYi = &yi
-			}
-			if item.NMC.Valid {
-				yi := item.NMC.Val / 1e4
-				floatCapYi = &yi
-			}
-			name := strings.TrimSpace(item.Name)
-			rows = append(rows, AShareSnapshot{
-				Code:         meta.Code6,
-				Symbol:       meta.StdSym,
-				TxSymbol:     meta.TxSym,
-				EMSecID:      meta.EMSecID,
-				Name:         name,
-				Board:        meta.Board,
-				Close:        item.Trade.Ptr(),
-				ChangePct:    item.ChangePercent.Ptr(),
-				High:         item.High.Ptr(),
-				Low:          item.Low.Ptr(),
-				TurnoverRate: item.TurnoverRatio.Ptr(),
-				Volume:       volHand,
-				Amount:       item.Amount.Ptr(),
-				MarketCapYi:  mcapYi,
-				FloatCapYi:   floatCapYi,
-				IsST:         IsSTAShareName(name),
-			})
-			if maxRawCount > 0 && len(rows) >= maxRawCount {
-				return rows[:maxRawCount], nil
-			}
-		}
-
-		last := items[len(items)-1]
-		if minDayAmountYuan > 0 && last.Amount.Valid && last.Amount.Val < minDayAmountYuan {
-			break
-		}
-		if len(items) < sinaPageSize {
-			break
-		}
-		if err := c.sleepFn(ctx, 50*time.Millisecond); err != nil {
-			return nil, err
 		}
 	}
 	return rows, nil

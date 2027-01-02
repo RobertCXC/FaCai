@@ -6,10 +6,10 @@ import {
   ScreenerStockTable,
   type ScreenerSortKey,
 } from './screener/ScreenerStockTable';
+import type { ColorScheme } from '../types/common';
 import {
   FALLBACK_STRATEGIES,
   findStrategyInfo,
-  type ColorScheme,
   type RunDetail,
   type StockRow,
   type StrategyInfo,

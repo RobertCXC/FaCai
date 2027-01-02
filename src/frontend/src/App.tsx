@@ -41,7 +41,7 @@ import {
   type USRunParams,
   type WednesdayRunDetail,
   type WednesdayRunSummary,
-} from './types/screener';
+} from './types';
 
 type WorkspaceTab = 'screener' | 'tuesday' | 'wednesday' | 'themes';
 

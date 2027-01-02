@@ -3,9 +3,11 @@ import { AlertTriangle, CheckCircle2, Eye, Loader2, Send, ShieldCheck } from 'lu
 import { api } from '../api/client';
 import { ModalShell } from './common/ModalShell';
 import type {
-  BatchDetail,
   LongbridgeStatus,
   LongbridgeSyncResponse,
+} from '../types/common';
+import type {
+  BatchDetail,
   RunDetail,
 } from '../types/screener';
 

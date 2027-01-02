@@ -21,7 +21,7 @@ import {
   type ThemeImportFormat,
   type ThemeImportResponse,
   type ThemeMarketType,
-} from '../types/screener';
+} from '../types/theme';
 
 interface ThemeImportModalProps {
   initialMarket: ThemeMarketType;

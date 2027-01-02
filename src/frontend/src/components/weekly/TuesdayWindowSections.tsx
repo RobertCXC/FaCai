@@ -1,14 +1,14 @@
 import React, { useCallback, useMemo } from 'react';
 import { ArrowRightLeft, Lock, RefreshCw } from 'lucide-react';
 import { api } from '../../api/client';
+import type { ColorScheme } from '../../types/common';
+import type { StockRow } from '../../types/screener';
 import type {
-  ColorScheme,
-  StockRow,
   TuesdayMarketState,
   TuesdayMatchedRow,
   TuesdayRunDetail,
   TuesdayWindow3Row,
-} from '../../types/screener';
+} from '../../types/weeklyWindow';
 import { getPriceChangeTextClass } from '../../utils/colorScheme';
 import { formatAmountYuan, formatPct, formatSignedAmountYuan } from '../../utils/format';
 import type { LiveQuote } from '../../utils/liveQuotes';

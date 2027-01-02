@@ -10,15 +10,17 @@ import { ModalShell } from './common/ModalShell';
 import { LoadingState } from './common/StatusStates';
 import { PATTERN_BADGE_CLASSES } from '../styles/tokens';
 import { getMoveDirectionColors } from '../utils/colorScheme';
+import type {
+  ColorScheme,
+  MarketType,
+  StockAppearanceHistoryResponse,
+} from '../types/common';
 import {
   FALLBACK_STRATEGIES,
   getStrategyShortName,
-  type ColorScheme,
-  type MarketType,
-  type StockAppearanceHistoryResponse,
   type StrategyInfo,
-  type ThemeMarketType,
 } from '../types/screener';
+import type { ThemeMarketType } from '../types/theme';
 import { getAppearanceBadgeTone } from './AppearanceBadge';
 
 interface AppearanceHistoryModalProps {

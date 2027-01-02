@@ -9,9 +9,9 @@ import {
   SlidersHorizontal,
   Square,
 } from 'lucide-react';
+import type { MarketType } from '../types/common';
 import type {
   AShareRunParams,
-  MarketType,
   StrategyInfo,
   USRunParams,
 } from '../types/screener';

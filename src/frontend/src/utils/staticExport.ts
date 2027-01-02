@@ -1,16 +1,18 @@
 import type {
   AppearanceDayEntry,
   AppearanceRunEntry,
-  BatchDetail,
-  BatchSummary,
   CandlePoint,
   KlineIntervalType,
   KlineResponse,
   MaPoint,
   MarketType,
+  StockAppearanceHistoryResponse,
+} from '../types/common';
+import type {
+  BatchDetail,
+  BatchSummary,
   ResonanceStockRow,
   RunDetail,
-  StockAppearanceHistoryResponse,
   StockRow,
 } from '../types/screener';
 import { triggerWebTextDownload } from '../api/client';

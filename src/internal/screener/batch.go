@@ -132,7 +132,7 @@ func RunAShareBatch(
 	}
 
 	safeBatchEmit(emit, "拉取全市场快照", 5.0, 0, 0, 0,
-		fmt.Sprintf("开始拉取 A 股全市场初筛快照（策略：%s；腾讯主力 / 东财 / 新浪回退）...", strings.Join(shortNames, " / ")),
+		fmt.Sprintf("开始拉取 A 股全市场初筛快照（策略：%s；腾讯主力 / 东财回退）...", strings.Join(shortNames, " / ")),
 		initStrategyCounts(specs))
 
 	rawRows, snapshotSource, err := provider.FetchAShareSnapshots(ctx, params.MinAvgAmount, params.UseProxy)

@@ -1,5 +1,5 @@
 import React from 'react';
-import type { AppearanceStats } from '../types/screener';
+import type { AppearanceStats } from '../types/common';
 
 interface AppearanceBadgeProps {
   stats?: AppearanceStats | null;

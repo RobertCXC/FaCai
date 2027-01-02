@@ -1,5 +1,7 @@
 import { useCallback, useState } from 'react';
-import type { MarketType, StockRow, ThemeMarketType } from '../types/screener';
+import type { MarketType } from '../types/common';
+import type { StockRow } from '../types/screener';
+import type { ThemeMarketType } from '../types/theme';
 import { getStockCode } from '../utils/stockCode';
 
 export interface KlineTarget {

@@ -31,19 +31,13 @@ import type {
   WednesdayRefreshResponse,
   WednesdayRunDetail,
   WednesdayRunSummary,
-} from '../types/screener';
+} from '../types';
+import type * as WailsApp from '../../wailsjs/go/main/App';
 import { mapWithConcurrency } from '../utils/concurrency';
 
-export interface APIInfo {
-  baseUrl: string;
-  token: string;
-}
+type WailsAppBridge = typeof WailsApp;
 
-interface WailsAppBridge {
-  GetAPIInfo: () => Promise<APIInfo>;
-  OpenExternalURL: (rawURL: string) => Promise<void>;
-  SaveFileDialog: (defaultFilename: string, content: string) => Promise<string>;
-}
+export type APIInfo = Awaited<ReturnType<WailsAppBridge['GetAPIInfo']>>;
 
 declare global {
   interface Window {

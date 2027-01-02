@@ -10,11 +10,13 @@ import {
 } from 'lucide-react';
 import { useTableSelection } from '../../hooks/useTableSelection';
 import { PATTERN_BADGE_CLASSES } from '../../styles/tokens';
+import type {
+  ColorScheme,
+  MarketType,
+} from '../../types/common';
 import {
   FALLBACK_STRATEGIES,
   getStrategyShortName,
-  type ColorScheme,
-  type MarketType,
   type ResonanceStockRow,
   type StockRow,
   type StrategyInfo,

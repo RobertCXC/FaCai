@@ -14,7 +14,7 @@ import {
 import { downloadExportFile } from '../../api/client';
 import { usePreserveScroll } from '../../hooks/usePreserveScroll';
 import { useTableSelection } from '../../hooks/useTableSelection';
-import type { ColorScheme } from '../../types/screener';
+import type { ColorScheme } from '../../types/common';
 import { getPriceChangeTextClass } from '../../utils/colorScheme';
 import { formatAmountYuan, formatPct } from '../../utils/format';
 import { SortableTh } from '../common/SortableTh';

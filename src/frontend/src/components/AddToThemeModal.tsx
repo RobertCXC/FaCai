@@ -12,7 +12,7 @@ import {
   type Theme,
   type ThemeMarketType,
   type ThemeStockBatchCreateResponse,
-} from '../types/screener';
+} from '../types/theme';
 
 export interface PendingThemeStock {
   symbol: string;

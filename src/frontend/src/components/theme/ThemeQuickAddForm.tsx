@@ -7,7 +7,7 @@ import type {
   RelevanceType,
   StockLookupResponse,
   ThemeMarketType,
-} from '../../types/screener';
+} from '../../types/theme';
 import { GeneTagSelects } from './GeneTagSelects';
 
 interface ThemeQuickAddFormProps {

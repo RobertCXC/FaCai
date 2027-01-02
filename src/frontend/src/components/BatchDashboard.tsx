@@ -9,12 +9,12 @@ import {
   ScreenerStockTable,
   type ScreenerSortKey,
 } from './screener/ScreenerStockTable';
+import type { ColorScheme } from '../types/common';
 import {
   FALLBACK_STRATEGIES,
   getStrategyName,
   getStrategyShortName,
   type BatchDetail,
-  type ColorScheme,
   type ResonanceStockRow,
   type RunDetail,
   type StockRow,

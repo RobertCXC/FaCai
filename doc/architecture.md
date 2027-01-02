@@ -92,7 +92,7 @@ FaCai/
 
 ### 3.4 行情适配、网络与缓存（`src/internal/market` + `src/internal/config`）
 
-- **A 股**：默认 `Proxy: nil` + 强制 `tcp4`（避免系统代理或 IPv6 导致国内接口异常）。快照按 **腾讯排行（非周三见支持成交额早停） → 东财 → 新浪** 回退；日线按 **腾讯前复权 → 东财前复权** 回退；内置 `FlexFloat` / `FlexInt` 兼容上游异常字段；科创板 `688`/`689` 成交额统一规范化为元；实时行情支持 `lite=1` 精简传输（仅 `price`、`change_pct`、`amount`）。
+- **A 股**：默认 `Proxy: nil` + 强制 `tcp4`（避免系统代理或 IPv6 导致国内接口异常）。快照按 **腾讯排行（非周三见支持成交额早停） → 东财** 回退；日线按 **腾讯前复权 → 东财前复权** 回退；内置 `FlexFloat` / `FlexInt` 兼容上游异常字段；科创板 `688`/`689` 成交额统一规范化为元；实时行情支持 `lite=1` 精简传输（仅 `price`、`change_pct`、`amount`）。
 - **美股**：扫描池使用声明式 TradingView America Scanner（内置扇区与行业中文映射 `us_industry_zh.go`，策略条件与黑名单由 `screener` 层注入）；日线以 **Yahoo Finance v8 `chart` API**（免 crumb、走环境变量代理）为主，**长桥 `HistoryCandlesticksByDate`** 兜底。
 - **交易日历**：主口径采用基准指数（A 股 `sh000001`、美股 `SPY`）最近 N 个交易日；离线/失败时回退到 SQLite 已完成运行观测到的交易日序列。
 - **进程内缓存**：统一使用泛型并发安全 `TTLCache[K, V]`（美股日线 30m、K 线 10m、股票查询 `lookup` 5m、交易日历 10m、A 股非交易时段日线跨日失效）。

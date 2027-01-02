@@ -516,41 +516,13 @@ func TestAShareSnapshotsFallbackAndEarlyStop(t *testing.T) {
 		t.Fatalf("unexpected Eastmoney result: src=%q rows=%+v", src, rows)
 	}
 
-	// 3. Tencent fail + Eastmoney fail -> Sina ok.
-	sinaSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_ = json.NewEncoder(w).Encode([]map[string]any{
-			{
-				"code":          "300750",
-				"name":          "宁德时代",
-				"trade":         "250.0",
-				"changepercent": "1.5",
-				"volume":        "1000000", // shares -> 10000 hands
-				"amount":        "250000000",
-				"turnoverratio": "0.9",
-				"mktcap":        "110000000", // 万元 -> 11000 亿
-				"nmc":           "95000000",
-			},
-		})
-	}))
-	defer sinaSrv.Close()
-
+	// 3. Tencent fail + Eastmoney fail -> error.
 	c3 := newTestClient(Endpoints{
 		TencentRankURL:    failSrv.URL,
 		EastmoneyClistURL: failSrv.URL,
-		SinaListURL:       sinaSrv.URL,
 	}, now, nil)
-	rows, src, err = c3.FetchAShareSnapshots(ctx, AShareSnapshotOptions{Strategy: "stage2", EarlyStopMinAmountYi: 0.3})
-	if err != nil {
-		t.Fatalf("expected Sina fallback ok, got err=%v", err)
-	}
-	if src != "新浪财经(备用)" || len(rows) != 1 || rows[0].Board != "创业板" {
-		t.Fatalf("unexpected Sina result: src=%q rows=%+v", src, rows)
-	}
-	if rows[0].Volume == nil || *rows[0].Volume != 10000 {
-		t.Fatalf("expected Sina volume converted to 10000 hands, got %v", rows[0].Volume)
-	}
-	if rows[0].MarketCapYi == nil || *rows[0].MarketCapYi != 11000 {
-		t.Fatalf("expected Sina market cap 11000 yi, got %v", rows[0].MarketCapYi)
+	if _, _, err := c3.FetchAShareSnapshots(ctx, AShareSnapshotOptions{Strategy: "stage2", EarlyStopMinAmountYi: 0.3}); err == nil {
+		t.Fatalf("expected error when both Tencent and Eastmoney fail")
 	}
 }
 

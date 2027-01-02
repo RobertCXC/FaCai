@@ -1,5 +1,5 @@
 import { UI_TOKENS } from '../styles/tokens';
-import type { ColorScheme } from '../types/screener';
+import type { ColorScheme } from '../types/common';
 
 export interface MoveDirectionColors {
   upText: string;
