@@ -1,23 +1,13 @@
-import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { Calendar, Flame, Layers, Lock, Play, RefreshCw, Sparkles, TrendingUp } from 'lucide-react';
 import { api } from '../api/client';
 import { useAutoRefresh } from '../hooks/useAutoRefresh';
 import { useLiveQuotes } from '../hooks/useLiveQuotes';
 import { usePreserveScroll } from '../hooks/usePreserveScroll';
-import { getPriceChangeTextClass } from '../utils/colorScheme';
-import { formatAmountYuan, formatPct } from '../utils/format';
 import type { LiveQuote } from '../utils/liveQuotes';
-import {
-  StockThemeCell,
-  compareStockTaxonomy,
-  matchesStockTaxonomy,
-} from './StockThemeCell';
 import { TaskProgressBar } from './TaskProgressBar';
 import { MondayCandidatePoolSection } from './weekly/MondayCandidatePoolSection';
-import {
-  WeeklyPoolTableSection,
-  type WeeklyPoolColumn,
-} from './weekly/WeeklyPoolTableSection';
+import { WednesdayPoolSection } from './weekly/WednesdayPoolSection';
 import type { ColorScheme } from '../types/common';
 import type { StockRow, TaskStatus } from '../types/screener';
 import type {
@@ -85,72 +75,6 @@ function parseWednesdayTopN(raw: string): { value: number | null; error: string 
   return { value: num, error: null };
 }
 
-function resolveWednesdayLiveQuote(
-  row: WednesdayStockRow,
-  liveQuote: LiveQuote | undefined,
-  marketState: WednesdayMarketState | null,
-  poolType: 'overlap' | 'tuesday' | 'wednesday',
-): { price: number | null; changePct: number | null; amountYuan: number | null } {
-  if (liveQuote && Number.isFinite(liveQuote.price) && liveQuote.price > 0) {
-    return {
-      price: liveQuote.price,
-      changePct: Number.isFinite(liveQuote.changePct) ? liveQuote.changePct : null,
-      amountYuan:
-        Number.isFinite(liveQuote.amountYuan) && liveQuote.amountYuan >= 0
-          ? liveQuote.amountYuan
-          : null,
-    };
-  }
-  if (marketState === 'tue_trading' && Number.isFinite(row.close) && row.close > 0) {
-    return {
-      price: row.close,
-      changePct: row.change_pct ?? null,
-      amountYuan: row.tue_amount != null && row.tue_amount >= 0 ? row.tue_amount : null,
-    };
-  }
-  if (
-    marketState === 'wed_trading' &&
-    (poolType === 'wednesday' || (poolType === 'overlap' && row.in_wednesday_pool)) &&
-    Number.isFinite(row.close) &&
-    row.close > 0
-  ) {
-    return {
-      price: row.close,
-      changePct: row.change_pct ?? null,
-      amountYuan: row.wed_amount != null && row.wed_amount >= 0 ? row.wed_amount : null,
-    };
-  }
-  return { price: null, changePct: null, amountYuan: null };
-}
-
-function toStockRowFromWed(
-  r: WednesdayStockRow,
-  tag: string,
-  liveQuote?: LiveQuote,
-): StockRow {
-  const px =
-    liveQuote && Number.isFinite(liveQuote.price) && liveQuote.price > 0
-      ? liveQuote.price
-      : r.close;
-  const chg =
-    liveQuote && Number.isFinite(liveQuote.changePct)
-      ? liveQuote.changePct
-      : r.change_pct ?? 0;
-  return {
-    code: r.code,
-    symbol: r.symbol,
-    name: r.name,
-    board: r.board,
-    industry: r.industry ?? undefined,
-    core_themes: r.core_themes ?? undefined,
-    user_themes: r.user_themes ?? undefined,
-    close: px,
-    change_pct: chg,
-    pattern_tag: tag,
-    mcap_yi: r.mcap_yi ?? undefined,
-  };
-}
-
 function toStockRowFromCandidate(r: WednesdayCandidateRow): StockRow {
   return {
     code: r.code,
@@ -213,419 +137,6 @@ function marketStateBadge(
       };
   }
 }
-
-type PoolSortKey =
-  | 'taxonomy'
-  | 'mon_amount_rank'
-  | 'live_price'
-  | 'live_change_pct'
-  | 'live_amount'
-  | 'mon_amount'
-  | 'tue_amount'
-  | 'tue_vs_mon_ratio'
-  | 'wed_amount'
-  | 'wed_vs_tue_ratio'
-  | 'wed_vs_mon_ratio'
-  | 'mcap_yi';
-
-interface PoolWindowSectionProps {
-  isActive?: boolean;
-  title: string;
-  subtitle: string;
-  badge?: React.ReactNode;
-  accent?: boolean;
-  rows: WednesdayStockRow[];
-  poolType: 'overlap' | 'tuesday' | 'wednesday';
-  runId: number;
-  weekMonday: string;
-  isStatic?: boolean;
-  emptyText: string;
-  colorScheme: ColorScheme;
-  defaultSortKey: PoolSortKey;
-  showWednesdayCols: boolean;
-  liveQuotes: Record<string, LiveQuote>;
-  marketState: WednesdayMarketState | null;
-  liveLoading?: boolean;
-  liveError?: string | null;
-  liveSource?: string;
-  liveUpdatedAt?: string;
-  liveRefreshIntervalSec?: 0 | 10 | 30 | 60;
-  liveRefreshSelectAriaLabel?: string;
-  onRefreshLiveQuotes?: () => void;
-  onLiveRefreshIntervalChange?: (sec: 0 | 10 | 30 | 60) => void;
-  headerExtra?: React.ReactNode;
-  onBatchAddToTheme?: (stocks: { symbol: string; name: string }[]) => void;
-  onOpenKline: (stock: StockRow, list?: StockRow[], index?: number) => void;
-}
-
-const PoolWindowSection: React.FC<PoolWindowSectionProps> = ({
-  isActive = true,
-  title,
-  subtitle,
-  badge,
-  accent = false,
-  rows,
-  poolType,
-  runId,
-  weekMonday,
-  isStatic,
-  emptyText,
-  colorScheme,
-  defaultSortKey,
-  showWednesdayCols,
-  liveQuotes,
-  marketState,
-  liveLoading = false,
-  liveError = null,
-  liveSource = '',
-  liveUpdatedAt = '',
-  liveRefreshIntervalSec = 0,
-  liveRefreshSelectAriaLabel,
-  onRefreshLiveQuotes,
-  onLiveRefreshIntervalChange,
-  headerExtra,
-  onBatchAddToTheme,
-  onOpenKline,
-}) => {
-  const tagLabel =
-    poolType === 'overlap'
-      ? '周三见并集'
-      : poolType === 'wednesday'
-        ? '周三见窗口三'
-        : '周三见窗口二';
-
-  const matchesSearch = useCallback((r: WednesdayStockRow, q: string) => {
-    return (
-      r.code.toLowerCase().includes(q) ||
-      r.name.toLowerCase().includes(q) ||
-      r.board.toLowerCase().includes(q) ||
-      matchesStockTaxonomy(r, q)
-    );
-  }, []);
-
-  const sortComparator = useCallback(
-    (a: WednesdayStockRow, b: WednesdayStockRow, sortKey: PoolSortKey, sortAsc: boolean) => {
-      if (sortKey === 'taxonomy') {
-        const cmp = compareStockTaxonomy(a, b, sortAsc);
-        if (cmp !== 0) return cmp;
-        return (
-          (b.wed_vs_mon_ratio ?? b.tue_vs_mon_ratio ?? 0) -
-          (a.wed_vs_mon_ratio ?? a.tue_vs_mon_ratio ?? 0)
-        );
-      }
-      const getVal = (r: WednesdayStockRow): number | null => {
-        if (
-          sortKey === 'live_price' ||
-          sortKey === 'live_change_pct' ||
-          sortKey === 'live_amount'
-        ) {
-          const lq = resolveWednesdayLiveQuote(r, liveQuotes[r.code], marketState, poolType);
-          if (sortKey === 'live_price') return lq.price;
-          if (sortKey === 'live_change_pct') return lq.changePct;
-          return lq.amountYuan;
-        }
-        if (sortKey === 'wed_vs_tue_ratio') {
-          if (r.wed_vs_tue_ratio != null) return Number(r.wed_vs_tue_ratio);
-          if (r.wed_amount != null && r.tue_amount != null && r.tue_amount > 0) {
-            return r.wed_amount / r.tue_amount;
-          }
-          return null;
-        }
-        const v = r[sortKey];
-        return v == null ? null : Number(v);
-      };
-      const va = getVal(a);
-      const vb = getVal(b);
-      if (va == null && vb == null) return 0;
-      if (va == null) return 1;
-      if (vb == null) return -1;
-      const diff = va - vb;
-      return sortAsc ? diff : -diff;
-    },
-    [liveQuotes, marketState, poolType],
-  );
-
-  const columns = useMemo<WeeklyPoolColumn<WednesdayStockRow, PoolSortKey>[]>(() => {
-    const baseCols: WeeklyPoolColumn<WednesdayStockRow, PoolSortKey>[] = [
-      {
-        id: 'name',
-        label: '代码 / 名称',
-        thClassName: 'py-2 px-3 font-medium',
-        renderCell: (row) => (
-          <td className="py-2 px-3 whitespace-nowrap">
-            <div className="font-semibold text-ink">{row.name}</div>
-            <div className="text-[11px] text-ink-muted tabular-nums">{row.code}</div>
-          </td>
-        ),
-      },
-      {
-        id: 'board',
-        label: '板块',
-        renderCell: (row) => (
-          <td className="py-2 px-2.5 whitespace-nowrap">
-            <span className="inline-flex px-1.5 py-0.5 rounded bg-canvas border border-hairline text-[11px] text-ink-secondary">
-              {row.board}
-            </span>
-          </td>
-        ),
-      },
-      {
-        id: 'taxonomy',
-        label: '行业 / 主题',
-        sortKey: 'taxonomy',
-        thClassName: 'py-2 px-2.5 font-medium',
-        renderCell: (row) => (
-          <td className="py-2 px-2.5">
-            <StockThemeCell row={row} />
-          </td>
-        ),
-      },
-      {
-        id: 'mon_amount_rank',
-        label: '周一额排',
-        sortKey: 'mon_amount_rank',
-        align: 'right',
-        thClassName: 'py-2 px-2.5 font-medium',
-        renderCell: (row) => {
-          const rankVal = row.mon_amount_rank ?? row.mon_vol_rank;
-          return (
-            <td className="py-2 px-2.5 text-right tabular-nums text-ink-secondary">
-              {rankVal != null ? `#${rankVal}` : '-'}
-            </td>
-          );
-        },
-      },
-      {
-        id: 'live_price',
-        label: '实时价',
-        sortKey: 'live_price',
-        align: 'right',
-        thClassName: 'py-2 px-2.5 font-medium text-brand',
-        renderCell: (row) => {
-          const live = resolveWednesdayLiveQuote(
-            row,
-            liveQuotes[row.code],
-            marketState,
-            poolType,
-          );
-          return (
-            <td className="py-2 px-2.5 text-right tabular-nums font-semibold text-ink bg-brand/5">
-              {live.price != null ? live.price.toFixed(2) : '-'}
-            </td>
-          );
-        },
-      },
-      {
-        id: 'live_change_pct',
-        label: '实时涨跌',
-        sortKey: 'live_change_pct',
-        align: 'right',
-        thClassName: 'py-2 px-2.5 font-medium text-brand',
-        renderCell: (row) => {
-          const live = resolveWednesdayLiveQuote(
-            row,
-            liveQuotes[row.code],
-            marketState,
-            poolType,
-          );
-          return (
-            <td
-              className={`py-2 px-2.5 text-right tabular-nums font-semibold bg-brand/5 ${getPriceChangeTextClass(
-                live.changePct,
-                colorScheme,
-              )}`}
-            >
-              {formatPct(live.changePct)}
-            </td>
-          );
-        },
-      },
-      {
-        id: 'live_amount',
-        label: '实时成交额',
-        sortKey: 'live_amount',
-        align: 'right',
-        thClassName: 'py-2 px-2.5 font-medium text-brand',
-        renderCell: (row) => {
-          const live = resolveWednesdayLiveQuote(
-            row,
-            liveQuotes[row.code],
-            marketState,
-            poolType,
-          );
-          return (
-            <td className="py-2 px-2.5 text-right tabular-nums font-semibold text-ink bg-brand/5">
-              {formatAmountYuan(live.amountYuan)}
-            </td>
-          );
-        },
-      },
-      {
-        id: 'mon_amount',
-        label: '周一额',
-        sortKey: 'mon_amount',
-        align: 'right',
-        thClassName: 'py-2 px-2.5 font-medium',
-        renderCell: (row) => (
-          <td className="py-2 px-2.5 text-right tabular-nums text-ink-secondary">
-            {formatAmountYuan(row.mon_amount)}
-          </td>
-        ),
-      },
-      {
-        id: 'tue_amount',
-        label: '周二额',
-        sortKey: 'tue_amount',
-        align: 'right',
-        thClassName: 'py-2 px-2.5 font-medium',
-        renderCell: (row) => (
-          <td className="py-2 px-2.5 text-right tabular-nums text-ink-secondary">
-            {formatAmountYuan(row.tue_amount)}
-          </td>
-        ),
-      },
-      {
-        id: 'tue_vs_mon_ratio',
-        label: '周二/周一',
-        sortKey: 'tue_vs_mon_ratio',
-        align: 'right',
-        thClassName: 'py-2 px-2.5 font-medium',
-        renderCell: (row) => (
-          <td className="py-2 px-2.5 text-right tabular-nums font-semibold text-brand">
-            {row.tue_vs_mon_ratio != null ? `${row.tue_vs_mon_ratio.toFixed(2)}x` : '-'}
-          </td>
-        ),
-      },
-    ];
-
-    if (showWednesdayCols) {
-      baseCols.push(
-        {
-          id: 'wed_amount',
-          label: '周三额',
-          sortKey: 'wed_amount',
-          align: 'right',
-          thClassName: 'py-2 px-2.5 font-medium',
-          renderCell: (row) => (
-            <td className="py-2 px-2.5 text-right tabular-nums text-ink-secondary">
-              {formatAmountYuan(row.wed_amount)}
-            </td>
-          ),
-        },
-        {
-          id: 'wed_vs_tue_ratio',
-          label: '周三/周二',
-          sortKey: 'wed_vs_tue_ratio',
-          align: 'right',
-          thClassName: 'py-2 px-2.5 font-medium',
-          renderCell: (row) => {
-            const wedVsTue =
-              row.wed_vs_tue_ratio ??
-              (row.wed_amount != null && row.tue_amount != null && row.tue_amount > 0
-                ? row.wed_amount / row.tue_amount
-                : null);
-            return (
-              <td className="py-2 px-2.5 text-right tabular-nums font-semibold text-brand">
-                {wedVsTue != null ? `${wedVsTue.toFixed(2)}x` : '-'}
-              </td>
-            );
-          },
-        },
-        {
-          id: 'wed_vs_mon_ratio',
-          label: '周三/周一',
-          sortKey: 'wed_vs_mon_ratio',
-          align: 'right',
-          thClassName: 'py-2 px-2.5 font-medium',
-          renderCell: (row) => (
-            <td className="py-2 px-2.5 text-right tabular-nums font-semibold text-ink">
-              {row.wed_vs_mon_ratio != null ? `${row.wed_vs_mon_ratio.toFixed(2)}x` : '-'}
-            </td>
-          ),
-        },
-      );
-    }
-
-    if (poolType === 'overlap') {
-      baseCols.push({
-        id: 'window_source',
-        label: '入选窗口',
-        renderCell: (row) => (
-          <td className="py-2 px-2.5 whitespace-nowrap">
-            <div className="inline-flex items-center gap-1">
-              {row.in_tuesday_pool && (
-                <span className="px-1.5 py-0.5 rounded text-[10px] font-medium bg-canvas border border-hairline text-ink-secondary">
-                  周二
-                </span>
-              )}
-              {row.in_wednesday_pool && (
-                <span className="px-1.5 py-0.5 rounded text-[10px] font-medium bg-brand/10 border border-brand/25 text-brand">
-                  周三
-                </span>
-              )}
-            </div>
-          </td>
-        ),
-      });
-    }
-
-    baseCols.push({
-      id: 'mcap_yi',
-      label: '市值(亿)',
-      sortKey: 'mcap_yi',
-      align: 'right',
-      thClassName: 'py-2 px-2.5 font-medium',
-      renderCell: (row) => (
-        <td className="py-2 px-2.5 text-right tabular-nums text-ink-secondary">
-          {row.mcap_yi != null ? row.mcap_yi.toFixed(1) : '-'}
-        </td>
-      ),
-    });
-
-    return baseCols;
-  }, [liveQuotes, marketState, poolType, colorScheme, showWednesdayCols]);
-
-  return (
-    <WeeklyPoolTableSection
-      isActive={isActive}
-      title={title}
-      subtitle={subtitle}
-      badge={badge}
-      accent={accent}
-      rows={rows}
-      getCode={(r) => r.code}
-      getName={(r) => r.name}
-      matchesSearch={matchesSearch}
-      columns={columns}
-      defaultSortKey={defaultSortKey}
-      sortComparator={sortComparator}
-      getInitialSortAsc={(key) => key === 'mon_amount_rank' || key === 'taxonomy'}
-      regionAriaLabel={title}
-      resetKey={runId}
-      isStatic={isStatic}
-      emptyText={emptyText}
-      exportUrl={(format) => api.getWednesdayExportUrl(runId, poolType, format)}
-      exportFilename={(format) =>
-        `wednesday_${poolType}_${weekMonday}.${format === 'csv' ? 'csv' : 'txt'}`
-      }
-      headerExtra={headerExtra}
-      liveLoading={liveLoading}
-      liveError={liveError}
-      liveSource={liveSource}
-      liveUpdatedAt={liveUpdatedAt}
-      liveRefreshIntervalSec={liveRefreshIntervalSec}
-      liveRefreshSelectAriaLabel={liveRefreshSelectAriaLabel ?? `${title}实时行情自动刷新间隔`}
-      onRefreshLiveQuotes={onRefreshLiveQuotes}
-      onLiveRefreshIntervalChange={onLiveRefreshIntervalChange}
-      onAddStocksToTheme={onBatchAddToTheme}
-      actionHeaderLabel="K 线"
-      onRowClick={(_, list, idx) => {
-        const stockList = list.map((x) => toStockRowFromWed(x, tagLabel, liveQuotes[x.code]));
-        onOpenKline(stockList[idx], stockList, idx);
-      }}
-    />
-  );
-};
 
 export const WednesdayWorkspace: React.FC<WednesdayWorkspaceProps> = ({
   isActive = true,
@@ -700,7 +211,8 @@ export const WednesdayWorkspace: React.FC<WednesdayWorkspaceProps> = ({
   const activeSubTabRef = useRef<WednesdaySubTab>(activeSubTab);
   activeSubTabRef.current = activeSubTab;
 
-  const isRefreshLiveTrading = marketState === 'tue_trading';
+  const isRefreshLiveTrading =
+    marketState === 'tue_trading' || marketState === 'wed_trading';
 
   const {
     quotes: overlapLiveQuotes,
@@ -754,7 +266,7 @@ export const WednesdayWorkspace: React.FC<WednesdayWorkspaceProps> = ({
     items: tuesdayRows,
     enabled: isActive && Boolean(detail) && !isStatic && activeSubTab === 'tuesday',
     intervalSec:
-      refreshIntervalSec > 0 && isRefreshLiveTrading ? 0 : tueRefreshIntervalSec,
+      refreshIntervalSec > 0 && marketState === 'tue_trading' ? 0 : tueRefreshIntervalSec,
     resetKey: detail?.id ?? null,
     errorMessage: '窗口二实时行情获取失败',
   });
@@ -1417,7 +929,7 @@ export const WednesdayWorkspace: React.FC<WednesdayWorkspaceProps> = ({
 
             {/* Final Union Pool: Window 2 ∪ Window 3 */}
             <div className={activeSubTab === 'overlap' ? '' : 'hidden'} aria-hidden={activeSubTab !== 'overlap'}>
-              <PoolWindowSection
+              <WednesdayPoolSection
                 isActive={isActive && activeSubTab === 'overlap'}
                 title="最终结果 · 窗口二 ∪ 窗口三并集"
                 subtitle={`周三（${detail.wed_date}）收盘结束后，将窗口二与窗口三标的按代码去重合并作为本周最终池${
@@ -1469,7 +981,7 @@ export const WednesdayWorkspace: React.FC<WednesdayWorkspaceProps> = ({
 
             {/* Window 3: Wednesday Live (wed_amount > tue_amount) */}
             <div className={activeSubTab === 'wednesday' ? '' : 'hidden'} aria-hidden={activeSubTab !== 'wednesday'}>
-              <PoolWindowSection
+              <WednesdayPoolSection
                 isActive={isActive && activeSubTab === 'wednesday'}
                 title="窗口三 · 周三放量池（周三成交额 > 周二成交额）"
                 subtitle={`周三（${detail.wed_date}）盘中对比冻结候选池当日成交额与周二全天成交额${
@@ -1514,7 +1026,7 @@ export const WednesdayWorkspace: React.FC<WednesdayWorkspaceProps> = ({
 
             {/* Window 2: Tuesday Live / Frozen (tue_amount > mon_amount) */}
             <div className={activeSubTab === 'tuesday' ? '' : 'hidden'} aria-hidden={activeSubTab !== 'tuesday'}>
-              <PoolWindowSection
+              <WednesdayPoolSection
                 isActive={isActive && activeSubTab === 'tuesday'}
                 title="窗口二 · 周二放量池（周二成交额 > 周一成交额）"
                 subtitle={`周二（${detail.tue_date}）盘中实时筛出超周一成交额标的，周二收盘后冻结供周三对比与并集使用${

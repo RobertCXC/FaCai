@@ -13,29 +13,29 @@ import { getPriceChangeTextClass } from '../../utils/colorScheme';
 import { formatAmountYuan, formatPct, formatSignedAmountYuan } from '../../utils/format';
 import type { LiveQuote } from '../../utils/liveQuotes';
 import {
-  StockThemeCell,
-  compareStockTaxonomy,
-  matchesStockTaxonomy,
-} from '../StockThemeCell';
-import {
   WeeklyPoolTableSection,
   type WeeklyPoolColumn,
 } from './WeeklyPoolTableSection';
+import {
+  compareLiveQuoteField,
+  compareNullableNumber,
+  compareWeeklyTaxonomy,
+  createWeeklyIdentityColumns,
+  createWeeklyLiveColumns,
+  createWeeklyMcapColumn,
+  matchesWeeklySearch,
+  toFiniteLiveQuote,
+  type WeeklyLiveValues,
+} from './weeklyColumns';
 
 export function resolveWindow2LiveQuote(
   row: TuesdayMatchedRow,
   liveQuote: LiveQuote | undefined,
   marketState: TuesdayMarketState | null,
-): { price: number | null; changePct: number | null; amountYuan: number | null } {
-  if (liveQuote && Number.isFinite(liveQuote.price) && liveQuote.price > 0) {
-    return {
-      price: liveQuote.price,
-      changePct: Number.isFinite(liveQuote.changePct) ? liveQuote.changePct : null,
-      amountYuan:
-        Number.isFinite(liveQuote.amountYuan) && liveQuote.amountYuan >= 0
-          ? liveQuote.amountYuan
-          : null,
-    };
+): WeeklyLiveValues {
+  const finite = toFiniteLiveQuote(liveQuote);
+  if (finite) {
+    return finite;
   }
   if (marketState === 'wed_trading' && row.wed_price != null && row.wed_price > 0) {
     return {
@@ -58,16 +58,10 @@ export function resolveWindow3LiveQuote(
   row: TuesdayWindow3Row,
   liveQuote: LiveQuote | undefined,
   marketState: TuesdayMarketState | null,
-): { price: number | null; changePct: number | null; amountYuan: number | null } {
-  if (liveQuote && Number.isFinite(liveQuote.price) && liveQuote.price > 0) {
-    return {
-      price: liveQuote.price,
-      changePct: Number.isFinite(liveQuote.changePct) ? liveQuote.changePct : null,
-      amountYuan:
-        Number.isFinite(liveQuote.amountYuan) && liveQuote.amountYuan >= 0
-          ? liveQuote.amountYuan
-          : null,
-    };
+): WeeklyLiveValues {
+  const finite = toFiniteLiveQuote(liveQuote);
+  if (finite) {
+    return finite;
   }
   if (marketState === 'wed_trading' && row.wed_price != null && row.wed_price > 0) {
     return {
@@ -79,15 +73,30 @@ export function resolveWindow3LiveQuote(
   return { price: null, changePct: null, amountYuan: null };
 }
 
-function toStockRowFromMatched(r: TuesdayMatchedRow, liveQuote?: LiveQuote): StockRow {
+function toStockRowFromTuesdayPool(
+  r: {
+    code: string;
+    symbol: string;
+    name: string;
+    board: string;
+    industry?: string | null;
+    core_themes?: string[] | null;
+    user_themes?: string[] | null;
+    mcap_yi?: number | null;
+  },
+  fallbackClose: number,
+  fallbackChangePct: number,
+  patternTag: string,
+  liveQuote?: LiveQuote,
+): StockRow {
   const px =
     liveQuote && Number.isFinite(liveQuote.price) && liveQuote.price > 0
       ? liveQuote.price
-      : r.wed_price || r.tue_price || r.mon_close;
+      : fallbackClose;
   const chg =
     liveQuote && Number.isFinite(liveQuote.changePct)
       ? liveQuote.changePct
-      : r.wed_change_pct ?? r.tue_change_pct ?? r.mon_change_pct ?? 0;
+      : fallbackChangePct;
   return {
     code: r.code,
     symbol: r.symbol,
@@ -98,34 +107,52 @@ function toStockRowFromMatched(r: TuesdayMatchedRow, liveQuote?: LiveQuote): Sto
     user_themes: r.user_themes ?? undefined,
     close: px,
     change_pct: chg,
-    pattern_tag: '周二见窗口二',
+    pattern_tag: patternTag,
     mcap_yi: r.mcap_yi ?? undefined,
   };
 }
 
-function toStockRowFromWindow3(r: TuesdayWindow3Row, liveQuote?: LiveQuote): StockRow {
-  const px =
-    liveQuote && Number.isFinite(liveQuote.price) && liveQuote.price > 0
-      ? liveQuote.price
-      : r.wed_price || r.tue_price || r.mon_close;
-  const chg =
-    liveQuote && Number.isFinite(liveQuote.changePct)
-      ? liveQuote.changePct
-      : r.wed_change_pct ?? 0;
-  return {
-    code: r.code,
-    symbol: r.symbol,
-    name: r.name,
-    board: r.board,
-    industry: r.industry ?? undefined,
-    core_themes: r.core_themes ?? undefined,
-    user_themes: r.user_themes ?? undefined,
-    close: px,
-    change_pct: chg,
-    pattern_tag: '周二见窗口三',
-    mcap_yi: r.mcap_yi ?? undefined,
-  };
+interface TuesdayRefreshControlsProps {
+  buttonLabel: string;
+  refreshLoading: boolean;
+  refreshIntervalSec: 0 | 10 | 30 | 60;
+  onRefreshTuesday: () => void;
+  onRefreshIntervalChange: (sec: 0 | 10 | 30 | 60) => void;
 }
+
+const TuesdayRefreshControls: React.FC<TuesdayRefreshControlsProps> = ({
+  buttonLabel,
+  refreshLoading,
+  refreshIntervalSec,
+  onRefreshTuesday,
+  onRefreshIntervalChange,
+}) => (
+  <>
+    <button
+      type="button"
+      disabled={refreshLoading}
+      onClick={onRefreshTuesday}
+      className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg bg-brand/10 hover:bg-brand/20 border border-brand/30 text-xs font-medium text-brand disabled:opacity-50 transition-colors cursor-pointer"
+    >
+      <RefreshCw className={`w-3.5 h-3.5 ${refreshLoading ? 'animate-spin' : ''}`} />
+      {refreshLoading ? '刷新中...' : buttonLabel}
+    </button>
+    <select
+      value={refreshIntervalSec}
+      onChange={(e) =>
+        onRefreshIntervalChange(Number(e.target.value) as 0 | 10 | 30 | 60)
+      }
+      aria-label="周二见自动刷新间隔"
+      title="自动刷新间隔"
+      className="h-8 px-2 rounded-lg border border-control bg-canvas text-xs text-ink focus:outline-none focus:border-brand cursor-pointer"
+    >
+      <option value={0}>手动筛选</option>
+      <option value={10}>每 10 秒</option>
+      <option value={30}>每 30 秒</option>
+      <option value={60}>每 60 秒</option>
+    </select>
+  </>
+);
 
 type Window3SortKey =
   | 'taxonomy'
@@ -174,28 +201,12 @@ type MatchedSortKey =
   | 'mon_amount_rank'
   | 'mcap_yi';
 
-function matchesTuesdaySearch(
-  r: { code: string; name: string; board: string; industry?: string | null; core_themes?: string[] | null; user_themes?: string[] | null },
-  q: string,
-): boolean {
-  return (
-    r.code.toLowerCase().includes(q) ||
-    r.name.toLowerCase().includes(q) ||
-    r.board.toLowerCase().includes(q) ||
-    matchesStockTaxonomy(r, q)
-  );
-}
-
-interface TuesdayWindow3SectionProps {
+interface TuesdayWindowSharedProps {
   isActive?: boolean;
   detail: TuesdayRunDetail;
-  rows: TuesdayWindow3Row[];
-  window3Frozen: boolean;
   marketState: TuesdayMarketState | null;
   stateBadge: { label: string; cls: string } | null;
-  quoteSource: string;
   refreshedAt: string;
-  wedRefreshedAt: string;
   refreshLoading: boolean;
   refreshIntervalSec: 0 | 10 | 30 | 60;
   onRefreshTuesday: () => void;
@@ -211,6 +222,13 @@ interface TuesdayWindow3SectionProps {
   colorScheme: ColorScheme;
   onAddStocksToTheme?: (stocks: { symbol: string; name: string }[]) => void;
   onOpenKline: (stock: StockRow, list?: StockRow[], index?: number) => void;
+}
+
+interface TuesdayWindow3SectionProps extends TuesdayWindowSharedProps {
+  rows: TuesdayWindow3Row[];
+  window3Frozen: boolean;
+  quoteSource: string;
+  wedRefreshedAt: string;
 }
 
 export const TuesdayWindow3Section: React.FC<TuesdayWindow3SectionProps> = ({
@@ -239,12 +257,26 @@ export const TuesdayWindow3Section: React.FC<TuesdayWindow3SectionProps> = ({
   onAddStocksToTheme,
   onOpenKline,
 }) => {
+  const resolveLive = useCallback(
+    (row: TuesdayWindow3Row) =>
+      resolveWindow3LiveQuote(row, liveQuotes[row.code], marketState),
+    [liveQuotes, marketState],
+  );
+
   const sortComparator = useCallback(
-    (a: TuesdayWindow3Row, b: TuesdayWindow3Row, sortKey: Window3SortKey, sortAsc: boolean) => {
+    (
+      a: TuesdayWindow3Row,
+      b: TuesdayWindow3Row,
+      sortKey: Window3SortKey,
+      sortAsc: boolean,
+    ) => {
       if (sortKey === 'taxonomy') {
-        const cmp = compareStockTaxonomy(a, b, sortAsc);
-        if (cmp !== 0) return cmp;
-        return (b.high_breakout_pct ?? 0) - (a.high_breakout_pct ?? 0);
+        return compareWeeklyTaxonomy(
+          a,
+          b,
+          sortAsc,
+          (x, y) => (y.high_breakout_pct ?? 0) - (x.high_breakout_pct ?? 0),
+        );
       }
       if (sortKey === 'trigger_time') {
         const ta = a.trigger_time || '';
@@ -261,123 +293,27 @@ export const TuesdayWindow3Section: React.FC<TuesdayWindow3SectionProps> = ({
         sortKey === 'live_change_pct' ||
         sortKey === 'live_amount'
       ) {
-        const la = resolveWindow3LiveQuote(a, liveQuotes[a.code], marketState);
-        const lb = resolveWindow3LiveQuote(b, liveQuotes[b.code], marketState);
-        const va =
-          sortKey === 'live_price'
-            ? la.price
-            : sortKey === 'live_change_pct'
-              ? la.changePct
-              : la.amountYuan;
-        const vb =
-          sortKey === 'live_price'
-            ? lb.price
-            : sortKey === 'live_change_pct'
-              ? lb.changePct
-              : lb.amountYuan;
-        if (va == null && vb == null) return 0;
-        if (va == null) return 1;
-        if (vb == null) return -1;
-        const diff = va - vb;
-        return sortAsc ? diff : -diff;
+        return compareLiveQuoteField(a, b, sortKey, sortAsc, resolveLive);
       }
-      const va = a[sortKey];
-      const vb = b[sortKey];
-      if (va == null && vb == null) return 0;
-      if (va == null) return 1;
-      if (vb == null) return -1;
-      const diff = Number(va) - Number(vb);
-      return sortAsc ? diff : -diff;
+      return compareNullableNumber(a[sortKey], b[sortKey], sortAsc);
     },
-    [liveQuotes, marketState],
+    [resolveLive],
   );
 
   const columns = useMemo<WeeklyPoolColumn<TuesdayWindow3Row, Window3SortKey>[]>(
     () => [
-      {
-        id: 'name',
-        label: '代码 / 名称',
-        thClassName: 'py-2 px-3 font-medium',
-        renderCell: (row) => (
-          <td className="py-2 px-3">
-            <div className="font-semibold text-ink">{row.name}</div>
-            <div className="text-[11px] text-ink-muted tabular-nums">{row.code}</div>
-          </td>
-        ),
-      },
-      {
-        id: 'board',
-        label: '板块',
-        renderCell: (row) => (
-          <td className="py-2 px-2.5 whitespace-nowrap">
-            <span className="inline-flex px-1.5 py-0.5 rounded bg-canvas border border-hairline text-[11px] text-ink-secondary">
-              {row.board}
-            </span>
-          </td>
-        ),
-      },
-      {
-        id: 'taxonomy',
-        label: '行业 / 主题',
-        sortKey: 'taxonomy',
-        title: '按行业与主题中文拼音排序',
-        thClassName: 'py-2 px-2.5 font-medium whitespace-nowrap',
-        renderCell: (row) => (
-          <td className="py-2 px-2.5">
-            <StockThemeCell row={row} />
-          </td>
-        ),
-      },
-      {
-        id: 'live_price',
-        label: '实时价',
-        sortKey: 'live_price',
-        align: 'right',
-        thClassName: 'py-2 px-2.5 font-medium text-brand whitespace-nowrap',
-        renderCell: (row) => {
-          const live = resolveWindow3LiveQuote(row, liveQuotes[row.code], marketState);
-          return (
-            <td className="py-2 px-2.5 text-right tabular-nums font-semibold text-ink bg-brand/5">
-              {live.price != null ? live.price.toFixed(2) : '-'}
-            </td>
-          );
-        },
-      },
-      {
-        id: 'live_change_pct',
-        label: '实时涨跌',
-        sortKey: 'live_change_pct',
-        align: 'right',
-        thClassName: 'py-2 px-2.5 font-medium text-brand whitespace-nowrap',
-        renderCell: (row) => {
-          const live = resolveWindow3LiveQuote(row, liveQuotes[row.code], marketState);
-          return (
-            <td
-              className={`py-2 px-2.5 text-right tabular-nums font-semibold bg-brand/5 ${getPriceChangeTextClass(
-                live.changePct,
-                colorScheme,
-              )}`}
-            >
-              {formatPct(live.changePct)}
-            </td>
-          );
-        },
-      },
-      {
-        id: 'live_amount',
-        label: '实时成交额',
-        sortKey: 'live_amount',
-        align: 'right',
-        thClassName: 'py-2 px-2.5 font-medium text-brand whitespace-nowrap',
-        renderCell: (row) => {
-          const live = resolveWindow3LiveQuote(row, liveQuotes[row.code], marketState);
-          return (
-            <td className="py-2 px-2.5 text-right tabular-nums font-semibold text-ink bg-brand/5">
-              {formatAmountYuan(live.amountYuan)}
-            </td>
-          );
-        },
-      },
+      ...createWeeklyIdentityColumns<TuesdayWindow3Row, Window3SortKey>({
+        taxonomySortKey: 'taxonomy',
+        taxonomyTitle: '按行业与主题中文拼音排序',
+        nameThClassName: 'py-2 px-3 font-medium',
+      }),
+      ...createWeeklyLiveColumns<TuesdayWindow3Row, Window3SortKey>({
+        priceKey: 'live_price',
+        changePctKey: 'live_change_pct',
+        amountKey: 'live_amount',
+        colorScheme,
+        resolveLive,
+      }),
       {
         id: 'wed_price',
         label: '周三现价',
@@ -479,20 +415,11 @@ export const TuesdayWindow3Section: React.FC<TuesdayWindow3SectionProps> = ({
           </td>
         ),
       },
-      {
-        id: 'mcap_yi',
-        label: '总市值(亿)',
+      createWeeklyMcapColumn<TuesdayWindow3Row, Window3SortKey>({
         sortKey: 'mcap_yi',
-        align: 'right',
-        thClassName: 'py-2 px-2.5 font-medium whitespace-nowrap',
-        renderCell: (row) => (
-          <td className="py-2 px-2.5 text-right tabular-nums text-ink-secondary">
-            {row.mcap_yi != null ? row.mcap_yi.toFixed(1) : '-'}
-          </td>
-        ),
-      },
+      }),
     ],
-    [liveQuotes, marketState, colorScheme],
+    [colorScheme, resolveLive],
   );
 
   const badge = window3Frozen ? (
@@ -539,7 +466,7 @@ export const TuesdayWindow3Section: React.FC<TuesdayWindow3SectionProps> = ({
       rows={rows}
       getCode={(r) => r.code}
       getName={(r) => r.name}
-      matchesSearch={matchesTuesdaySearch}
+      matchesSearch={matchesWeeklySearch}
       columns={columns}
       defaultSortKey="high_breakout_pct"
       sortComparator={sortComparator}
@@ -558,31 +485,13 @@ export const TuesdayWindow3Section: React.FC<TuesdayWindow3SectionProps> = ({
         `tuesday_window3_${detail.week_monday}.${format === 'csv' ? 'csv' : 'txt'}`
       }
       headerExtra={
-        <>
-          <button
-            type="button"
-            disabled={refreshLoading}
-            onClick={onRefreshTuesday}
-            className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg bg-brand/10 hover:bg-brand/20 border border-brand/30 text-xs font-medium text-brand disabled:opacity-50 transition-colors cursor-pointer"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${refreshLoading ? 'animate-spin' : ''}`} />
-            {refreshLoading ? '刷新中...' : '刷新实时筛选'}
-          </button>
-          <select
-            value={refreshIntervalSec}
-            onChange={(e) =>
-              onRefreshIntervalChange(Number(e.target.value) as 0 | 10 | 30 | 60)
-            }
-            aria-label="周二见自动刷新间隔"
-            title="自动刷新间隔"
-            className="h-8 px-2 rounded-lg border border-control bg-canvas text-xs text-ink focus:outline-none focus:border-brand cursor-pointer"
-          >
-            <option value={0}>手动筛选</option>
-            <option value={10}>每 10 秒</option>
-            <option value={30}>每 30 秒</option>
-            <option value={60}>每 60 秒</option>
-          </select>
-        </>
+        <TuesdayRefreshControls
+          buttonLabel="刷新实时筛选"
+          refreshLoading={refreshLoading}
+          refreshIntervalSec={refreshIntervalSec}
+          onRefreshTuesday={onRefreshTuesday}
+          onRefreshIntervalChange={onRefreshIntervalChange}
+        />
       }
       liveLoading={liveLoading}
       liveError={liveError}
@@ -596,7 +505,13 @@ export const TuesdayWindow3Section: React.FC<TuesdayWindow3SectionProps> = ({
       showRowAddToTheme
       onRowClick={(_, list, idx) => {
         const stockList = list.map((item) =>
-          toStockRowFromWindow3(item, liveQuotes[item.code]),
+          toStockRowFromTuesdayPool(
+            item,
+            item.wed_price || item.tue_price || item.mon_close,
+            item.wed_change_pct ?? 0,
+            '周二见窗口三',
+            liveQuotes[item.code],
+          ),
         );
         onOpenKline(stockList[idx], stockList, idx);
       }}
@@ -604,30 +519,10 @@ export const TuesdayWindow3Section: React.FC<TuesdayWindow3SectionProps> = ({
   );
 };
 
-interface TuesdayWindow2SectionProps {
-  isActive?: boolean;
-  detail: TuesdayRunDetail;
+interface TuesdayWindow2SectionProps extends TuesdayWindowSharedProps {
   rows: TuesdayMatchedRow[];
   window3Count: number;
   window2Frozen: boolean;
-  marketState: TuesdayMarketState | null;
-  stateBadge: { label: string; cls: string } | null;
-  refreshedAt: string;
-  refreshLoading: boolean;
-  refreshIntervalSec: 0 | 10 | 30 | 60;
-  onRefreshTuesday: () => void;
-  onRefreshIntervalChange: (sec: 0 | 10 | 30 | 60) => void;
-  liveQuotes: Record<string, LiveQuote>;
-  liveLoading: boolean;
-  liveError: string | null;
-  liveSource: string;
-  liveUpdatedAt: string;
-  liveRefreshIntervalSec: 0 | 10 | 30 | 60;
-  onRefreshLiveQuotes: () => void;
-  onLiveRefreshIntervalChange: (sec: 0 | 10 | 30 | 60) => void;
-  colorScheme: ColorScheme;
-  onAddStocksToTheme?: (stocks: { symbol: string; name: string }[]) => void;
-  onOpenKline: (stock: StockRow, list?: StockRow[], index?: number) => void;
 }
 
 export const TuesdayWindow2Section: React.FC<TuesdayWindow2SectionProps> = ({
@@ -660,135 +555,53 @@ export const TuesdayWindow2Section: React.FC<TuesdayWindow2SectionProps> = ({
     [rows],
   );
 
+  const resolveLive = useCallback(
+    (row: TuesdayMatchedRow) =>
+      resolveWindow2LiveQuote(row, liveQuotes[row.code], marketState),
+    [liveQuotes, marketState],
+  );
+
   const sortComparator = useCallback(
-    (a: TuesdayMatchedRow, b: TuesdayMatchedRow, sortKey: MatchedSortKey, sortAsc: boolean) => {
+    (
+      a: TuesdayMatchedRow,
+      b: TuesdayMatchedRow,
+      sortKey: MatchedSortKey,
+      sortAsc: boolean,
+    ) => {
       if (sortKey === 'taxonomy') {
-        const cmp = compareStockTaxonomy(a, b, sortAsc);
-        if (cmp !== 0) return cmp;
-        return (b.tue_vs_mon_full_ratio ?? 0) - (a.tue_vs_mon_full_ratio ?? 0);
+        return compareWeeklyTaxonomy(
+          a,
+          b,
+          sortAsc,
+          (x, y) => (y.tue_vs_mon_full_ratio ?? 0) - (x.tue_vs_mon_full_ratio ?? 0),
+        );
       }
       if (
         sortKey === 'live_price' ||
         sortKey === 'live_change_pct' ||
         sortKey === 'live_amount'
       ) {
-        const la = resolveWindow2LiveQuote(a, liveQuotes[a.code], marketState);
-        const lb = resolveWindow2LiveQuote(b, liveQuotes[b.code], marketState);
-        const va =
-          sortKey === 'live_price'
-            ? la.price
-            : sortKey === 'live_change_pct'
-              ? la.changePct
-              : la.amountYuan;
-        const vb =
-          sortKey === 'live_price'
-            ? lb.price
-            : sortKey === 'live_change_pct'
-              ? lb.changePct
-              : lb.amountYuan;
-        if (va == null && vb == null) return 0;
-        if (va == null) return 1;
-        if (vb == null) return -1;
-        const diff = va - vb;
-        return sortAsc ? diff : -diff;
+        return compareLiveQuoteField(a, b, sortKey, sortAsc, resolveLive);
       }
-      const va = a[sortKey];
-      const vb = b[sortKey];
-      if (va == null && vb == null) return 0;
-      if (va == null) return 1;
-      if (vb == null) return -1;
-      const diff = Number(va) - Number(vb);
-      return sortAsc ? diff : -diff;
+      return compareNullableNumber(a[sortKey], b[sortKey], sortAsc);
     },
-    [liveQuotes, marketState],
+    [resolveLive],
   );
 
   const columns = useMemo<WeeklyPoolColumn<TuesdayMatchedRow, MatchedSortKey>[]>(() => {
     const baseCols: WeeklyPoolColumn<TuesdayMatchedRow, MatchedSortKey>[] = [
-      {
-        id: 'name',
-        label: '代码 / 名称',
-        thClassName: 'py-2 px-3 font-medium',
-        renderCell: (row) => (
-          <td className="py-2 px-3">
-            <div className="font-semibold text-ink">{row.name}</div>
-            <div className="text-[11px] text-ink-muted tabular-nums">{row.code}</div>
-          </td>
-        ),
-      },
-      {
-        id: 'board',
-        label: '板块',
-        renderCell: (row) => (
-          <td className="py-2 px-2.5 whitespace-nowrap">
-            <span className="inline-flex px-1.5 py-0.5 rounded bg-canvas border border-hairline text-[11px] text-ink-secondary">
-              {row.board}
-            </span>
-          </td>
-        ),
-      },
-      {
-        id: 'taxonomy',
-        label: '行业 / 主题',
-        sortKey: 'taxonomy',
-        title: '按行业与主题中文拼音排序（无行业/主题排在最后）',
-        thClassName: 'py-2 px-2.5 font-medium whitespace-nowrap',
-        renderCell: (row) => (
-          <td className="py-2 px-2.5">
-            <StockThemeCell row={row} />
-          </td>
-        ),
-      },
-      {
-        id: 'live_price',
-        label: '实时价',
-        sortKey: 'live_price',
-        align: 'right',
-        thClassName: 'py-2 px-2.5 font-medium text-brand whitespace-nowrap',
-        renderCell: (row) => {
-          const live = resolveWindow2LiveQuote(row, liveQuotes[row.code], marketState);
-          return (
-            <td className="py-2 px-2.5 text-right tabular-nums font-semibold text-ink bg-brand/5">
-              {live.price != null ? live.price.toFixed(2) : '-'}
-            </td>
-          );
-        },
-      },
-      {
-        id: 'live_change_pct',
-        label: '实时涨跌',
-        sortKey: 'live_change_pct',
-        align: 'right',
-        thClassName: 'py-2 px-2.5 font-medium text-brand whitespace-nowrap',
-        renderCell: (row) => {
-          const live = resolveWindow2LiveQuote(row, liveQuotes[row.code], marketState);
-          return (
-            <td
-              className={`py-2 px-2.5 text-right tabular-nums font-semibold bg-brand/5 ${getPriceChangeTextClass(
-                live.changePct,
-                colorScheme,
-              )}`}
-            >
-              {formatPct(live.changePct)}
-            </td>
-          );
-        },
-      },
-      {
-        id: 'live_amount',
-        label: '实时成交额',
-        sortKey: 'live_amount',
-        align: 'right',
-        thClassName: 'py-2 px-2.5 font-medium text-brand whitespace-nowrap',
-        renderCell: (row) => {
-          const live = resolveWindow2LiveQuote(row, liveQuotes[row.code], marketState);
-          return (
-            <td className="py-2 px-2.5 text-right tabular-nums font-semibold text-ink bg-brand/5">
-              {formatAmountYuan(live.amountYuan)}
-            </td>
-          );
-        },
-      },
+      ...createWeeklyIdentityColumns<TuesdayMatchedRow, MatchedSortKey>({
+        taxonomySortKey: 'taxonomy',
+        taxonomyTitle: '按行业与主题中文拼音排序（无行业/主题排在最后）',
+        nameThClassName: 'py-2 px-3 font-medium',
+      }),
+      ...createWeeklyLiveColumns<TuesdayMatchedRow, MatchedSortKey>({
+        priceKey: 'live_price',
+        changePctKey: 'live_change_pct',
+        amountKey: 'live_amount',
+        colorScheme,
+        resolveLive,
+      }),
       {
         id: 'tue_price',
         label: '周二价格',
@@ -910,22 +723,13 @@ export const TuesdayWindow2Section: React.FC<TuesdayWindow2SectionProps> = ({
           </td>
         ),
       },
-      {
-        id: 'mcap_yi',
-        label: '总市值(亿)',
+      createWeeklyMcapColumn<TuesdayMatchedRow, MatchedSortKey>({
         sortKey: 'mcap_yi',
-        align: 'right',
-        thClassName: 'py-2 px-2.5 font-medium whitespace-nowrap',
-        renderCell: (row) => (
-          <td className="py-2 px-2.5 text-right tabular-nums text-ink-secondary">
-            {row.mcap_yi != null ? row.mcap_yi.toFixed(1) : '-'}
-          </td>
-        ),
-      },
+      }),
     );
 
     return baseCols;
-  }, [liveQuotes, marketState, colorScheme, showWedPreviewOnW2]);
+  }, [colorScheme, resolveLive, showWedPreviewOnW2]);
 
   const badge = window2Frozen ? (
     <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium bg-canvas border border-hairline text-ink-secondary">
@@ -963,7 +767,7 @@ export const TuesdayWindow2Section: React.FC<TuesdayWindow2SectionProps> = ({
       rows={rows}
       getCode={(r) => r.code}
       getName={(r) => r.name}
-      matchesSearch={matchesTuesdaySearch}
+      matchesSearch={matchesWeeklySearch}
       columns={columns}
       defaultSortKey="tue_vs_mon_full_ratio"
       sortComparator={sortComparator}
@@ -977,31 +781,13 @@ export const TuesdayWindow2Section: React.FC<TuesdayWindow2SectionProps> = ({
       }
       headerExtra={
         !window2Frozen ? (
-          <>
-            <button
-              type="button"
-              disabled={refreshLoading}
-              onClick={onRefreshTuesday}
-              className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg bg-brand/10 hover:bg-brand/20 border border-brand/30 text-xs font-medium text-brand disabled:opacity-50 transition-colors cursor-pointer"
-            >
-              <RefreshCw className={`w-3.5 h-3.5 ${refreshLoading ? 'animate-spin' : ''}`} />
-              {refreshLoading ? '刷新中...' : '刷新周二对比'}
-            </button>
-            <select
-              value={refreshIntervalSec}
-              onChange={(e) =>
-                onRefreshIntervalChange(Number(e.target.value) as 0 | 10 | 30 | 60)
-              }
-              aria-label="周二见自动刷新间隔"
-              title="自动刷新间隔"
-              className="h-8 px-2 rounded-lg border border-control bg-canvas text-xs text-ink focus:outline-none focus:border-brand cursor-pointer"
-            >
-              <option value={0}>手动筛选</option>
-              <option value={10}>每 10 秒</option>
-              <option value={30}>每 30 秒</option>
-              <option value={60}>每 60 秒</option>
-            </select>
-          </>
+          <TuesdayRefreshControls
+            buttonLabel="刷新周二对比"
+            refreshLoading={refreshLoading}
+            refreshIntervalSec={refreshIntervalSec}
+            onRefreshTuesday={onRefreshTuesday}
+            onRefreshIntervalChange={onRefreshIntervalChange}
+          />
         ) : undefined
       }
       liveLoading={liveLoading}
@@ -1016,7 +802,13 @@ export const TuesdayWindow2Section: React.FC<TuesdayWindow2SectionProps> = ({
       showRowAddToTheme
       onRowClick={(_, list, idx) => {
         const stockList = list.map((item) =>
-          toStockRowFromMatched(item, liveQuotes[item.code]),
+          toStockRowFromTuesdayPool(
+            item,
+            item.wed_price || item.tue_price || item.mon_close,
+            item.wed_change_pct ?? item.tue_change_pct ?? item.mon_change_pct ?? 0,
+            '周二见窗口二',
+            liveQuotes[item.code],
+          ),
         );
         onOpenKline(stockList[idx], stockList, idx);
       }}

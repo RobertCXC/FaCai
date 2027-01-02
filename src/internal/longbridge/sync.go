@@ -275,8 +275,17 @@ func (c *Client) PushThemeToDynamicReview(
 		return nil, wrapError(batchErr)
 	}
 
-	// Non-fatal batch failure: fall back to per-symbol writes.
-	succeeded, failed, fatalErr := pushSymbolsIndividually(ctx, api, target, normalized)
+	// Non-fatal batch failure: fall back to bisecting large lists or per-symbol writes for small lists.
+	var (
+		succeeded []string
+		failed    []FailedSymbol
+		fatalErr  error
+	)
+	if len(normalized) > 8 {
+		succeeded, failed, fatalErr = pushSymbolsWithBisect(ctx, api, target, normalized)
+	} else {
+		succeeded, failed, fatalErr = pushSymbolsIndividually(ctx, api, target, normalized)
+	}
 	if fatalErr != nil {
 		return nil, wrapError(fatalErr)
 	}
@@ -349,6 +358,74 @@ func pushSymbolsIndividually(
 			continue
 		}
 		succeeded = append(succeeded, sym)
+	}
+	return succeeded, failed, nil
+}
+
+func pushSymbolsWithBisect(
+	ctx context.Context,
+	api WatchlistAPI,
+	target *WatchlistGroup,
+	symbols []string,
+) (succeeded []string, failed []FailedSymbol, fatalErr error) {
+	succeeded = []string{}
+	failed = []FailedSymbol{}
+
+	hasGroup := target != nil
+	var groupID int64
+	if hasGroup {
+		groupID = target.ID
+	}
+
+	var walk func(chunk []string, skipTry bool) error
+	walk = func(chunk []string, skipTry bool) error {
+		if len(chunk) == 0 {
+			return nil
+		}
+		if !skipTry {
+			candidate := make([]string, len(succeeded)+len(chunk))
+			copy(candidate, succeeded)
+			copy(candidate[len(succeeded):], chunk)
+
+			var err error
+			if !hasGroup {
+				var gid int64
+				gid, err = api.CreateWatchlistGroup(ctx, DynamicReviewGroupName, candidate)
+				if err == nil {
+					groupID = gid
+					hasGroup = true
+				}
+			} else {
+				err = api.UpdateWatchlistGroup(ctx, groupID, DynamicReviewGroupName, candidate)
+			}
+			if err == nil {
+				succeeded = candidate
+				return nil
+			}
+			if IsFatalError(err) {
+				return err
+			}
+			if len(chunk) == 1 {
+				failed = append(failed, FailedSymbol{Symbol: chunk[0], Reason: errorReason(err)})
+				return nil
+			}
+		}
+
+		mid := len(chunk) / 2
+		if err := walk(chunk[:mid], false); err != nil {
+			return err
+		}
+		return walk(chunk[mid:], false)
+	}
+
+	// Top-level batch call already failed non-fatally; split directly to avoid duplicating it.
+	if err := walk(symbols, true); err != nil {
+		return nil, nil, err
+	}
+	if len(succeeded) == 0 && hasGroup && target != nil && len(target.Securities) > 0 {
+		if err := api.UpdateWatchlistGroup(ctx, groupID, DynamicReviewGroupName, []string{}); err != nil && IsFatalError(err) {
+			return nil, nil, err
+		}
 	}
 	return succeeded, failed, nil
 }

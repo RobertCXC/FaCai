@@ -560,6 +560,7 @@ export const TuesdayWorkspace: React.FC<TuesdayWorkspaceProps> = ({
   const isClosedOrPreMarket =
     marketState === 'historical_closed' ||
     marketState === 'pre_market' ||
+    marketState === 'closed' ||
     marketState === 'wed_pre_market' ||
     marketState === 'wed_closed';
   useAutoRefresh(

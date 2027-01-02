@@ -60,8 +60,9 @@ func TestSchemaTablesIndexesAndVersion(t *testing.T) {
 		t.Fatalf("SchemaVersion=%d err=%v (want %d)", sv, err, CurrentSchemaVersion)
 	}
 
-	// Verify all 9 tables exist.
+	// Verify all 10 tables exist.
 	wantTables := []string{
+		"ashare_daily_cache",
 		"run_batches",
 		"run_results",
 		"runs",
@@ -305,15 +306,15 @@ func TestSchemaUpgradeV3ToV4(t *testing.T) {
 	}
 	_ = rawDB.Close()
 
-	// Reopen via db.Open -> should migrate v3 -> v4 seamlessly and backfill trade_date.
+	// Reopen via db.Open -> should migrate v3 -> v5 seamlessly and backfill trade_date.
 	d, err := Open(ctx, dbPath)
 	if err != nil {
-		t.Fatalf("Open v3->v4 failed: %v", err)
+		t.Fatalf("Open v3->v5 failed: %v", err)
 	}
 	defer func() { _ = d.Close() }()
 
-	if sv, err := d.SchemaVersion(ctx); err != nil || sv != 4 {
-		t.Fatalf("SchemaVersion=%d err=%v (want 4)", sv, err)
+	if sv, err := d.SchemaVersion(ctx); err != nil || sv != CurrentSchemaVersion {
+		t.Fatalf("SchemaVersion=%d err=%v (want %d)", sv, err, CurrentSchemaVersion)
 	}
 	var td string
 	if err := d.Read.QueryRowContext(ctx, `SELECT trade_date FROM run_results WHERE run_id = 1 AND rank = 1`).Scan(&td); err != nil || td != "2026-05-15" {
@@ -385,5 +386,34 @@ func TestStockConceptsCacheRoundTrip(t *testing.T) {
 	got2, fetchedAt2, ok2, err := d.GetStockConcepts(ctx, "600519")
 	if err != nil || !ok2 || len(got2) != 1 || got2[0] != "高端消费" || !fetchedAt2.Equal(ts2) {
 		t.Fatalf("GetStockConcepts after upsert unexpected: got=%v fetchedAt=%v ok=%v err=%v", got2, fetchedAt2, ok2, err)
+	}
+}
+
+func TestAShareDailyCacheAndStockLookupRoundTrip(t *testing.T) {
+	ctx := context.Background()
+	d := openMemoryDB(t)
+
+	if _, _, _, _, ok, err := d.GetAShareDailyCache(ctx, "sh600519"); err != nil || ok {
+		t.Fatalf("expected empty ashare_daily_cache miss, ok=%v err=%v", ok, err)
+	}
+	ts := time.Date(2027, 1, 2, 16, 0, 0, 0, time.UTC)
+	payload := []byte(`[{"date":"2026-12-31","open":10,"high":11,"low":9.5,"close":10.8,"volume":100,"amount":100000}]`)
+	if err := d.SaveAShareDailyCache(ctx, "sh600519", 20, "tx", payload, ts); err != nil {
+		t.Fatalf("SaveAShareDailyCache failed: %v", err)
+	}
+	raw, days, src, fetchedAt, ok, err := d.GetAShareDailyCache(ctx, "sh600519")
+	if err != nil || !ok || days != 20 || src != "tx" || string(raw) != string(payload) || !fetchedAt.Equal(ts) {
+		t.Fatalf("GetAShareDailyCache unexpected: raw=%s days=%d src=%q fetched=%v ok=%v err=%v", raw, days, src, fetchedAt, ok, err)
+	}
+
+	if _, ok, err := d.LookupStockName(ctx, "ashare", "600519.SH"); err != nil || ok {
+		t.Fatalf("expected miss before seeding stocks, ok=%v err=%v", ok, err)
+	}
+	if _, err := d.Write.ExecContext(ctx, `INSERT INTO stocks (symbol, name, market, created_at) VALUES ('600519.SH', '贵州茅台', 'ashare', '2027-01-02T16:00:00Z')`); err != nil {
+		t.Fatalf("seed stocks: %v", err)
+	}
+	name, ok, err := d.LookupStockName(ctx, "ashare", "600519.SH")
+	if err != nil || !ok || name != "贵州茅台" {
+		t.Fatalf("LookupStockName got=%q ok=%v err=%v", name, ok, err)
 	}
 }

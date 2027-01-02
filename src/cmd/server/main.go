@@ -166,8 +166,10 @@ func runMain() int {
 	}()
 
 	mkt := market.NewClient(market.ClientOptions{
-		USFallback:    lbClient,
-		ConceptsStore: database,
+		USFallback:       lbClient,
+		ConceptsStore:    database,
+		AShareDailyStore: database,
+		StockLookupStore: database,
 	})
 	handler := api.NewHandler(api.Options{
 		Mode:       config.ModeServer,

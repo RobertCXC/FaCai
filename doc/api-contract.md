@@ -61,10 +61,10 @@
 | 方法 | 路径 | 说明 |
 | :--- | :--- | :--- |
 | `GET` | `/api/kline/{market}/{symbol}` | 获取日 K 或周 K 数据与均线、7% 止损参考价（`?interval=daily\|weekly`；A 股额外返回当日成交额 `latest_amount`（元），日/周 K 均取最新日线一根） |
-| `GET` | `/api/stocks/lookup` | 校验并查询股票基础信息（`?market=ashare\|us&symbol=...`） |
+| `GET` | `/api/stocks/lookup` | 校验并查询股票基础信息（`?market=ashare\|us&symbol=...`，优先查本地 `stocks` 字典表，未命中再走外部接口） |
 | `GET` | `/api/stocks/appearances` | 查询标的近 N 个交易日上榜历史（`?market=ashare\|us&symbol=...&as_of=...&days=30`，`days` 范围 `[1,365]`） |
 | `GET` | `/api/quotes/live` | A 股实时行情代理（`?codes=600519,000001` 上限 300 只；`?lite=1\|true\|yes` 返回仅含 `price` / `change_pct` / `amount` 的精简载荷） |
-| `GET` | `/api/quotes/concepts` | 批量查询 A 股核心概念/主题（`?codes=600519.SH,000001.SZ` 上限 100 只，过滤噪声概念并返回每只最多 3 个标签，带进程内缓存） |
+| `GET` | `/api/quotes/concepts` | 批量查询 A 股核心概念/主题（`?codes=600519.SH,000001.SZ` 上限 100 只，过滤噪声概念并返回每只最多 3 个标签，带进程内有界 TTL + SQLite 14 天持久化缓存） |
 
 ### 2.5 「周二见」接口
 

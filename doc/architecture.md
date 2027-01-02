@@ -93,9 +93,9 @@ FaCai/
 ### 3.4 行情适配、网络与缓存（`src/internal/market` + `src/internal/config`）
 
 - **A 股**：默认 `Proxy: nil` + 强制 `tcp4`（避免系统代理或 IPv6 导致国内接口异常）。快照按 **腾讯排行（非周三见支持成交额早停） → 东财** 回退；日线按 **腾讯前复权 → 东财前复权** 回退；内置 `FlexFloat` / `FlexInt` 兼容上游异常字段；科创板 `688`/`689` 成交额统一规范化为元；实时行情支持 `lite=1` 精简传输（仅 `price`、`change_pct`、`amount`）。
-- **美股**：扫描池使用声明式 TradingView America Scanner（内置扇区与行业中文映射 `us_industry_zh.go`，策略条件与黑名单由 `screener` 层注入）；日线以 **Yahoo Finance v8 `chart` API**（免 crumb、走环境变量代理）为主，**长桥 `HistoryCandlesticksByDate`** 兜底。
+- **美股**：扫描池使用声明式 TradingView America Scanner（内置扇区与行业中文映射 `us_industry_zh.go`，策略条件与黑名单由 `screener` 层注入）；日线以 **Yahoo Finance v8 `chart` API**（免 crumb、走环境变量代理，内置 429 冷却退避）为主，**长桥 `HistoryCandlesticksByDate`** 兜底。
 - **交易日历**：主口径采用基准指数（A 股 `sh000001`、美股 `SPY`）最近 N 个交易日；离线/失败时回退到 SQLite 已完成运行观测到的交易日序列。
-- **进程内缓存**：统一使用泛型并发安全 `TTLCache[K, V]`（美股日线 30m、K 线 10m、股票查询 `lookup` 5m、交易日历 10m、A 股非交易时段日线跨日失效）。
+- **多级缓存**：进程内统一使用泛型并发安全 `TTLCache[K, V]`（美股日线 30m、K 线 10m、股票查询 `lookup` 5m、交易日历 10m、F10 概念有界 24h/空结果 10m、A 股非交易时段日线跨日失效）；在此基础上，`stock_concepts_cache`（14 天 TTL）与 `ashare_daily_cache`（非交易时段收盘/周末同周期复用，开盘前不跨夜复用防除权失真）支持 SQLite 持久化；`LookupStock` 优先查询本地 `stocks` 字典表，未命中再回退外部行情接口。
 
 ### 3.5 长桥自选同步（`src/internal/longbridge`）
 
@@ -108,18 +108,20 @@ FaCai/
 ## 4. SQLite 数据库现状（`src/internal/db`）
 
 - **驱动与连接**：纯 Go `modernc.org/sqlite`，每条连接固定启用 `journal_mode(WAL)`、`busy_timeout(5000)`、`foreign_keys(1)`、`synchronous(NORMAL)` 与 JSON1；写库单连接（`MaxOpenConns=1`）+ 读库连接池（`MaxOpenConns=4`）分离避免 `SQLITE_BUSY`。
-- **当前 Schema 版本**：`PRAGMA user_version = 3`（共 **8 张表**）：
+- **当前 Schema 版本**：`PRAGMA user_version = 5`（共 **10 张表**）：
 
 | 版本 | 表名 | 用途 |
 | :--- | :--- | :--- |
 | v1 | `run_batches` | 多策略批量运行汇总记录（`market` 约束 `ashare \| us`） |
 | v1 | `runs` | 单策略运行记录（`batch_id` 外键级联删除、`stats_json`、`params_json`） |
-| v1 | `run_results` | 选股命中明细（`rank`、`symbol`、`row_json` 等） |
-| v1 | `stocks` | 股票基础字典（`symbol` 主键、`name`、`market`） |
+| v1 | `run_results` | 选股命中明细（`rank`、`symbol`、`trade_date`、`row_json` 等；v4 补齐 `trade_date` 冗余列与联合索引加速 30 日上榜统计） |
+| v1 | `stocks` | 股票基础字典（`symbol` 主键、`name`、`market`；供题材关联与 `LookupStock` 本地快速命中） |
 | v1 | `themes` | 复盘题材表（`(name, market)` 唯一约束、支持归档） |
 | v1 | `stock_themes` | 题材-标的关联与三态标签（`relevance` / `character` / `recognition`） |
 | v1 / v3 | `wednesday_runs` | 「周三见」三窗口冻结状态与周度结果（窗口一候选池、窗口二、窗口三、并集主池） |
 | v2 / v3 | `tuesday_runs` | 「周二见」窗口一冻结候选池、窗口二冻结状态与独立窗口三原子转移结果 |
+| v4 | `stock_concepts_cache` | 东财 F10 股票核心概念持久化缓存（14 天 TTL，非空落库） |
+| v5 | `ashare_daily_cache` | A 股前复权日线持久化缓存（非交易时段收盘/周末同周期复用，防重启重复拉全市场） |
 
 ---
 

@@ -427,6 +427,36 @@ func TestPushThemeToDynamicReview(t *testing.T) {
 			t.Fatalf("expected abort after 4th call before TSLA, got %d calls: %+v", len(api.updateCalls), api.updateCalls)
 		}
 	})
+
+	t.Run("large list uses bisect fallback with fewer calls", func(t *testing.T) {
+		api := &fakeWatchlistAPI{
+			groups: []WatchlistGroup{{ID: 5, Name: DynamicReviewGroupName, Securities: []string{"OLD.US"}}},
+		}
+		api.updateErrFn = func(_ int64, _ string, securities []string) error {
+			for _, s := range securities {
+				if s == "BAD.US" {
+					return &lbhttp.ApiError{HttpStatus: 200, Code: 301600, Message: "invalid symbol"}
+				}
+			}
+			return nil
+		}
+		c := NewClient(t.TempDir(), WithWatchlistAPI(api))
+		symbols := []string{"S1", "S2", "S3", "S4", "S5", "S6", "S7", "S8", "S9", "BAD", "S11", "S12"}
+		res, err := c.PushThemeToDynamicReview(ctx, "us", "AI", symbols)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if res.Action != "partial" || res.SuccessCount != 11 || res.FailedCount != 1 {
+			t.Fatalf("unexpected bisect result: %+v", res)
+		}
+		if res.FailedSymbols[0].Symbol != "BAD.US" {
+			t.Fatalf("expected BAD.US failed, got %+v", res.FailedSymbols)
+		}
+		// 12 symbols with 1 bad item should take far fewer than 12 update calls via bisect.
+		if len(api.updateCalls) >= 10 {
+			t.Fatalf("expected bisect fallback < 10 update calls, got %d", len(api.updateCalls))
+		}
+	})
 }
 
 func TestFetchUSHistory(t *testing.T) {

@@ -6,6 +6,7 @@ import (
 	"math"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"time"
 	_ "time/tzdata"
 
@@ -243,6 +244,19 @@ func (e Endpoints) withDefaults() Endpoints {
 	return e
 }
 
+// AShareDailyStore provides optional persistent caching for post-close A-share QFQ daily bars.
+// Implementations must be safe for concurrent use.
+type AShareDailyStore interface {
+	GetAShareDailyCache(ctx context.Context, txSymbol string) (barsJSON []byte, days int, source string, fetchedAt time.Time, ok bool, err error)
+	SaveAShareDailyCache(ctx context.Context, txSymbol string, days int, source string, barsJSON []byte, fetchedAt time.Time) error
+}
+
+// StockLookupStore provides optional local dictionary lookup backed by SQLite `stocks`.
+// Implementations must be safe for concurrent use.
+type StockLookupStore interface {
+	LookupStockName(ctx context.Context, market, stdSymbol string) (name string, ok bool, err error)
+}
+
 // ClientOptions configures a market Client.
 type ClientOptions struct {
 	// AShareUseProxy toggles environment proxy usage for A-share requests (default false = direct tcp4).
@@ -254,6 +268,8 @@ type ClientOptions struct {
 	USFallback         HistoryFallback
 	ConceptsStore      ConceptsStore
 	ConceptsPersistTTL time.Duration
+	AShareDailyStore   AShareDailyStore
+	StockLookupStore   StockLookupStore
 	Endpoints          Endpoints
 	NowFn           func() time.Time
 	SleepFn         func(ctx context.Context, d time.Duration) error
@@ -282,16 +298,19 @@ type Client struct {
 	usFallback         HistoryFallback
 	conceptsStore      ConceptsStore
 	conceptsPersistTTL time.Duration
+	ashareDailyStore   AShareDailyStore
+	stockLookupStore   StockLookupStore
 	endpoints          Endpoints
 	nowFn              func() time.Time
 	sleepFn            func(ctx context.Context, d time.Duration) error
 
-	ashareDailyCache *ashareDailyCache[string, cachedBars]
-	usDailyCache     *TTLCache[string, cachedUSHistory]
-	klineCache          *TTLCache[string, *KlineData]
-	lookupCache         *TTLCache[string, *StockLookup]
-	calendarCache       *TTLCache[string, []string]
-	conceptsCache       *TTLCache[string, []string]
+	ashareDailyCache   *ashareDailyCache[string, cachedBars]
+	usDailyCache       *TTLCache[string, cachedUSHistory]
+	klineCache         *TTLCache[string, *KlineData]
+	lookupCache        *TTLCache[string, *StockLookup]
+	calendarCache      *TTLCache[string, []string]
+	conceptsCache      *TTLCache[string, []string]
+	yahooCooldownUntil atomic.Int64
 }
 
 // NewClient constructs a market Client with explicit transport policies and default TTL caches.
@@ -361,6 +380,8 @@ func NewClient(opts ClientOptions) *Client {
 		usFallback:         opts.USFallback,
 		conceptsStore:      opts.ConceptsStore,
 		conceptsPersistTTL: conceptsPersistTTL,
+		ashareDailyStore:   opts.AShareDailyStore,
+		stockLookupStore:   opts.StockLookupStore,
 		endpoints:          opts.Endpoints.withDefaults(),
 		nowFn:               nowFn,
 		sleepFn:             sleepFn,

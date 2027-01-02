@@ -135,21 +135,35 @@ func (c *Client) postTradingViewScan(ctx context.Context, payload map[string]any
 	if err != nil {
 		return nil, err
 	}
-	rawBody, status, err := c.doBytes(ctx, c.usClient, http.MethodPost, c.endpoints.TradingViewScanURL, bodyBytes, RequestOptions{
-		Headers: map[string]string{"Content-Type": "application/json"},
-	})
+	rawBody, err := retryWithBackoff(
+		ctx,
+		2,
+		func(attempt int) time.Duration {
+			return time.Duration(600*(1<<attempt)) * time.Millisecond
+		},
+		c.sleepFn,
+		func(_ int) ([]byte, bool, error) {
+			b, st, reqErr := c.doBytes(ctx, c.usClient, http.MethodPost, c.endpoints.TradingViewScanURL, bodyBytes, RequestOptions{
+				Headers: map[string]string{"Content-Type": "application/json"},
+			})
+			if reqErr != nil {
+				return nil, false, fmt.Errorf("请求 TradingView 扫描接口失败: %w", reqErr)
+			}
+			if st == http.StatusTooManyRequests {
+				return b, true, errors.New("TradingView 扫描接口触发频率限制（HTTP 429），请稍后再试")
+			}
+			if st >= 400 {
+				snippet := string(b)
+				if len(snippet) > 200 {
+					snippet = snippet[:200]
+				}
+				return b, false, fmt.Errorf("TradingView 扫描接口返回异常状态码 HTTP %d: %s", st, snippet)
+			}
+			return b, false, nil
+		},
+	)
 	if err != nil {
-		return nil, fmt.Errorf("请求 TradingView 扫描接口失败: %w", err)
-	}
-	if status == http.StatusTooManyRequests {
-		return nil, errors.New("TradingView 扫描接口触发频率限制（HTTP 429），请稍后再试")
-	}
-	if status >= 400 {
-		snippet := string(rawBody)
-		if len(snippet) > 200 {
-			snippet = snippet[:200]
-		}
-		return nil, fmt.Errorf("TradingView 扫描接口返回异常状态码 HTTP %d: %s", status, snippet)
+		return nil, err
 	}
 
 	var parsed tvScanResponse
@@ -229,7 +243,7 @@ func (c *Client) ScanUSSnapshots(ctx context.Context, queries []USScanQuery) ([]
 		compiled[i] = compiledQuery{payload: payload, cols: cols}
 	}
 
-	pages, errs, ctxErr := runBounded(ctx, compiled, min(len(compiled), 4), func(ctx context.Context, cq compiledQuery) ([]USSnapshot, error) {
+	pages, errs, ctxErr := runBounded(ctx, compiled, min(len(compiled), 2), func(ctx context.Context, cq compiledQuery) ([]USSnapshot, error) {
 		return c.postTradingViewScan(ctx, cq.payload, cq.cols)
 	})
 	if ctxErr != nil {
@@ -310,6 +324,9 @@ func (c *Client) fetchYahooChart(ctx context.Context, yfSymbol, rng string) ([]B
 		},
 		c.sleepFn,
 		func(_ int) (yahooFetchResult, bool, error) {
+			if err := c.waitYahooCooldown(ctx); err != nil {
+				return yahooFetchResult{}, false, err
+			}
 			rawBody, status, err := c.doBytes(ctx, c.usClient, http.MethodGet, reqURL, nil, RequestOptions{
 				Headers: map[string]string{"Accept": "application/json"},
 			})
@@ -318,6 +335,7 @@ func (c *Client) fetchYahooChart(ctx context.Context, yfSymbol, rng string) ([]B
 			}
 			lastStatus = status
 			if status == http.StatusTooManyRequests {
+				c.triggerYahooCooldown(1500 * time.Millisecond)
 				return yahooFetchResult{}, true, fmt.Errorf("yahoo HTTP 429 for %s", yfSymbol)
 			}
 			if status != http.StatusOK {
@@ -478,8 +496,8 @@ func (c *Client) FetchUSDailyBatch(ctx context.Context, symbols []string, rng st
 	if workers <= 0 {
 		workers = 6
 	}
-	if workers > 16 {
-		workers = 16
+	if workers > 8 {
+		workers = 8
 	}
 
 	unique := make([]string, 0, len(symbols))
@@ -518,4 +536,32 @@ func (c *Client) FetchUSDailyBatch(ctx context.Context, symbols []string, rng st
 		results[sym] = batchBars[i]
 	}
 	return results, failed, ctx.Err()
+}
+
+func (c *Client) waitYahooCooldown(ctx context.Context) error {
+	untilNano := c.yahooCooldownUntil.Load()
+	if untilNano <= 0 {
+		return nil
+	}
+	rem := time.Unix(0, untilNano).Sub(c.now())
+	if rem <= 0 {
+		return nil
+	}
+	return c.sleepFn(ctx, rem)
+}
+
+func (c *Client) triggerYahooCooldown(d time.Duration) {
+	if d <= 0 {
+		return
+	}
+	target := c.now().Add(d).UnixNano()
+	for {
+		cur := c.yahooCooldownUntil.Load()
+		if cur >= target {
+			return
+		}
+		if c.yahooCooldownUntil.CompareAndSwap(cur, target) {
+			return
+		}
+	}
 }

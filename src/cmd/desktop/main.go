@@ -65,8 +65,10 @@ func main() {
 
 	lbClient := longbridge.NewClient(cfg.DataDir)
 	mkt := market.NewClient(market.ClientOptions{
-		USFallback:    lbClient,
-		ConceptsStore: database,
+		USFallback:       lbClient,
+		ConceptsStore:    database,
+		AShareDailyStore: database,
+		StockLookupStore: database,
 	})
 	handler := api.NewHandler(api.Options{
 		Mode:           config.ModeDesktop,

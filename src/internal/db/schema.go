@@ -7,7 +7,7 @@ import (
 )
 
 // CurrentSchemaVersion is the latest SQLite schema version tracked via PRAGMA user_version.
-const CurrentSchemaVersion = 4
+const CurrentSchemaVersion = 5
 
 type schemaMigration struct {
 	version int
@@ -196,6 +196,19 @@ WHERE trade_date = ''
 CREATE INDEX IF NOT EXISTS idx_runs_market_status_created ON runs(market, status, created_at);
 CREATE INDEX IF NOT EXISTS idx_run_results_run_trade_date ON run_results(run_id, trade_date);
 CREATE INDEX IF NOT EXISTS idx_run_results_symbol_run ON run_results(symbol, run_id);
+`,
+	},
+	{
+		version: 5,
+		name:    "add_ashare_daily_cache",
+		sql: `
+CREATE TABLE IF NOT EXISTS ashare_daily_cache (
+	tx_symbol TEXT PRIMARY KEY,
+	days INTEGER NOT NULL,
+	source TEXT NOT NULL DEFAULT '',
+	bars_json TEXT NOT NULL DEFAULT '[]',
+	fetched_at TEXT NOT NULL
+);
 `,
 	},
 }

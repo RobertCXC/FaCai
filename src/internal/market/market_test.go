@@ -1647,3 +1647,176 @@ func TestFetchAShareTopTurnoverStopsAtTopNAndIncludesBSE(t *testing.T) {
 		t.Fatalf("expected bj830799 preserved in raw top 3, got %+v", rows[1])
 	}
 }
+
+type memAShareDailyStore struct {
+	mu    sync.Mutex
+	items map[string]struct {
+		raw       []byte
+		days      int
+		source    string
+		fetchedAt time.Time
+	}
+}
+
+func (m *memAShareDailyStore) GetAShareDailyCache(_ context.Context, txSymbol string) ([]byte, int, string, time.Time, bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	it, ok := m.items[txSymbol]
+	if !ok {
+		return nil, 0, "", time.Time{}, false, nil
+	}
+	return it.raw, it.days, it.source, it.fetchedAt, true, nil
+}
+
+func (m *memAShareDailyStore) SaveAShareDailyCache(_ context.Context, txSymbol string, days int, source string, barsJSON []byte, fetchedAt time.Time) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.items == nil {
+		m.items = make(map[string]struct {
+			raw       []byte
+			days      int
+			source    string
+			fetchedAt time.Time
+		})
+	}
+	cp := make([]byte, len(barsJSON))
+	copy(cp, barsJSON)
+	m.items[txSymbol] = struct {
+		raw       []byte
+		days      int
+		source    string
+		fetchedAt time.Time
+	}{raw: cp, days: days, source: source, fetchedAt: fetchedAt}
+	return nil
+}
+
+type memStockLookupStore struct {
+	items map[string]string
+}
+
+func (m *memStockLookupStore) LookupStockName(_ context.Context, market, stdSymbol string) (string, bool, error) {
+	name, ok := m.items[market+":"+stdSymbol]
+	return name, ok, nil
+}
+
+func TestAShareDailyPersistentStoreAndExDividendSafety(t *testing.T) {
+	ctx := context.Background()
+	var upstreamHits atomic.Int32
+	txSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		upstreamHits.Add(1)
+		rows := make([][]any, 0, 20)
+		base := time.Date(2026, 4, 1, 0, 0, 0, 0, time.UTC)
+		for i := range 20 {
+			rows = append(rows, []any{
+				base.AddDate(0, 0, i).Format("2006-01-02"),
+				"10.0", "10.5", "10.8", "9.9", "1000", map[string]any{}, "1.0", "1050",
+			})
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"code": 0,
+			"data": map[string]any{
+				"sh600519": map[string]any{"qfqday": rows},
+			},
+		})
+	}))
+	defer txSrv.Close()
+
+	store := &memAShareDailyStore{}
+	friPostClose := time.Date(2026, 4, 17, 16, 0, 0, 0, shanghaiLoc)
+	c1 := NewClient(ClientOptions{
+		Endpoints:        Endpoints{TencentKlineURL: txSrv.URL},
+		AShareDailyStore: store,
+		NowFn:            func() time.Time { return friPostClose },
+	})
+	bars1, src1, err := c1.FetchAShareDaily(ctx, "600519", 10, false)
+	if err != nil || len(bars1) != 20 || src1 == "" || upstreamHits.Load() != 1 {
+		t.Fatalf("first fetch failed: len=%d src=%q hits=%d err=%v", len(bars1), src1, upstreamHits.Load(), err)
+	}
+
+	// Simulated app restart on Sunday -> hits persistent store with 0 upstream requests.
+	sunday := time.Date(2026, 4, 19, 11, 0, 0, 0, shanghaiLoc)
+	c2 := NewClient(ClientOptions{
+		Endpoints:        Endpoints{TencentKlineURL: txSrv.URL},
+		AShareDailyStore: store,
+		NowFn:            func() time.Time { return sunday },
+	})
+	bars2, src2, err := c2.FetchAShareDaily(ctx, "600519", 10, false)
+	if err != nil || len(bars2) != 10 || src2 != "cache" || upstreamHits.Load() != 1 {
+		t.Fatalf("weekend store hit failed: len=%d src=%q hits=%d err=%v", len(bars2), src2, upstreamHits.Load(), err)
+	}
+
+	// Monday pre-market (< 09:15) must NOT reuse Friday's cache (ex-dividend safety).
+	monPreMarket := time.Date(2026, 4, 20, 8, 30, 0, 0, shanghaiLoc)
+	c3 := NewClient(ClientOptions{
+		Endpoints:        Endpoints{TencentKlineURL: txSrv.URL},
+		AShareDailyStore: store,
+		NowFn:            func() time.Time { return monPreMarket },
+	})
+	if _, _, err := c3.FetchAShareDaily(ctx, "600519", 10, false); err != nil || upstreamHits.Load() != 2 {
+		t.Fatalf("expected pre-market refresh, hits=%d err=%v", upstreamHits.Load(), err)
+	}
+}
+
+func TestLookupStockLocalStoreHit(t *testing.T) {
+	ctx := context.Background()
+	var upstreamHits atomic.Int32
+	txSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		upstreamHits.Add(1)
+		http.Error(w, "should not be called", http.StatusBadGateway)
+	}))
+	defer txSrv.Close()
+
+	c := NewClient(ClientOptions{
+		Endpoints:        Endpoints{TencentKlineURL: txSrv.URL},
+		StockLookupStore: &memStockLookupStore{items: map[string]string{"ashare:600519.SH": "贵州茅台"}},
+	})
+	got, err := c.LookupStock(ctx, MarketAShare, "600519")
+	if err != nil {
+		t.Fatalf("LookupStock local hit failed: %v", err)
+	}
+	if got.Symbol != "600519.SH" || got.Name != "贵州茅台" || got.Source != "本地字典" || upstreamHits.Load() != 0 {
+		t.Fatalf("unexpected local lookup result: %+v hits=%d", got, upstreamHits.Load())
+	}
+}
+
+func TestYahoo429CooldownTriggersSleep(t *testing.T) {
+	ctx := context.Background()
+	var sleepCalls atomic.Int32
+	var hits atomic.Int32
+	yhSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := hits.Add(1)
+		if n == 1 {
+			w.WriteHeader(http.StatusTooManyRequests)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"chart": map[string]any{
+				"result": []map[string]any{
+					{
+						"meta":       map[string]any{"symbol": "NVDA", "shortName": "NVIDIA", "exchangeTimezoneName": "America/New_York"},
+						"timestamp":  []int64{1766955600},
+						"indicators": map[string]any{"quote": []map[string]any{{"open": []float64{100}, "high": []float64{105}, "low": []float64{99}, "close": []float64{104}, "volume": []float64{1000}}}},
+					},
+				},
+			},
+		})
+	}))
+	defer yhSrv.Close()
+
+	now := time.Date(2026, 4, 20, 16, 0, 0, 0, shanghaiLoc)
+	c := NewClient(ClientOptions{
+		Endpoints: Endpoints{YahooChartBaseURL: yhSrv.URL},
+		NowFn:     func() time.Time { return now },
+		SleepFn: func(_ context.Context, _ time.Duration) error {
+			sleepCalls.Add(1)
+			return nil
+		},
+	})
+	bars, _, src, err := c.FetchUSDaily(ctx, "NVDA", "18mo")
+	if err != nil || len(bars) != 1 || src != "yahoo_v8" {
+		t.Fatalf("FetchUSDaily after 429 failed: len=%d src=%q err=%v", len(bars), src, err)
+	}
+	if sleepCalls.Load() < 2 {
+		t.Fatalf("expected retry backoff + cooldown sleep calls >= 2, got %d", sleepCalls.Load())
+	}
+}

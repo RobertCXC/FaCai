@@ -2,6 +2,7 @@ package market
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -715,12 +716,40 @@ func (c *Client) fetchAShareDailyBySymbol(ctx context.Context, txSymbol, emSecID
 		return cloneBars(bars), "cache", nil
 	}
 
+	if !IsAShareTradingNow(now) && c.ashareDailyStore != nil {
+		rawJSON, dbDays, dbSource, fetchedAt, ok, storeErr := c.ashareDailyStore.GetAShareDailyCache(ctx, txSymbol)
+		if ctx.Err() != nil {
+			return nil, "", ctx.Err()
+		}
+		if storeErr == nil && ok && dbDays >= limit && isAShareDailyStoreFresh(fetchedAt, now) {
+			var storedBars []Bar
+			if err := json.Unmarshal(rawJSON, &storedBars); err == nil && len(storedBars) > 0 {
+				if dbSource == "" {
+					dbSource = "db_cache"
+				}
+				c.ashareDailyCache.Set(txSymbol, cachedBars{days: dbDays, bars: cloneBars(storedBars), source: dbSource}, now)
+				if len(storedBars) > limit {
+					storedBars = storedBars[len(storedBars)-limit:]
+				}
+				return cloneBars(storedBars), "cache", nil
+			}
+		}
+	}
+
 	setCache := func(bars []Bar, source string) {
 		cloned := cloneBars(bars)
 		if prev, ok := c.ashareDailyCache.Get(txSymbol, now); ok && prev.days > limit && len(prev.bars) >= len(cloned) {
 			return
 		}
 		c.ashareDailyCache.Set(txSymbol, cachedBars{days: limit, bars: cloned, source: source}, now)
+		if !IsAShareTradingNow(now) && c.ashareDailyStore != nil && len(cloned) > 0 {
+			if _, dbDays, _, fetchedAt, ok, _ := c.ashareDailyStore.GetAShareDailyCache(ctx, txSymbol); ok && dbDays > limit && isAShareDailyStoreFresh(fetchedAt, now) {
+				return
+			}
+			if raw, mErr := json.Marshal(cloned); mErr == nil {
+				_ = c.ashareDailyStore.SaveAShareDailyCache(ctx, txSymbol, limit, source, raw, now)
+			}
+		}
 	}
 
 	type dailyResult struct {
@@ -755,6 +784,33 @@ func (c *Client) fetchAShareDailyBySymbol(ctx context.Context, txSymbol, emSecID
 	}
 
 	return nil, "", fmt.Errorf("未能拉取 A 股 %s 历史日线（tx=%v; em=%v）", txSymbol, errs[0], errs[1])
+}
+
+func isAShareDailyStoreFresh(fetchedAt, now time.Time) bool {
+	if IsAShareTradingNow(now) {
+		return false
+	}
+	shNow := now.In(shanghaiLoc)
+	shFetched := fetchedAt.In(shanghaiLoc)
+
+	var cutoff time.Time
+	switch shNow.Weekday() {
+	case time.Saturday:
+		fri := shNow.AddDate(0, 0, -1)
+		cutoff = time.Date(fri.Year(), fri.Month(), fri.Day(), 15, 5, 0, 0, shanghaiLoc)
+	case time.Sunday:
+		fri := shNow.AddDate(0, 0, -2)
+		cutoff = time.Date(fri.Year(), fri.Month(), fri.Day(), 15, 5, 0, 0, shanghaiLoc)
+	default:
+		closeCutoff := time.Date(shNow.Year(), shNow.Month(), shNow.Day(), 15, 5, 0, 0, shanghaiLoc)
+		if !shNow.Before(closeCutoff) {
+			cutoff = closeCutoff
+		} else {
+			// Pre-market (< 09:15): only reuse same-day records to avoid stale ex-dividend QFQ bars.
+			cutoff = time.Date(shNow.Year(), shNow.Month(), shNow.Day(), 0, 0, 0, 0, shanghaiLoc)
+		}
+	}
+	return !shFetched.Before(cutoff)
 }
 
 type tencentKlineResp struct {

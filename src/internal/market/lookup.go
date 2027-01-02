@@ -27,6 +27,24 @@ func (c *Client) LookupStock(ctx context.Context, market, rawSymbol string) (*St
 			cp := *cached
 			return &cp, nil
 		}
+		if c.stockLookupStore != nil {
+			localName, ok, storeErr := c.stockLookupStore.LookupStockName(ctx, MarketAShare, meta.StdSym)
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			if storeErr == nil && strings.TrimSpace(localName) != "" && ok {
+				res := &StockLookup{
+					Symbol:       meta.StdSym,
+					Name:         strings.TrimSpace(localName),
+					Market:       MarketAShare,
+					Source:       "本地字典",
+					EastmoneyURL: AShareEastmoneyURL(meta.Code6),
+				}
+				cp := *res
+				c.lookupCache.Set(cacheKey, &cp)
+				return res, nil
+			}
+		}
 
 		name, source, err := c.lookupAShare(ctx, meta.TxSym, meta.EMSecID, meta.StdSym)
 		if err != nil {
@@ -53,6 +71,23 @@ func (c *Client) LookupStock(ctx context.Context, market, rawSymbol string) (*St
 		if cached, ok := c.lookupCache.Get(cacheKey); ok && cached != nil {
 			cp := *cached
 			return &cp, nil
+		}
+		if c.stockLookupStore != nil {
+			localName, ok, storeErr := c.stockLookupStore.LookupStockName(ctx, MarketUS, stdSym)
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			if storeErr == nil && strings.TrimSpace(localName) != "" && ok {
+				res := &StockLookup{
+					Symbol: stdSym,
+					Name:   strings.TrimSpace(localName),
+					Market: MarketUS,
+					Source: "本地字典",
+				}
+				cp := *res
+				c.lookupCache.Set(cacheKey, &cp)
+				return res, nil
+			}
 		}
 
 		name, source, err := c.lookupUS(ctx, tvTicker, yfSymbol, stdSym)
