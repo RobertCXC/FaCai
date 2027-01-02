@@ -553,18 +553,23 @@ func TestRunWednesdayTwoPhasePruningAndHistoryDays(t *testing.T) {
 	}
 	pruned, _ := out.Stats["pruned_count"].(int)
 	fetched, _ := out.Stats["kline_fetched"].(int)
-	if pruned != 500 || fetched != 1500 {
-		t.Fatalf("expected pruned=500 fetched=1500, got pruned=%d fetched=%d", pruned, fetched)
+	if pruned != 0 || fetched != total {
+		t.Fatalf("expected non-Monday run to avoid snapshot pruning (pruned=0 fetched=%d), got pruned=%d fetched=%d", total, pruned, fetched)
 	}
-	// Verify snapshot Top 1500 cap skips lower-turnover stocks including 601999.
-	for _, r := range out.WednesdayPool {
+	// Verify 601999 (largest Monday turnover 5.5B, even though Wednesday turnover 6B is outside snapshot Top 1500) is kept.
+	found601999 := false
+	for _, r := range out.OverlapPool {
 		if r["code"] == "601999" {
-			t.Fatal("did not expect code 601999 outside snapshot Top 1500 in wednesday_pool")
+			found601999 = true
+			break
 		}
+	}
+	if !found601999 {
+		t.Fatal("expected code 601999 (top Monday turnover) in overlap_pool")
 	}
 
 	// Historical week / non-Wednesday (index extends past Wednesday to Friday 2026-12-25)
-	// still caps to snapshot Top 1500 while fetching 20 days.
+	// also fetches all stocks with 20 days so Monday Top N is ranked accurately.
 	idxHist := append(append([]Bar{}, idxCurrent...), Bar{Date: "2026-12-25", Open: 3030, High: 3050, Low: 3020, Close: 3040, Volume: 1e6, Amount: 1e11})
 	histLimits := map[int]int{}
 	histProvider := &fakeWednesdayProvider{
@@ -582,11 +587,36 @@ func TestRunWednesdayTwoPhasePruningAndHistoryDays(t *testing.T) {
 	if err != nil {
 		t.Fatalf("historical RunWednesdayScreening failed: %v", err)
 	}
-	if histLimits[WednesdayKlineDays] != WednesdayTopN {
-		t.Fatalf("expected non-Wednesday week to fetch Top %d stocks with %d days, got %v", WednesdayTopN, WednesdayKlineDays, histLimits)
+	if histLimits[WednesdayKlineDays] != total {
+		t.Fatalf("expected non-Wednesday week to fetch all %d stocks with %d days, got %v", total, WednesdayKlineDays, histLimits)
 	}
-	if histOut.Stats["pruned_count"] != total-WednesdayTopN {
-		t.Fatalf("expected non-Wednesday pruned_count=%d, got %v", total-WednesdayTopN, histOut.Stats["pruned_count"])
+	if histOut.Stats["pruned_count"] != 0 {
+		t.Fatalf("expected non-Wednesday pruned_count=0, got %v", histOut.Stats["pruned_count"])
+	}
+
+	// When latestMarketDate == monDate (Monday close), snapshot Top 1500 pruning is exact and enabled.
+	idxMonday := idxCurrent[:2] // 2026-12-18 (Fri) and 2026-12-21 (Mon)
+	monLimits := map[int]int{}
+	monProvider := &fakeWednesdayProvider{
+		indexBars:   idxMonday,
+		snapshots:   snaps,
+		snapshotSrc: "腾讯财经",
+		dailyFn: func(ctx context.Context, code string, limit int, useProxy bool) ([]Bar, string, error) {
+			mu.Lock()
+			monLimits[limit]++
+			mu.Unlock()
+			return dailyMap[code][:2], "tx", nil
+		},
+	}
+	monOut, err := RunWednesdayScreening(context.Background(), monProvider, WednesdayParams{Workers: 8}, nil)
+	if err != nil {
+		t.Fatalf("Monday RunWednesdayScreening failed: %v", err)
+	}
+	if monLimits[WednesdayKlineDays] != WednesdayTopN {
+		t.Fatalf("expected Monday run to fetch Top %d stocks with %d days, got %v", WednesdayTopN, WednesdayKlineDays, monLimits)
+	}
+	if monOut.Stats["pruned_count"] != total-WednesdayTopN {
+		t.Fatalf("expected Monday pruned_count=%d, got %v", total-WednesdayTopN, monOut.Stats["pruned_count"])
 	}
 }
 
@@ -712,11 +742,26 @@ func TestRunWednesdayCustomTopN(t *testing.T) {
 	if out.Stats["monday_top_count"] != 3 {
 		t.Fatalf("monday_top_count=%v, want 3", out.Stats["monday_top_count"])
 	}
-	if out.Stats["pruned_count"] != 3 {
-		t.Fatalf("pruned_count=%v, want 3", out.Stats["pruned_count"])
+	if out.Stats["pruned_count"] != 0 {
+		t.Fatalf("pruned_count=%v, want 0", out.Stats["pruned_count"])
 	}
 	if len(out.OverlapPool) != 3 {
 		t.Fatalf("overlap_pool len=%d, want 3", len(out.OverlapPool))
+	}
+
+	// On Monday close (latestMarketDate == monDate), snapshot pruning applies to TopN=3.
+	monOnlyProvider := &fakeWednesdayProvider{
+		indexBars:   idxBars[:2],
+		snapshots:   snaps,
+		snapshotSrc: "腾讯财经",
+		dailyMap:    dailyMap,
+	}
+	monOnlyOut, err := RunWednesdayScreening(context.Background(), monOnlyProvider, WednesdayParams{Workers: 2, TopN: 3}, nil)
+	if err != nil {
+		t.Fatalf("Monday RunWednesdayScreening with TopN=3 failed: %v", err)
+	}
+	if monOnlyOut.Stats["pruned_count"] != 3 {
+		t.Fatalf("Monday pruned_count=%v, want 3", monOnlyOut.Stats["pruned_count"])
 	}
 
 	// Non-snapshot-pruned path (AmountYuan nil) still caps Monday ranking to TopN.

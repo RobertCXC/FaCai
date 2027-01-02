@@ -861,7 +861,11 @@ func RunWednesdayScreening(
 			snapAmtCount++
 		}
 	}
-	shouldCapBySnapshot := snapAmtCount >= max(1, int(float64(totalUniverse)*0.5)) && totalUniverse > topNLimit
+	// Snapshot turnover reflects the latest trading day, so capping by snapshot
+	// Top N is only exact when the latest market date is Monday itself.
+	shouldCapBySnapshot := latestMarketDate == monDate &&
+		snapAmtCount >= max(1, int(float64(totalUniverse)*0.5)) &&
+		totalUniverse > topNLimit
 
 	type extractedEntry struct {
 		item AShareCandidate
