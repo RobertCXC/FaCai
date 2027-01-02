@@ -685,8 +685,8 @@ func insertRunTx(ctx context.Context, tx *sql.Tx, input RunCreateInput) (int64, 
 			ctx,
 			`INSERT INTO run_results (
 				run_id, rank, symbol, name, pattern_tag,
-				close, change_pct, rs_score, row_json
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+				close, change_pct, rs_score, trade_date, row_json
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		)
 		if err != nil {
 			return 0, fmt.Errorf("prepare run_results insert: %w", err)
@@ -698,6 +698,10 @@ func insertRunTx(ctx context.Context, tx *sql.Tx, input RunCreateInput) (int64, 
 			if err != nil {
 				return 0, fmt.Errorf("marshal result row %d: %w", idx+1, err)
 			}
+			tradeDate := ""
+			if td, ok := parseISODate(toString(item["trade_date"])); ok {
+				tradeDate = td
+			}
 			_, err = stmt.ExecContext(
 				ctx,
 				runID,
@@ -708,6 +712,7 @@ func insertRunTx(ctx context.Context, tx *sql.Tx, input RunCreateInput) (int64, 
 				toNullableFloat(item["close"]),
 				toNullableFloat(item["change_pct"]),
 				toNullableFloat(item["rs_score"]),
+				tradeDate,
 				rowJSON,
 			)
 			if err != nil {
@@ -1353,7 +1358,7 @@ func (d *DB) GetObservedTradingDates(ctx context.Context, market string, windowD
 	rows, err := d.Read.QueryContext(
 		ctx,
 		`SELECT r.id, r.batch_id, substr(r.created_at, 1, 10) AS created_date,
-		        MAX(json_extract(rr.row_json, '$.trade_date')) AS max_trade_date
+		        COALESCE(MAX(rr.trade_date), '') AS max_trade_date
 		 FROM runs r
 		 LEFT JOIN run_results rr ON rr.run_id = r.id
 		 WHERE r.market = ? AND r.status = 'completed'

@@ -2,11 +2,14 @@ package db
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"path/filepath"
 	"reflect"
 	"sort"
+	"strings"
 	"testing"
+	"time"
 )
 
 func TestOpenPragmasAndJSON1(t *testing.T) {
@@ -57,11 +60,12 @@ func TestSchemaTablesIndexesAndVersion(t *testing.T) {
 		t.Fatalf("SchemaVersion=%d err=%v (want %d)", sv, err, CurrentSchemaVersion)
 	}
 
-	// Verify all 8 tables exist.
+	// Verify all 9 tables exist.
 	wantTables := []string{
 		"run_batches",
 		"run_results",
 		"runs",
+		"stock_concepts_cache",
 		"stock_themes",
 		"stocks",
 		"themes",
@@ -85,12 +89,15 @@ func TestSchemaTablesIndexesAndVersion(t *testing.T) {
 		t.Fatalf("tables=%v want=%v", gotTables, wantTables)
 	}
 
-	// Verify all 9 explicit indexes exist.
+	// Verify all 12 explicit indexes exist.
 	wantIndexes := []string{
 		"idx_run_results_run_rank",
+		"idx_run_results_run_trade_date",
 		"idx_run_results_symbol",
+		"idx_run_results_symbol_run",
 		"idx_runs_batch_id",
 		"idx_runs_market_created",
+		"idx_runs_market_status_created",
 		"idx_stock_themes_symbol",
 		"idx_stock_themes_theme",
 		"idx_themes_market_archived",
@@ -263,5 +270,120 @@ func TestOptionalJSONThreeState(t *testing.T) {
 	bUnset, err := json.Marshal(UnsetOptional[string]())
 	if err != nil || string(bUnset) != "null" {
 		t.Fatalf("MarshalJSON unset=%q err=%v", bUnset, err)
+	}
+}
+
+func TestSchemaUpgradeV3ToV4(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "v3.db")
+
+	// Manually build a v3 database by applying migrations 1..3.
+	rawDB, err := sql.Open("sqlite", buildDSN(dbPath))
+	if err != nil {
+		t.Fatalf("open raw sqlite: %v", err)
+	}
+	for _, m := range schemaMigrations {
+		if m.version > 3 {
+			continue
+		}
+		if _, err := rawDB.ExecContext(ctx, m.sql); err != nil {
+			_ = rawDB.Close()
+			t.Fatalf("apply v%d: %v", m.version, err)
+		}
+		if _, err := rawDB.ExecContext(ctx, "PRAGMA user_version = "+string(rune('0'+m.version))); err != nil {
+			_ = rawDB.Close()
+			t.Fatalf("set user_version v%d: %v", m.version, err)
+		}
+	}
+	if _, err := rawDB.ExecContext(ctx, `INSERT INTO runs (market, strategy, status, created_at) VALUES ('ashare', 'stage2', 'completed', '2026-05-15T16:00:00+08:00')`); err != nil {
+		_ = rawDB.Close()
+		t.Fatalf("insert v3 run: %v", err)
+	}
+	if _, err := rawDB.ExecContext(ctx, `INSERT INTO run_results (run_id, rank, symbol, row_json) VALUES (1, 1, '600519.SH', '{"code":"600519.SH","trade_date":"2026-05-15"}')`); err != nil {
+		_ = rawDB.Close()
+		t.Fatalf("insert v3 run_result: %v", err)
+	}
+	_ = rawDB.Close()
+
+	// Reopen via db.Open -> should migrate v3 -> v4 seamlessly and backfill trade_date.
+	d, err := Open(ctx, dbPath)
+	if err != nil {
+		t.Fatalf("Open v3->v4 failed: %v", err)
+	}
+	defer func() { _ = d.Close() }()
+
+	if sv, err := d.SchemaVersion(ctx); err != nil || sv != 4 {
+		t.Fatalf("SchemaVersion=%d err=%v (want 4)", sv, err)
+	}
+	var td string
+	if err := d.Read.QueryRowContext(ctx, `SELECT trade_date FROM run_results WHERE run_id = 1 AND rank = 1`).Scan(&td); err != nil || td != "2026-05-15" {
+		t.Fatalf("backfilled trade_date=%q err=%v (want 2026-05-15)", td, err)
+	}
+
+	// Verify EXPLAIN QUERY PLAN uses the new indexes rather than full table scans.
+	assertPlanUses := func(query string, args []any, wantIdx string) {
+		t.Helper()
+		rows, err := d.Read.QueryContext(ctx, "EXPLAIN QUERY PLAN "+query, args...)
+		if err != nil {
+			t.Fatalf("explain failed: %v", err)
+		}
+		defer func() { _ = rows.Close() }()
+		var details []string
+		for rows.Next() {
+			var id, parent, notused int
+			var detail string
+			if err := rows.Scan(&id, &parent, &notused, &detail); err != nil {
+				t.Fatalf("scan plan: %v", err)
+			}
+			details = append(details, detail)
+		}
+		joined := strings.Join(details, " | ")
+		if !strings.Contains(joined, wantIdx) {
+			t.Fatalf("expected query plan to use %s, got: %s", wantIdx, joined)
+		}
+	}
+
+	assertPlanUses(
+		`SELECT r.id, r.batch_id, r.strategy, r.created_at, COALESCE(MAX(rr.trade_date), '')
+		 FROM runs r LEFT JOIN run_results rr ON rr.run_id = r.id
+		 WHERE r.market = ? AND r.status = 'completed' AND r.created_at >= ?
+		 GROUP BY r.id`,
+		[]any{"ashare", "2026-04-01"},
+		"idx_runs_market_status_created",
+	)
+	assertPlanUses(
+		`SELECT rr.run_id, rr.symbol, rr.trade_date
+		 FROM run_results rr JOIN runs r ON r.id = rr.run_id
+		 WHERE r.market = ? AND r.status = 'completed' AND r.created_at >= ? AND rr.symbol IN (?, ?)`,
+		[]any{"ashare", "2026-04-01", "600519", "600519.SH"},
+		"idx_run_results_symbol_run",
+	)
+}
+
+func TestStockConceptsCacheRoundTrip(t *testing.T) {
+	ctx := context.Background()
+	d := openMemoryDB(t)
+
+	if _, _, ok, err := d.GetStockConcepts(ctx, "600519"); err != nil || ok {
+		t.Fatalf("expected cache miss on empty table, ok=%v err=%v", ok, err)
+	}
+
+	ts := time.Date(2026, 12, 30, 10, 0, 0, 0, time.UTC)
+	if err := d.SaveStockConcepts(ctx, "600519", []string{"白酒概念", "超级品牌"}, ts); err != nil {
+		t.Fatalf("SaveStockConcepts failed: %v", err)
+	}
+	got, fetchedAt, ok, err := d.GetStockConcepts(ctx, "600519")
+	if err != nil || !ok || len(got) != 2 || got[0] != "白酒概念" || !fetchedAt.Equal(ts) {
+		t.Fatalf("GetStockConcepts unexpected: got=%v fetchedAt=%v ok=%v err=%v", got, fetchedAt, ok, err)
+	}
+
+	// Upsert overwrites cleanly.
+	ts2 := ts.Add(24 * time.Hour)
+	if err := d.SaveStockConcepts(ctx, "600519", []string{"高端消费"}, ts2); err != nil {
+		t.Fatalf("SaveStockConcepts upsert failed: %v", err)
+	}
+	got2, fetchedAt2, ok2, err := d.GetStockConcepts(ctx, "600519")
+	if err != nil || !ok2 || len(got2) != 1 || got2[0] != "高端消费" || !fetchedAt2.Equal(ts2) {
+		t.Fatalf("GetStockConcepts after upsert unexpected: got=%v fetchedAt=%v ok=%v err=%v", got2, fetchedAt2, ok2, err)
 	}
 }

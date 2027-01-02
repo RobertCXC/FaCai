@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -429,5 +431,97 @@ func TestAppearancesRejectLegacyMarketAndClampWindow(t *testing.T) {
 	_, metaClamp, err := d.GetAppearanceStatsMap(ctx, "us", nil, "2026-04-10", 999, nil)
 	if err != nil || metaClamp.WindowDays != 365 {
 		t.Fatalf("expected clamped window 365, got %+v err=%v", metaClamp, err)
+	}
+}
+
+func TestAppearancesSymbolPushdownPreservesObservedDays(t *testing.T) {
+	ctx := context.Background()
+	d := openMemoryDB(t)
+
+	tradingDays := generateTradingDates("2026-05-15", 5, nil)
+	provider := func(_ context.Context, _ string, _ int) ([]string, error) {
+		return tradingDays, nil
+	}
+
+	// Run 1 (on day 0) has target stock 600519.SH, created_at is on day 1 (e.g. next morning rerun),
+	// so trade_date != created_at[:10].
+	if _, err := d.CreateRun(ctx, RunCreateInput{
+		Market:    "ashare",
+		Strategy:  "stage2",
+		Status:    "completed",
+		CreatedAt: tradingDays[1] + "T09:00:00+08:00",
+		Results: []map[string]any{
+			{"code": "600519.SH", "name": "贵州茅台", "trade_date": tradingDays[0], "close": 1600.0},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Run 2 (on day 1) does NOT contain 600519.SH, only 000001.SZ, with trade_date=day 1.
+	if _, err := d.CreateRun(ctx, RunCreateInput{
+		Market:    "ashare",
+		Strategy:  "vcp",
+		Status:    "completed",
+		CreatedAt: tradingDays[2] + "T09:00:00+08:00",
+		Results: []map[string]any{
+			{"code": "000001.SZ", "name": "平安银行", "trade_date": tradingDays[1], "close": 12.0},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	hist, err := d.GetStockAppearanceHistory(ctx, "ashare", "600519", "", 5, provider)
+	if err != nil {
+		t.Fatalf("GetStockAppearanceHistory failed: %v", err)
+	}
+	if hist.Summary.ObservedDays30d != 2 || hist.Summary.ObservedSessions30d != 2 {
+		t.Fatalf("expected ObservedDays30d=2 ObservedSessions30d=2, got %+v", hist.Summary)
+	}
+	if hist.Summary.Days30d != 1 || hist.Summary.StreakDays != 0 {
+		t.Fatalf("expected Days30d=1 StreakDays=0 (gap on day 1), got %+v", hist.Summary)
+	}
+}
+
+func BenchmarkComputeAppearanceSnapshot(b *testing.B) {
+	ctx := context.Background()
+	d, err := Open(ctx, filepath.Join(b.TempDir(), "bench.db"))
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer func() { _ = d.Close() }()
+
+	tradingDays := generateTradingDates("2026-05-15", 120, nil)
+	for i, td := range tradingDays {
+		results := make([]map[string]any, 0, 50)
+		for j := 0; j < 50; j++ {
+			code := fmt.Sprintf("%06d.SH", 600000+j)
+			results = append(results, map[string]any{
+				"code":       code,
+				"name":       "Stock",
+				"trade_date": td,
+				"close":      10.0 + float64(j),
+			})
+		}
+		if _, err := d.CreateRun(ctx, RunCreateInput{
+			Market:    "ashare",
+			Strategy:  []string{"stage2", "vcp", "livermore"}[i%3],
+			Status:    "completed",
+			CreatedAt: td + "T16:00:00+08:00",
+			Results:   results,
+		}); err != nil {
+			b.Fatal(err)
+		}
+	}
+
+	window := tradingDays[len(tradingDays)-30:]
+	provider := func(_ context.Context, _ string, _ int) ([]string, error) {
+		return window, nil
+	}
+
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if _, err := d.GetStockAppearanceHistory(ctx, "ashare", "600005.SH", "", 30, provider); err != nil {
+			b.Fatal(err)
+		}
 	}
 }

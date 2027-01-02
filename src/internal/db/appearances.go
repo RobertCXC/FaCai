@@ -128,6 +128,44 @@ func normalizeHistorySymbol(symbol, market string) string {
 	return strings.TrimSuffix(cleaned, ".US")
 }
 
+func expandSymbolVariants(targetSet map[string]struct{}, market string) []string {
+	if len(targetSet) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(targetSet)*4)
+	out := make([]string, 0, len(targetSet)*4)
+	add := func(v string) {
+		if _, ok := seen[v]; !ok {
+			seen[v] = struct{}{}
+			out = append(out, v)
+		}
+	}
+	for sym := range targetSet {
+		if sym == "" {
+			continue
+		}
+		if market == "ashare" {
+			add(sym)
+			add(sym + ".SH")
+			add(sym + ".SZ")
+			add(sym + ".BJ")
+			add("SH" + sym)
+			add("SZ" + sym)
+			add("BJ" + sym)
+			add("sh" + sym)
+			add("sz" + sym)
+			add("bj" + sym)
+		} else {
+			add(sym)
+			add(sym + ".US")
+			low := strings.ToLower(sym)
+			add(low)
+			add(low + ".us")
+		}
+	}
+	return out
+}
+
 func allASCII(s string) bool {
 	if s == "" {
 		return false
@@ -308,8 +346,8 @@ func (d *DB) computeAppearanceSnapshot(
 		if asOfDate > maxEnd {
 			maxEnd = asOfDate
 		}
-		queryUpperCond = " AND substr(created_at, 1, 10) <= ?"
-		args = append(args, shiftISODate(maxEnd, 1))
+		queryUpperCond = " AND r.created_at < ?"
+		args = append(args, shiftISODate(maxEnd, 2))
 	}
 
 	var targetSet map[string]struct{}
@@ -328,12 +366,15 @@ func (d *DB) computeAppearanceSnapshot(
 
 	runRows, err := d.Read.QueryContext(
 		ctx,
-		`SELECT id, batch_id, strategy, created_at
-		 FROM runs
-		 WHERE market = ?
-		   AND status = 'completed'
-		   AND substr(created_at, 1, 10) >= ?`+queryUpperCond+`
-		 ORDER BY id ASC`,
+		`SELECT r.id, r.batch_id, r.strategy, r.created_at,
+		        COALESCE(MAX(rr.trade_date), '') AS max_trade_date
+		 FROM runs r
+		 LEFT JOIN run_results rr ON rr.run_id = r.id
+		 WHERE r.market = ?
+		   AND r.status = 'completed'
+		   AND r.created_at >= ?`+queryUpperCond+`
+		 GROUP BY r.id
+		 ORDER BY r.id ASC`,
 		args...,
 	)
 	if err != nil {
@@ -348,22 +389,34 @@ func (d *DB) computeAppearanceSnapshot(
 		createdDate string
 	}
 	runMeta := make(map[int64]runInfo)
+	runTradeDate := make(map[int64]string)
+	batchTradeDate := make(map[int64]string)
 	for runRows.Next() {
 		var (
-			rid       int64
-			bid       sql.NullInt64
-			strat     string
-			createdAt string
+			rid          int64
+			bid          sql.NullInt64
+			strat        string
+			createdAt    string
+			maxTradeDate string
 		)
-		if err := runRows.Scan(&rid, &bid, &strat, &createdAt); err != nil {
+		if err := runRows.Scan(&rid, &bid, &strat, &createdAt, &maxTradeDate); err != nil {
 			return appearanceSnapshot{}, err
 		}
 		createdDate, _ := parseISODate(createdAt)
+		bidPtr := nullInt64Ptr(bid)
 		runMeta[rid] = runInfo{
-			batchID:     nullInt64Ptr(bid),
+			batchID:     bidPtr,
 			strategy:    strat,
 			createdAt:   createdAt,
 			createdDate: createdDate,
+		}
+		if td, ok := parseISODate(maxTradeDate); ok {
+			if td > runTradeDate[rid] {
+				runTradeDate[rid] = td
+			}
+			if bidPtr != nil && td > batchTradeDate[*bidPtr] {
+				batchTradeDate[*bidPtr] = td
+			}
 		}
 	}
 	if err := runRows.Err(); err != nil {
@@ -393,84 +446,6 @@ func (d *DB) computeAppearanceSnapshot(
 		}, nil
 	}
 
-	resQueryUpperCond := ""
-	resArgs := []any{normMarket, fetchSince}
-	if asOfDate != "" {
-		maxEnd := windowEnd
-		if asOfDate > maxEnd {
-			maxEnd = asOfDate
-		}
-		resQueryUpperCond = " AND substr(r.created_at, 1, 10) <= ?"
-		resArgs = append(resArgs, shiftISODate(maxEnd, 1))
-	}
-
-	resRows, err := d.Read.QueryContext(
-		ctx,
-		`SELECT rr.run_id, rr.symbol, rr.pattern_tag, rr.close, rr.change_pct, rr.rs_score,
-		        json_extract(rr.row_json, '$.trade_date') AS trade_date
-		 FROM run_results rr
-		 JOIN runs r ON r.id = rr.run_id
-		 WHERE r.market = ?
-		   AND r.status = 'completed'
-		   AND substr(r.created_at, 1, 10) >= ?`+resQueryUpperCond+`
-		 ORDER BY rr.run_id ASC, rr.rank ASC`,
-		resArgs...,
-	)
-	if err != nil {
-		return appearanceSnapshot{}, fmt.Errorf("query run_results for appearances: %w", err)
-	}
-	defer func() { _ = resRows.Close() }()
-
-	type rawResultRow struct {
-		runID      int64
-		symbol     string
-		patternTag string
-		close      *float64
-		changePct  *float64
-		rsScore    *float64
-		tradeDate  string
-	}
-	results := make([]rawResultRow, 0)
-	runTradeDate := make(map[int64]string)
-	batchTradeDate := make(map[int64]string)
-
-	for resRows.Next() {
-		var (
-			rr         rawResultRow
-			sym        sql.NullString
-			patternTag sql.NullString
-			closeVal   sql.NullFloat64
-			chgVal     sql.NullFloat64
-			rsVal      sql.NullFloat64
-			tradeDate  sql.NullString
-		)
-		if err := resRows.Scan(&rr.runID, &sym, &patternTag, &closeVal, &chgVal, &rsVal, &tradeDate); err != nil {
-			return appearanceSnapshot{}, err
-		}
-		info, ok := runMeta[rr.runID]
-		if !ok {
-			continue
-		}
-		rr.symbol = sym.String
-		rr.patternTag = patternTag.String
-		rr.close = nullCleanFloat64Ptr(closeVal)
-		rr.changePct = nullCleanFloat64Ptr(chgVal)
-		rr.rsScore = nullCleanFloat64Ptr(rsVal)
-		if td, ok := parseISODate(tradeDate.String); ok {
-			rr.tradeDate = td
-			if td > runTradeDate[rr.runID] {
-				runTradeDate[rr.runID] = td
-			}
-			if info.batchID != nil && td > batchTradeDate[*info.batchID] {
-				batchTradeDate[*info.batchID] = td
-			}
-		}
-		results = append(results, rr)
-	}
-	if err := resRows.Err(); err != nil {
-		return appearanceSnapshot{}, err
-	}
-
 	// Derive effective_date per run: run max trade_date -> batch max trade_date -> created_at[:10].
 	runEffectiveDate := make(map[int64]string, len(runMeta))
 	observedDateSet := make(map[string]struct{})
@@ -498,6 +473,87 @@ func (d *DB) computeAppearanceSnapshot(
 
 	meta.ObservedDays30d = len(observedDates)
 	meta.ObservedSessions30d = len(observedSessionSet)
+
+	if targetSet != nil && len(targetSet) == 0 {
+		return appearanceSnapshot{
+			meta:         meta,
+			bySymbol:     make(map[string]AppearanceStats),
+			dailyHistory: []AppearanceDayEntry{},
+		}, nil
+	}
+
+	resArgs := make([]any, 0, len(args)+16)
+	resArgs = append(resArgs, args...)
+	symbolFilterSQL := ""
+	if targetSet != nil && len(targetSet) > 0 && len(targetSet) <= 80 {
+		variants := expandSymbolVariants(targetSet, normMarket)
+		if len(variants) > 0 {
+			placeholders := strings.Repeat("?,", len(variants))
+			placeholders = placeholders[:len(placeholders)-1]
+			symbolFilterSQL = " AND rr.symbol IN (" + placeholders + ")"
+			for _, v := range variants {
+				resArgs = append(resArgs, v)
+			}
+		}
+	}
+
+	resRows, err := d.Read.QueryContext(
+		ctx,
+		`SELECT rr.run_id, rr.symbol, rr.pattern_tag, rr.close, rr.change_pct, rr.rs_score,
+		        rr.trade_date
+		 FROM run_results rr
+		 JOIN runs r ON r.id = rr.run_id
+		 WHERE r.market = ?
+		   AND r.status = 'completed'
+		   AND r.created_at >= ?`+queryUpperCond+symbolFilterSQL+`
+		 ORDER BY rr.run_id ASC, rr.rank ASC`,
+		resArgs...,
+	)
+	if err != nil {
+		return appearanceSnapshot{}, fmt.Errorf("query run_results for appearances: %w", err)
+	}
+	defer func() { _ = resRows.Close() }()
+
+	type rawResultRow struct {
+		runID      int64
+		symbol     string
+		patternTag string
+		close      *float64
+		changePct  *float64
+		rsScore    *float64
+		tradeDate  string
+	}
+	results := make([]rawResultRow, 0)
+
+	for resRows.Next() {
+		var (
+			rr         rawResultRow
+			sym        sql.NullString
+			patternTag sql.NullString
+			closeVal   sql.NullFloat64
+			chgVal     sql.NullFloat64
+			rsVal      sql.NullFloat64
+			tradeDate  sql.NullString
+		)
+		if err := resRows.Scan(&rr.runID, &sym, &patternTag, &closeVal, &chgVal, &rsVal, &tradeDate); err != nil {
+			return appearanceSnapshot{}, err
+		}
+		if _, ok := runMeta[rr.runID]; !ok {
+			continue
+		}
+		rr.symbol = sym.String
+		rr.patternTag = patternTag.String
+		rr.close = nullCleanFloat64Ptr(closeVal)
+		rr.changePct = nullCleanFloat64Ptr(chgVal)
+		rr.rsScore = nullCleanFloat64Ptr(rsVal)
+		if td, ok := parseISODate(tradeDate.String); ok {
+			rr.tradeDate = td
+		}
+		results = append(results, rr)
+	}
+	if err := resRows.Err(); err != nil {
+		return appearanceSnapshot{}, err
+	}
 
 	streakEndIdx := len(observedDates) - 1
 	if anchor, ok := parseISODate(streakAnchorDate); ok && len(observedDates) > 0 {

@@ -177,6 +177,106 @@ func TestBoundedTTLCacheEvictionAndFetchCoreConceptsCache(t *testing.T) {
 	}
 }
 
+type memoryConceptsStore struct {
+	data map[string]struct {
+		concepts  []string
+		fetchedAt time.Time
+	}
+}
+
+func (m *memoryConceptsStore) GetStockConcepts(_ context.Context, code6 string) ([]string, time.Time, bool, error) {
+	entry, ok := m.data[code6]
+	if !ok {
+		return nil, time.Time{}, false, nil
+	}
+	return cloneStringSlice(entry.concepts), entry.fetchedAt, true, nil
+}
+
+func (m *memoryConceptsStore) SaveStockConcepts(_ context.Context, code6 string, concepts []string, fetchedAt time.Time) error {
+	if m.data == nil {
+		m.data = make(map[string]struct {
+			concepts  []string
+			fetchedAt time.Time
+		})
+	}
+	m.data[code6] = struct {
+		concepts  []string
+		fetchedAt time.Time
+	}{
+		concepts:  cloneStringSlice(concepts),
+		fetchedAt: fetchedAt,
+	}
+	return nil
+}
+
+func TestFetchCoreConceptsPersistentStoreAcrossRestarts(t *testing.T) {
+	now := time.Date(2026, 12, 30, 10, 0, 0, 0, shanghaiLoc)
+	var f10Calls atomic.Int64
+	var failUpstream atomic.Bool
+	f10Srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		f10Calls.Add(1)
+		if failUpstream.Load() {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"ssbk": []map[string]any{{"BOARD_NAME": "白酒概念"}, {"BOARD_NAME": "超级品牌"}},
+		})
+	}))
+	defer f10Srv.Close()
+
+	store := &memoryConceptsStore{}
+	c1 := NewClient(ClientOptions{
+		Endpoints:          Endpoints{EastmoneyF10URL: f10Srv.URL},
+		NowFn:              func() time.Time { return now },
+		ConceptsStore:      store,
+		ConceptsPersistTTL: 14 * 24 * time.Hour,
+	})
+
+	got1, err := c1.FetchCoreConcepts(context.Background(), "600519.SH", false)
+	if err != nil || len(got1) != 2 || f10Calls.Load() != 1 {
+		t.Fatalf("unexpected first fetch: got=%v calls=%d err=%v", got1, f10Calls.Load(), err)
+	}
+
+	// Simulate process restart: new Client with empty in-memory cache sharing the same store.
+	now = now.Add(3 * 24 * time.Hour)
+	c2 := NewClient(ClientOptions{
+		Endpoints:          Endpoints{EastmoneyF10URL: f10Srv.URL},
+		NowFn:              func() time.Time { return now },
+		ConceptsStore:      store,
+		ConceptsPersistTTL: 14 * 24 * time.Hour,
+	})
+	got2, err := c2.FetchCoreConcepts(context.Background(), "sh600519", false)
+	if err != nil || len(got2) != 2 || got2[0] != "白酒概念" || f10Calls.Load() != 1 {
+		t.Fatalf("expected persistent store hit without upstream call, got=%v calls=%d err=%v", got2, f10Calls.Load(), err)
+	}
+
+	// After 14d TTL expires: if upstream fails, do NOT overwrite persistent store with empty.
+	now = now.Add(12 * 24 * time.Hour)
+	failUpstream.Store(true)
+	c3 := NewClient(ClientOptions{
+		Endpoints:          Endpoints{EastmoneyF10URL: f10Srv.URL},
+		NowFn:              func() time.Time { return now },
+		ConceptsStore:      store,
+		ConceptsPersistTTL: 14 * 24 * time.Hour,
+	})
+	got3, err := c3.FetchCoreConcepts(context.Background(), "600519", false)
+	if err != nil || len(got3) != 0 || f10Calls.Load() != 2 {
+		t.Fatalf("expected graceful empty degradation on expired+failing upstream, got=%v calls=%d err=%v", got3, f10Calls.Load(), err)
+	}
+	if len(store.data["600519"].concepts) != 2 {
+		t.Fatalf("expected persistent store not overwritten with empty on upstream error, got=%v", store.data["600519"].concepts)
+	}
+
+	// When upstream recovers, fresh fetch updates persistent store.
+	failUpstream.Store(false)
+	now = now.Add(11 * time.Minute)
+	got4, err := c3.FetchCoreConcepts(context.Background(), "600519", false)
+	if err != nil || len(got4) != 2 || f10Calls.Load() != 3 {
+		t.Fatalf("expected refetch after empty TTL, got=%v calls=%d err=%v", got4, f10Calls.Load(), err)
+	}
+}
+
 func TestAShareDailyCacheRolloverAndTradingHours(t *testing.T) {
 	dc := newAShareDailyCache[string, string]()
 	// Monday 10:00 CST (trading hours)
@@ -975,6 +1075,15 @@ func TestGetTradingDays(t *testing.T) {
 	}
 	if len(usDays) != 2 || usDays[0] != "2026-04-16" || usDays[1] != "2026-04-17" {
 		t.Fatalf("unexpected us trading days: %v", usDays)
+	}
+
+	// Slicing a different windowDays on the same day must hit calendarCache without extra HTTP calls.
+	cnDays3, err := c.GetTradingDays(ctx, MarketAShare, 3)
+	if err != nil {
+		t.Fatalf("unexpected ashare 3-day slice error: %v", err)
+	}
+	if len(cnDays3) != 3 || cnDays3[0] != "2026-04-16" || cnDays3[2] != "2026-04-20" {
+		t.Fatalf("unexpected ashare 3-day slice: %v", cnDays3)
 	}
 }
 

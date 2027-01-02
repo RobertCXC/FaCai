@@ -256,8 +256,10 @@ type ClientOptions struct {
 	USTimeout       time.Duration
 	AShareTransport http.RoundTripper
 	USTransport     http.RoundTripper
-	USFallback      HistoryFallback
-	Endpoints       Endpoints
+	USFallback         HistoryFallback
+	ConceptsStore      ConceptsStore
+	ConceptsPersistTTL time.Duration
+	Endpoints          Endpoints
 	NowFn           func() time.Time
 	SleepFn         func(ctx context.Context, d time.Duration) error
 }
@@ -283,6 +285,8 @@ type Client struct {
 	ashareProxyClient  *http.Client
 	usClient           *http.Client
 	usFallback         HistoryFallback
+	conceptsStore      ConceptsStore
+	conceptsPersistTTL time.Duration
 	endpoints          Endpoints
 	nowFn              func() time.Time
 	sleepFn            func(ctx context.Context, d time.Duration) error
@@ -340,6 +344,11 @@ func NewClient(opts ClientOptions) *Client {
 	conceptsCache := NewBoundedTTLCache[string, []string](defaultConceptsCacheTTL, defaultConceptsCacheMax)
 	conceptsCache.nowFn = nowFn
 
+	conceptsPersistTTL := opts.ConceptsPersistTTL
+	if conceptsPersistTTL <= 0 {
+		conceptsPersistTTL = defaultConceptsPersistTTL
+	}
+
 	return &Client{
 		ashareUseProxy: opts.AShareUseProxy,
 		ashareDirectClient: &http.Client{
@@ -354,8 +363,10 @@ func NewClient(opts ClientOptions) *Client {
 			Timeout:   usTimeout,
 			Transport: usTr,
 		},
-		usFallback:          opts.USFallback,
-		endpoints:           opts.Endpoints.withDefaults(),
+		usFallback:         opts.USFallback,
+		conceptsStore:      opts.ConceptsStore,
+		conceptsPersistTTL: conceptsPersistTTL,
+		endpoints:          opts.Endpoints.withDefaults(),
 		nowFn:               nowFn,
 		sleepFn:             sleepFn,
 		ashareDailyCache: newAShareDailyCache[string, cachedBars](),

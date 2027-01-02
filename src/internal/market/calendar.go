@@ -35,24 +35,20 @@ func (c *Client) GetTradingDays(ctx context.Context, market string, windowDays i
 		return nil, fmt.Errorf("%w: 不支持的市场类型：%s（仅支持 %s 或 %s）", ErrInvalidInput, market, MarketAShare, MarketUS)
 	}
 
-	cacheKey := fmt.Sprintf("%s:%d:%s", mkt, windowDays, today)
+	cacheKey := fmt.Sprintf("%s:%s", mkt, today)
 	if cached, ok := c.calendarCache.Get(cacheKey); ok && len(cached) > 0 {
-		out := make([]string, len(cached))
-		copy(out, cached)
-		return out, nil
+		if len(cached) >= windowDays || len(cached) >= 365 {
+			return sliceLastStrings(cached, windowDays), nil
+		}
 	}
 
 	var bars []Bar
 	var err error
 	switch mkt {
 	case MarketAShare:
-		limit := windowDays + 30
-		if limit < 60 {
-			limit = 60
-		}
-		bars, _, err = c.fetchAShareDailyBySymbol(ctx, "sh000001", "1.000001", limit, c.ashareUseProxy)
+		bars, _, err = c.fetchAShareDailyBySymbol(ctx, "sh000001", "1.000001", 400, c.ashareUseProxy)
 	case MarketUS:
-		bars, _, _, err = c.FetchUSDaily(ctx, "SPY", yahooRangeForTradingDays(windowDays))
+		bars, _, _, err = c.FetchUSDaily(ctx, "SPY", "2y")
 	}
 	if err != nil {
 		return nil, fmt.Errorf("获取 %s 基准指数交易日历失败: %w", mkt, err)
@@ -76,9 +72,6 @@ func (c *Client) GetTradingDays(ctx context.Context, market string, windowDays i
 	}
 	sort.Strings(dates)
 
-	if len(dates) > windowDays {
-		dates = dates[len(dates)-windowDays:]
-	}
 	if len(dates) == 0 {
 		return []string{}, fmt.Errorf("%s 基准指数返回空交易日历", mkt)
 	}
@@ -86,20 +79,14 @@ func (c *Client) GetTradingDays(ctx context.Context, market string, windowDays i
 	cached := make([]string, len(dates))
 	copy(cached, dates)
 	c.calendarCache.Set(cacheKey, cached)
-	return dates, nil
+	return sliceLastStrings(dates, windowDays), nil
 }
 
-func yahooRangeForTradingDays(windowDays int) string {
-	switch {
-	case windowDays <= 15:
-		return "1mo"
-	case windowDays <= 50:
-		return "3mo"
-	case windowDays <= 110:
-		return "6mo"
-	case windowDays <= 220:
-		return "1y"
-	default:
-		return "2y"
+func sliceLastStrings(dates []string, n int) []string {
+	if len(dates) > n {
+		dates = dates[len(dates)-n:]
 	}
+	out := make([]string, len(dates))
+	copy(out, dates)
+	return out
 }

@@ -144,7 +144,7 @@ func TestIntegrationSQLiteWALTokenCORSSingleSlotSSEAndExport(t *testing.T) {
 		Mode:           config.ModeDesktop,
 		RootCtx:        ctx,
 		DB:             database,
-		Market:         market.NewClient(market.ClientOptions{}),
+		Market:         market.NewClient(market.ClientOptions{ConceptsStore: database}),
 		TaskManager:    tm,
 		Token:          token,
 		AllowedOrigins: []string{"http://wails.localhost"},

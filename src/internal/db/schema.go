@@ -7,7 +7,7 @@ import (
 )
 
 // CurrentSchemaVersion is the latest SQLite schema version tracked via PRAGMA user_version.
-const CurrentSchemaVersion = 3
+const CurrentSchemaVersion = 4
 
 type schemaMigration struct {
 	version int
@@ -173,6 +173,29 @@ SET window2_frozen = 1,
     window3_frozen = 1,
     frozen_at = created_at
 WHERE frozen_at = '';
+`,
+	},
+	{
+		version: 4,
+		name:    "add_stock_concepts_cache_and_appearances_indexes",
+		sql: `
+CREATE TABLE IF NOT EXISTS stock_concepts_cache (
+	code6 TEXT PRIMARY KEY,
+	concepts_json TEXT NOT NULL DEFAULT '[]',
+	fetched_at TEXT NOT NULL
+);
+
+ALTER TABLE run_results ADD COLUMN trade_date TEXT NOT NULL DEFAULT '';
+
+UPDATE run_results
+SET trade_date = substr(json_extract(row_json, '$.trade_date'), 1, 10)
+WHERE trade_date = ''
+  AND json_type(row_json, '$.trade_date') = 'text'
+  AND length(json_extract(row_json, '$.trade_date')) >= 10;
+
+CREATE INDEX IF NOT EXISTS idx_runs_market_status_created ON runs(market, status, created_at);
+CREATE INDEX IF NOT EXISTS idx_run_results_run_trade_date ON run_results(run_id, trade_date);
+CREATE INDEX IF NOT EXISTS idx_run_results_symbol_run ON run_results(symbol, run_id);
 `,
 	},
 }
